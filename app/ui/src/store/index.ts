@@ -670,7 +670,8 @@ const sourceAt = (s: State, i: number) => s.sources.find((x) => x.index === i);
 // base made from what Steam said). Guard: probe-steam yours:download
 export const sourceOf = (s: Pick<State, "sources">, w: Wallpaper | null) => w?.src ?? (w?.workshopId ? s.sources.find((x) => x.supportsTagFilter)?.index : undefined) ?? -1;
 const NO_KEYS: ReadonlySet<string> = new Set();
-// the reload whose first cards replace the list shown (kept until then), and the ask it answers (browseFor, set as they do)
+// the reload whose first cards replace the list shown (kept until then); and what this generation's pages were asked for
+// (browseRequestKey): browseFor once its cards show, and the only ask it may send more pages for (askPages)
 let replaceGen = 0, forGen: { gen: number; asked: string } | null = null;
 // the grid the merge adds to: none while a reload's cards are still to replace the one shown, whose cards may come again
 const mergedGrid = (st: State) => (replaceGen === browseGen ? NO_ITEMS : st.wallpapers);
@@ -758,7 +759,7 @@ function drainNow() {
   // source has answered (nothing to show is its answer)
   if (out.length || (replace && settled && !keep)) { p.wallpapers = replace ? out : [...shown, ...out]; if (replace) { replaceGen = 0; seen = new Set(onScreen); } }
   if (replaceGen === browseGen && shownKept && !settled) delete p.hasMore;
-  if (forGen?.gen === browseGen && replaceGen !== browseGen) { p.browseFor = forGen.asked; forGen = null; }
+  if (forGen?.gen === browseGen && replaceGen !== browseGen) p.browseFor = forGen.asked;
   useStore.setState(p);
   if (settled) sayFailed();
 }
@@ -781,9 +782,13 @@ function setTicks(browseOn: string[]) {
 }
 // Ask these sources' pages in one stream (api browseMany); each line lands on its own (onLine). A source still on its way
 // HOLD_MS after the ask is skipped by the merge as slow until its page lands. Guard: probe-filters src:slow
+// A generation's pages all answer the ask it began with: in a search's typing pause, or a filter's, nothing more is asked (a late
+// page's next, a Retry). The page would be the new search's, put into the old list, and the reload at the pause's end asks for
+// all of it anyway. Guard: probe-filters src:typing
 function askPages(gen: number, asks: { source: number; page: number }[]) {
   if (!asks.length || gen !== browseGen) return;
   const st = useStore.getState();
+  if (browseRequestKey(st) !== forGen?.asked) return;
   st.notify("browse:grid", ""); // asked again: the last failure's reason goes
   const view = st.viewSources(), list = wireList(st);
   const ws = view.some((x) => x.supportsTagFilter) ? wsWireFilter(st, view.length === 1) : undefined;
@@ -1919,7 +1924,9 @@ useStore.subscribe((s) => {
     if (left.length && !st.tickedSources().length && shown.length && !add.length) add.push(shown[0]);
     if (add.length) { const on = [...st.browseOn, ...add]; useStore.setState({ browseOn: on }); LS.set("browseOn", on); }
     const inView = (n: string) => st.viewSources().some((x) => x.name === n) || add.includes(n);
-    if (!add.length && !left.some((n) => st.browseOn.includes(n) || inView(n))) return;
+    // (one back with its tick kept is in the view again too: its cards have to come, and the list asked without it asks no more
+    // pages (askPages))
+    if (!joined.some(inView) && !add.length && !left.some((n) => st.browseOn.includes(n) || inView(n))) return;
     if (left.some((n) => st.sources.find((x) => x.name === n)?.supportsTagFilter)) { nextListGen(); useStore.setState({ wsList: null, wsListNote: null }); }
     if (!useStore.getState().viewSources().length && useStore.getState().filterDrawer === "browse") useStore.setState({ filterDrawer: null });
     useStore.setState({ browseFocus: null });

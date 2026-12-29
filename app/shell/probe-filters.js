@@ -141,6 +141,8 @@
 //                     the selection stay, placeholders between; one that never answers; a count's jump begins no roll
 //   src:fail          a failing source: its row warns with the reason, its click asks it again; a Refresh every source fails
 //                     keeps the cards; a search every source fails: "Couldn't reach …" with Try again. Shot wf-src-fail.png
+//   src:typing        in a search's typing pause nothing asks a later page of the new search: not a late source's page landing,
+//                     not a Try again; no card of it joins the old list
 //   src:mark          the filter button's warning mark with the column (or the drawer) closed or the Sources group folded, a source failed or late: its
 //                     tooltip and name in the row's own words, beside the filter count, no box moved; gone with the column
 //                     open, the source back or unticked; it fades in and out. Shots wf-src-mark.png,
@@ -152,7 +154,8 @@
 //   src:sections      the Workshop ticked: its own section, titled with it, joins (in-between frames) and leaves with its tick;
 //                     its tags filter only its cards and ask no other source again; bg-live: its title's drop-shadow
 //   src:join          a source switched on in Settings joins ticked, switched off leaves: in-between frames with motion on, a
-//                     fade in place with motion off (motion-off.js)
+//                     fade in place with motion off (motion-off.js); a ticked one switched off and on again: its cards
+//                     go and come back with no Refresh
 //   src:empty         no source ticked: "No source ticked" with Tick all, which ticks every row
 //   src:rows          the Sources section's look: first, Settings' order, the themed checkbox, a ticked row's count at its right
 //                     end, the filter rows' height; bg-live: the groups' fill. Shots wf-src-rows*.png
@@ -2501,6 +2504,25 @@ app.whenReady().then(async () => {
     const asksWatch = () => js(`(() => { const f = window.fetch; window.__asks = []; window.__asksOff = () => { window.fetch = f; };
       window.fetch = (u, o) => { if (String(u).split("?")[0].endsWith("/browse/many")) window.__asks.push(JSON.parse(o.body).asks.map((a) => a.source + ":" + a.page)); return f(u, o); }; })(); true`);
     const asksEnd = () => js(`window.__asksOff(); window.__asks`);
+    // MotionBgs and Moewalls answered in the page, page by page, which the fixture file can't: `answer` (page code) says what
+    // (name, page, query) gets: {items} or {error}, `ms` late, or `held` until __many.go(). __many.asks: each page asked, when,
+    // and for which search. Any other source's ask goes to the stack. manyEnd takes it off
+    const manyStub = (answer) => js(`(() => { const f = window.fetch, answer = ${answer}; let srcs = null, waits = [];
+      const M = window.__many = { asks: [], go: () => { for (const w of waits.splice(0)) w(); }, off: () => { M.go(); window.fetch = f; } };
+      window.fetch = async (u, o) => { if (!String(u).split("?")[0].endsWith("/browse/many")) return f(u, o);
+        const b = JSON.parse(o.body), t = performance.now();
+        srcs ??= await f(String(u).replace(/\\/browse\\/many.*$/, "/sources"), { headers: o.headers }).then((r) => r.json());
+        const asks = b.asks.map((a) => ({ ...a, name: srcs.find((x) => x.index === a.source)?.name }));
+        if (asks.some((a) => a.name !== ${J(MB)} && a.name !== ${J(MW)})) return f(u, o);
+        for (const a of asks) M.asks.push({ t, name: a.name, page: a.page, q: b.query ?? "" });
+        return new Response(new ReadableStream({ async start(c) {
+          o.signal?.addEventListener("abort", () => { try { c.error(new DOMException("left", "AbortError")); } catch { /* closed */ } });
+          await Promise.all(asks.map(async (a) => { const r = answer(a.name, a.page, b.query ?? "");
+            if (r.held) await new Promise((ok) => waits.push(ok));
+            if (r.ms) await new Promise((ok) => setTimeout(ok, r.ms));
+            try { c.enqueue(new TextEncoder().encode(JSON.stringify({ source: a.source, page: a.page, ...(r.error ? { error: r.error } : { items: r.items }) }) + "\\n")); } catch { /* left */ } }));
+          try { c.close(); } catch { /* left */ } } }), { status: 200, headers: { "Content-Type": "application/x-ndjson" } }); }; })(); true`);
+    const manyEnd = () => js(`window.__many?.off(); true`);
     const srcDone = async () => {
       writeFix({});
       await setSettings({ morphs: true, glows: true, liveWallpaperBehindAllTabs: false, sourcesOn: {} });
@@ -2764,6 +2786,76 @@ app.whenReady().then(async () => {
       return v;
     });
 
+    // src:typing — what is asked while a search is being typed (the 200 ms before its reload) answers the list shown or isn't
+    // asked. A late source's page lands in the pause, short, so the merge wants its next one; and Try again is pressed in it.
+    // Each is done once without typing first, where the next page is asked: else the pause's quiet proves nothing
+    await cell("src:typing", async () => {
+      const v = [], day = Date.UTC(2026, 11, 20);
+      const cards = (pre, n, from) => Array.from({ length: n }, (_, i) => ({ title: `${pre}-${i + 1}`, thumbnailUrl: THUMBS[i % THUMBS.length], animatedThumbnailUrl: null,
+        pageUrl: `https://fixture.invalid/typing/${pre}/${i}`, addedAt: new Date(from - i * 3600e3).toISOString() }));
+      const LONG = cards("mb", 60, day), LATE = cards("mw", 3, day + 86400e3), NEW = cards("new", 3, day), WRONG = cards("wrong", 2, day + 2 * 86400e3);
+      // types `q` (null: nothing), does `act` 20 ms later and reads the page for a second more: every ask, any card of the new
+      // search's page 2, and when the act had its effect (`done`, page code; null: never before the new search was asked)
+      const during = (q, act, done) => page(`const i = m.q(".topbar .tsearch input.search"), M = window.__many, n = M.asks.length, q = ${J(q)}, t0 = performance.now(); let wrong = false, on = true, at = null;
+        const f = () => { wrong ||= !!document.querySelector('.br-scroll [data-title^="wrong-"]'); if (on) requestAnimationFrame(f); }; f();
+        if (q) { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(i, q); i.dispatchEvent(new Event("input", { bubbles: true })); }
+        await m.sleep(20); const did = await (async () => { ${act} })();
+        for (let k = 0; did && at === null && k < 100 && !M.asks.slice(n).some((a) => a.q === q); k++) { if (${done}) at = Math.round(performance.now() - t0); else await m.sleep(5); }
+        await m.sleep(1000); on = false;
+        return { did, at, wrong, asks: M.asks.slice(n).map((a) => ({ ...a, t: Math.round(a.t - t0) })) };`);
+      const firstAsk = (q, r) => r.asks.findIndex((a) => a.q === q && a.page === 1);
+      const early = (q, r) => { const own = firstAsk(q, r); return r.asks.slice(0, own < 0 ? undefined : own).filter((a) => a.page > 1); };
+      // a busy machine's page may get past the pause before the act has its effect: that try says nothing, unless it went wrong
+      const missed = (q, r) => { const own = firstAsk(q, r); return !early(q, r).length && !r.wrong && (r.at === null || own < 0 || r.asks[own].t < r.at); };
+      const TRIES = 4;
+      const judge = async (who, q, r) => {
+        console.log(`        ${who} while typing: ${J(r)}`);
+        if (missed(q, r)) { v.push(`${who}: never inside the typing pause in ${TRIES} tries (the last: ${J(r)}) — proved nothing`); return; }
+        const asked = early(q, r);
+        if (asked.length) v.push(`${who} in the typing pause asked ${J(asked.map((a) => [a.name, a.page, a.q]))} (want nothing before the new search's first page)`);
+        if (r.wrong) v.push(`${who} in the typing pause: cards of the new search's second page showed in the old list`);
+        if (!(await titlesAre(NEW.map((x) => x.title), 3000))) v.push(`${who}, then the search: the grid shows ${J((await brTitles()).slice(0, 6))} (want ${J(NEW.map((x) => x.title))})`);
+      };
+      try {
+        await srcSetup({ [MB]: MB_ITEMS, [MW]: MW_ITEMS }, [MB, MW]);
+        await pickMerged("Newest");
+        // searches "late…": Moewalls' first page held; "fail…": both second pages fail; "next…": the search typed over them, whose
+        // second page has cards only for an ask that comes before its first
+        await manyStub(`(name, p, q) => { const mb = name === ${J(MB)};
+          if (q.startsWith("next")) return p === 1 ? { items: mb ? ${J(NEW)} : [] } : { items: p === 2 && !window.__many.asks.some((a) => a.q === q && a.page === 1) ? ${J(WRONG)} : [], ms: 20 };
+          if (q.startsWith("late")) return p > 1 ? { items: [] } : mb ? { items: ${J(LONG)} } : { items: ${J(LATE)}, held: true };
+          if (q.startsWith("fail")) return p > 1 ? { error: "the second page is down" } : { items: mb ? ${J(cards("mbf", 3, day))} : ${J(cards("mwf", 3, day - 7 * 86400e3))} };
+          return { items: [] }; }`);
+        const type = (q) => page(`const i = m.q(".topbar .tsearch input.search"); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(i, ${J(q)}); i.dispatchEvent(new Event("input", { bubbles: true }));`);
+        // each search is new: one asked lately would show its kept list at once
+        const LANDED = `document.querySelector('[data-wf-source="${MW}"]')?.dataset.wfSrcState === "ok"`;
+        for (let k = 0; k <= TRIES; k++) { // 0: nothing typed
+          const q = `late ${k}`, next = k ? `next late ${k}` : null;
+          await type(q);
+          // the held Moewalls is past the 2 s hold: MotionBgs' 60 show without it, its row warning
+          if (!(await titlesAre(LONG.map((x) => x.title), 5000)) || !(await until(async () => (await rowOf(MW))?.st === "slow", 3000))) { v.push(`${q}: ${(await brTitles()).length} cards, Moewalls' row ${J(await rowOf(MW))} (want MotionBgs' 60, the row "slow") — proved nothing`); break; }
+          await sleep(300);
+          const r = await during(next, `window.__many.go(); return true;`, LANDED);
+          if (!k) { if (r.at === null || !r.asks.some((a) => a.name === MW && a.page === 2 && a.q === q)) v.push(`Moewalls' short late page: ${J(r)} (want it landed and its page 2 asked) — proved nothing`); continue; }
+          if (missed(next, r) && k < TRIES) { console.log(`        a late page landing, try ${k} missed the pause: ${J(r)}`); continue; }
+          await judge("a late page landing", next, r); break;
+        }
+        const RETRY = `[data-grid-msg]:not(.out) [data-retry]`;
+        const press = `const b = document.querySelector(${J(RETRY)}); b?.click(); return !!b;`;
+        for (let k = 0; k <= TRIES; k++) {
+          const q = `fail ${k}`, next = k ? `next fail ${k}` : null;
+          await type(q); await sleep(600); // the last list's own Try again goes with its reload
+          if (!(await until(() => js(`!!document.querySelector(${J(RETRY)})`), 5000))) { v.push(`both second pages failed: no Try again (${J(await brTitles())}) — proved nothing`); break; }
+          await sleep(300);
+          const r = await during(next, press, "true");
+          if (!k) { if (!r.did || !r.asks.some((a) => a.page === 2 && a.q === q)) v.push(`Try again: ${J(r)} (want it pressed and the second pages asked) — proved nothing`); continue; }
+          if (missed(next, r) && k < TRIES) { console.log(`        Try again, try ${k} missed the pause: ${J(r)}`); continue; }
+          await judge("Try again", next, r); break;
+        }
+      } finally { await manyEnd(); await fold(); await sleep(400); await srcDone(); }
+      return v;
+    });
+
     // src:mark — the filter button's warning mark while the rows can't be seen (the panel closed, or the Sources group folded):
     // a source failed or late, in its row's own words; none while the panel shows the row, once the source answers, or
     // unticked; the bar's boxes never move for it
@@ -3002,7 +3094,15 @@ app.whenReady().then(async () => {
       const v = [];
       const ROW = `.wf-col:not(.closing) [data-wf-source="${MW}"]`;
       try {
-        await srcSetup({ [MB]: MB_ITEMS, [MW]: MW_ITEMS }, [MB]);
+        // ticked as it is switched off, it comes back with its tick and its cards
+        await srcSetup({ [MB]: MB_ITEMS, [MW]: MW_ITEMS }, [MB, MW]);
+        await pickMerged("Newest");
+        if (!(await titlesAre(NEWEST, 5000))) v.push(`both ticked: ${J(await brTitles())} (want ${J(NEWEST)}) — proved nothing`);
+        await setSettings({ sourcesOn: { [MW]: false } });
+        if (!(await titlesAre(MB_ITEMS.map((x) => x.title), 5000))) v.push(`Moewalls switched off: ${J(await brTitles())} (want MotionBgs' cards alone) — proved nothing`);
+        await setSettings({ sourcesOn: {} });
+        if (!(await titlesAre(NEWEST, 5000))) v.push(`Moewalls, ticked, switched off and on again: ${J(await brTitles())}, its row ${J(await rowOf(MW))} (want its cards back, ${J(NEWEST)})`);
+        await setTicks([MB]);
         for (const motion of [true, false]) {
           const what = motion ? "motion on" : "motion off";
           await motionTo(motion);
