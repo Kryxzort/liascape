@@ -643,11 +643,7 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 - [ ] The command queue's stall breaker tripped 6× in ~25 min of `src/player/tests/onmachine/speedstorm.py` while every
       verb answered in < 3 ms; not reproduced in a 25 min re-run. The next trip: read its `no reply to … (waited …; gen2
       GCs …, thread-pool queue …)` log line first.
-- [ ] A looping video above 1× holds its picture 13–45 ms at every wrap (a 1080p120 clip at 2–4× on a 240 Hz
-      output: one or two missed frames per wrap; none at 1×). It is mpv's seek back to the file's head: the
-      pass list and plain `loop-file` hold the same. A short clip at a fast speed wraps often (a 6 s clip at 2×: 0.33
-      missed/s, all of them at wraps). Hiding it needs the head decoded ahead of the wrap (e.g. a second core
-      that cuts over). Also: speed changes that cross 1× on a clip the decoder can't play at the higher speed switch
+- [ ] Speed changes that cross 1× on a clip the decoder can't play at the higher speed switch
       `FrameSkip` off and on again each time, and each switch holds the picture 130–210 ms.
 - [ ] **Scene compatibility leftovers**, beside the Queued item "Scenes checked against real Wallpaper Engine" (which
       works down every row of `docs/player/spikes/we-lwe-gap-audit.md`). Each is a fork patch; rerun the corpus, compare

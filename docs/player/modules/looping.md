@@ -1,6 +1,6 @@
 # Looping: a video as a list of its own passes
 
-Covers `src/player/src/sources/passes.rs` and how `src/player/src/sources/mpv.rs` uses it. Rules:
+Covers `src/player/src/sources/passes.rs`, `src/player/src/sources/ahead.rs` and how `src/player/src/sources/mpv.rs` uses them. Rules:
 `.claude/rules/player/sources.md` § Looping. The rest of the mpv source: [sources.md](sources.md).
 
 ## Why not mpv's `loop-file`
@@ -65,6 +65,42 @@ disk until the source's `path` changes (or the source goes), as mpv's own open f
   for such a file; 8.1 and 6.1 leave it 0, and nothing is skipped twice. A file with one edit (ffmpeg warns of more,
   read that way) whose tail reads the same with `advanced_editlist=0` is loaded that way (`Pass::simple_edits`, per
   load through `demuxer-lavf-o`).
+
+## The picture at a wrap above 1×
+
+An EDL wrap is seamless for mpv's demuxer (it reads ahead) but not for its decoder: at every new segment mpv drains it,
+flushes it and feeds it the next pass's head (`f_decoder_wrapper.c`). mpv's playback core asks for a frame only when it
+needs the next one, so nothing hides that time but the frame on screen. At 1× it lasts long enough. At 2× a 1080p120
+clip's picture stands up to 15 ms decoded in software and 7 ms decoded on the GPU and copied: one refresh of a 240 Hz
+output missed at every wrap.
+
+A loop that plays above 1× in one of those two ways gets mpv's own decoder queue (`vd-queue-*`): the decoder runs on a
+thread of its own, about 60 ms of playback ahead, and those frames play through the wrap. They sit between the decoder and
+mpv's playback core, so `end`, seeks, pauses, the sound's clock, `fps_cap` and `time_pos` judge each frame as it is shown,
+as without a queue.
+
+- **Depth** (`Picture::frames`): fps × speed × 60 ms, at least 3 frames, changed live with `speed`
+  (`vd-queue-max-samples`; 1 at ≤ 1×). At most 128 MiB a source, of ordinary memory.
+- **Zero-copy has none, and needs none**: NVDEC misses no refresh at any wrap of a 1080p120 clip at 2× and 4×, with and
+  without B-frames. A queued frame there is one of the decoder's own surfaces: a queue takes 180–240 MiB of video memory a
+  source and changes nothing. mpv's manual warns against the queue with hardware decoding for that pool, which can run
+  dry.
+- **When**: with a file's load at a speed above 1×, where the source has no zero-copy interop (`MpvSource::load_ahead`).
+  A loop sped up later gets it at its next wrap (`at_wrap`), where a decoder's restart is cheapest (one last hold there),
+  and only while nothing is heard: mpv restarts a decoder with a seek in place, which cuts the sound. A loop that is heard
+  keeps the hold until it is muted or a new source plays it. So does a file a zero-copy source decodes in software after
+  all (`hwdec-current`). A `hwdec` change on such a source takes the queue back first,
+  and so does mpv's word that a decoder with a queue is a zero-copy one.
+- **Not covered**: a file that plays plain, a loop whose passes are shorter than a decoder's restart, a speed the
+  decoder can't sustain (`FrameSkip`), pictures too large for 3 frames. Zero-copy on Intel and AMD (VAAPI) isn't measured.
+
+`probe sources` → `decoded_ahead` says the depth (0 = no queue), the log `source.decode_ahead`. `tests/api.rs`
+`bench_wrap_hold` measures the hold and the memory per decoding mode.
+
+Ruled out: a second core that cuts over at the wrap (a decoder session and its memory for as long as the clip plays, two
+sounds to join); our own copies of the head's frames (RGBA textures, and mpv still drops the late frames after them);
+FFmpeg's `concat` demuxer, which never flushes the decoder (it opens and probes the file at every wrap and loses the
+passes' exact lengths and sound); EDL's `no_clip`, which marks no segments (it doesn't seek a repeated file back).
 
 ## Loop off, end, seek
 

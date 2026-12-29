@@ -25,7 +25,8 @@ fail-fast = false
 # separate tables. Guard: scripts/test-when-quiet.sh
 [[profile.default.overrides]]
 filter = '''
-test(=a_fast_speed_the_decoder_cant_sustain_skips_frames_evenly)
+test(=a_fast_loop_never_holds_its_picture_at_a_wrap)
+| test(=a_fast_speed_the_decoder_cant_sustain_skips_frames_evenly)
 | test(=a_scene_at_the_refresh_never_beats_against_the_vblank)
 | test(=a_scene_workers_crash_never_drops_another_outputs_tone)
 | test(=align_end_hands_off_as_a_last_frame_ends)
@@ -37,7 +38,8 @@ priority = -100
 
 [[profile.default.scripts]]
 filter = '''
-test(=a_fast_speed_the_decoder_cant_sustain_skips_frames_evenly)
+test(=a_fast_loop_never_holds_its_picture_at_a_wrap)
+| test(=a_fast_speed_the_decoder_cant_sustain_skips_frames_evenly)
 | test(=a_scene_at_the_refresh_never_beats_against_the_vblank)
 | test(=a_scene_workers_crash_never_drops_another_outputs_tone)
 | test(=align_end_hands_off_as_a_last_frame_ends)

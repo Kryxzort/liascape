@@ -18,6 +18,7 @@
 //! the recipes and the command API's `ready`/`ended`/`position`/`error` events. See
 //! `docs/player/modules/sources.md`.
 
+pub mod ahead;
 pub mod color;
 pub mod frame_skip;
 pub mod host;

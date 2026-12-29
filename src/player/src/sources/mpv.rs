@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use glow::HasContext;
 use serde_json::{Map, Value};
 
+use super::ahead;
 use super::frame_skip::{self, FrameSkip};
 use super::passes::{self, Measured, Pass, PassList};
 use super::render_worker::{Attached, Frame, RenderWorker, SyncFence};
@@ -30,7 +31,7 @@ use crate::mpv::ffi::mpv_error as me;
 use crate::mpv::{
     EndReason, Event, Format, Handle, MpvError, PropData, RenderContext, error_string,
 };
-use crate::units::{GainSlot, Gains, mpv_volume_gain};
+use crate::units::{GainSlot, Gains, SILENT_DB, mpv_volume_gain};
 
 /// Largest texture edge a source renders at; bigger videos are scaled down (aspect kept).
 pub const MAX_TEXTURE_EDGE: u32 = 4096;
@@ -71,6 +72,10 @@ const OBS_AUDIO_SELECTED: u64 = 10;
 /// [`FrameSkip`] judges a fast `speed` by.
 const OBS_FRAME_DROPS: u64 = 11;
 const OBS_CONTAINER_FPS: u64 = 12;
+/// How the file is decoded now ([`MpvSource::zero_copy`]).
+const OBS_HWDEC: u64 = 13;
+/// mpv's own `hwdec-extra-frames`.
+const SURFACES: u32 = 6;
 /// The longest a two-phase teardown waits for the core to go idle before freeing anyway.
 const TEARDOWN_MAX: Duration = Duration::from_millis(500);
 
@@ -451,6 +456,8 @@ enum ReqKind {
     /// A `vd-lavc-skipframe` switch of our own ([`MpvSource::frame_skip_tick`]): no graph prop
     /// to revert; a failure is logged.
     Skip,
+    /// An option of the frames decoded ahead ([`MpvSource::load_ahead`]): the same.
+    Ahead,
 }
 
 /// Where a stepped-mode frame request is ([`MpvSource::step_status`]).
@@ -787,6 +794,15 @@ pub struct MpvSource {
     /// worker mode) and the clip's frame rate.
     frame_skip: FrameSkip,
     vo_drops: u64,
+    /// Frames decoded ahead of a loop's wrap at a fast `speed` ([`ahead`]): whether the core's decoder has a queue, and
+    /// the depth last sent.
+    ahead_on: bool,
+    ahead_sent: u32,
+    /// The `hwdec-extra-frames` last sent ([`MpvSource::restart_decoder`]).
+    surfaces: u32,
+    /// Whether the file's frames are the decoder's own surfaces (mpv's `hwdec-current`, where this core has an interop;
+    /// `None` = no decoder yet).
+    zero_copy: Option<bool>,
     loop_renders: u64,
     container_fps: Option<f64>,
     /// The `vf` last sent to mpv (`None` = none yet) — a push is skipped when unchanged.
@@ -1049,6 +1065,7 @@ impl MpvSource {
             (OBS_AUDIO_SELECTED, "aid", Format::Str),
             (OBS_FRAME_DROPS, "frame-drop-count", Format::I64),
             (OBS_CONTAINER_FPS, "container-fps", Format::F64),
+            (OBS_HWDEC, "hwdec-current", Format::Str),
         ] {
             handle.observe(id, name, f).map_err(api_err)?;
         }
@@ -1231,6 +1248,10 @@ impl MpvSource {
             vf_sent: None,
             frame_skip: FrameSkip::default(),
             vo_drops: 0,
+            ahead_on: false,
+            ahead_sent: 0,
+            surfaces: SURFACES,
+            zero_copy: None,
             loop_renders: 0,
             container_fps: None,
             passes: None,
@@ -1331,6 +1352,11 @@ impl MpvSource {
     /// cached/observed values instead.
     pub fn mpv_get_string(&self, name: &str) -> Option<String> {
         self.handle.as_ref()?.get_property(name)
+    }
+
+    /// Set a raw mpv property behind the source's back. Synchronous — tests only.
+    pub fn mpv_set_string(&self, name: &str, value: &str) -> Result<(), MpvError> {
+        self.core().set_property(name, value)
     }
 
     /// Read a raw mpv property as a double. Synchronous — tests/probes only.
@@ -1693,6 +1719,7 @@ impl MpvSource {
         self.push_vf()?;
         self.push_af()?;
         self.push_loop(false)?;
+        self.load_ahead();
         let simple = self.passes.as_ref().is_some_and(|p| p.pass.simple_edits);
         if self.edits_sent != Some(simple) {
             // Reverts nothing: `path` is already the new one.
@@ -1877,6 +1904,97 @@ impl MpvSource {
             p.last = last;
         }
         Ok(())
+    }
+
+    /// The frames to keep decoded ahead for the current file at the current `speed`.
+    fn frames_ahead(&self) -> u32 {
+        let speed = self.props.get("speed").map_or(1.0, num);
+        self.passes.as_ref().map_or(0, |p| p.pass.picture.frames(speed))
+    }
+
+    /// The same, of a source that loops: nothing else has a wrap.
+    fn wants_ahead(&self) -> u32 {
+        let looping = matches!(self.props.get("loop"), Some(PropValue::Bool(true)));
+        if looping { self.frames_ahead() } else { 0 }
+    }
+
+    /// Before a `loadfile`: whether the new file's decoder gets a queue for the frames of a looping pass list's next
+    /// head ([`ahead`], `docs/player/modules/looping.md` § The picture at a wrap above 1×). mpv makes the queue with
+    /// the decoder, so this changes nothing for a file still playing. None where the decoder may be a zero-copy one: one
+    /// that turns out not to be gets its queue at a wrap ([`at_wrap`](Self::at_wrap)).
+    /// Guards: `tests/sources.rs` `a_fast_loop_never_holds_its_picture_at_a_wrap`,
+    /// `a_queue_goes_before_a_decoder_hands_out_its_own_surfaces`.
+    fn load_ahead(&mut self) {
+        self.switch_ahead(self.hwdec_interop.is_none() && self.wants_ahead() > 0, "load");
+        self.push_ahead();
+    }
+
+    /// The next pass just began. A loop sped up since its load gets its queue here: its decoder restarts at a wrap
+    /// anyway, right after the keyframe the restart seeks from. Only unheard, since that seek cuts the sound (a loop
+    /// that is heard gets it muted, or as a new source), and not beside [`FrameSkip`], whose decoder can't keep up.
+    /// Guard: `tests/sources.rs` `a_loop_sped_up_live_decodes_ahead_from_its_next_silent_wrap`.
+    fn at_wrap(&mut self) {
+        let copied = self.hwdec_interop.is_none() || self.zero_copy == Some(false);
+        let heard = self.has_audio != Some(false)
+            && !matches!(self.props.get("no_audio"), Some(PropValue::Bool(true)))
+            && (self.gains.effective_db() > SILENT_DB || self.gain_dirty);
+        let busy = self.teardown_at.is_some() || self.dead || self.frame_skip.on();
+        if self.ahead_on || !copied || heard || busy || self.wants_ahead() == 0 {
+            return;
+        }
+        self.switch_ahead(true, "wrap");
+        self.push_ahead();
+        self.restart_decoder();
+        self.frame_skip.restarted(Instant::now());
+    }
+
+    /// Ask for the decoder's queue or none, from the next decoder mpv makes on.
+    fn switch_ahead(&mut self, on: bool, at: &str) {
+        if on == self.ahead_on {
+            return;
+        }
+        self.ahead_on = on;
+        self.ahead_sent = 0;
+        if on {
+            self.set_ahead("vd-queue-max-bytes", &ahead::BYTES_MAX.to_string());
+        }
+        self.set_ahead("vd-queue-enable", yes_no(on));
+        crate::log::event(
+            "mpv",
+            crate::log::Level::Info,
+            "source.decode_ahead",
+            None,
+            serde_json::json!({ "on": on, "frames": self.frames_ahead(), "at": at, "path": self.path }),
+        );
+    }
+
+    /// The queue's depth for the current file and `speed`, live; a queue of one frame is as good as none.
+    fn push_ahead(&mut self) {
+        let frames = self.frames_ahead().max(1);
+        if self.ahead_on && frames != self.ahead_sent {
+            self.ahead_sent = frames;
+            self.set_ahead("vd-queue-max-samples", &frames.to_string());
+        }
+    }
+
+    /// Make mpv take its decoder down and a new one up, with an exact seek to where it plays: a changed
+    /// `hwdec-extra-frames` does that, between mpv's own number and one more.
+    fn restart_decoder(&mut self) {
+        self.surfaces = if self.surfaces == SURFACES { SURFACES + 1 } else { SURFACES };
+        self.set_ahead("hwdec-extra-frames", &self.surfaces.to_string());
+    }
+
+    fn set_ahead(&mut self, name: &str, value: &str) {
+        let id = self.req_id();
+        if self.core().set_property_async(id, name, value).is_ok() {
+            let what = format!("{name}={value}");
+            self.inflight.insert(id, Request { what, kind: ReqKind::Ahead });
+        }
+    }
+
+    /// The `sources` probe's `decoded_ahead`: the frames the decoder's queue is asked for (0 = it has none).
+    pub fn decoded_ahead(&self) -> u32 {
+        self.ahead_sent
     }
 
     /// Skip non-reference frames in the decoder while a fast `speed` asks for more frames than
@@ -2181,7 +2299,14 @@ impl MpvSource {
                 None,
                 serde_json::json!({ "what": req.what, "error": error_string(error) }),
             ),
-            ReqKind::Skip => {}
+            ReqKind::Ahead if error < 0 => crate::log::event(
+                "mpv",
+                crate::log::Level::Warn,
+                "source.decode_ahead_failed",
+                None,
+                serde_json::json!({ "what": req.what, "error": error_string(error) }),
+            ),
+            ReqKind::Skip | ReqKind::Ahead => {}
             ReqKind::Prop { prop, prev } => {
                 let newest = self.prop_req.get(&prop) == Some(&id);
                 if newest {
@@ -2387,14 +2512,20 @@ impl MpvSource {
             }
             (OBS_TIME_POS, PropData::F64(raw)) if live => {
                 let frame = self.frame_s();
+                let mut wrapped = false;
                 let t = match &mut self.passes {
                     Some(p) => {
+                        let was = p.current();
                         p.raw = raw;
+                        wrapped = p.current() == was + 1;
                         p.shown(frame).1
                     }
                     None => raw,
                 };
                 self.time_pos = Some(t);
+                if wrapped {
+                    self.at_wrap();
+                }
                 if self.awaiting_flowing && self.flowing_arm_pos.is_none() {
                     self.flowing_arm_pos = Some(t);
                 }
@@ -2459,6 +2590,16 @@ impl MpvSource {
                 self.container_fps = Some(f)
             }
             (OBS_CONTAINER_FPS, PropData::None) if self.is_current() => self.container_fps = None,
+            (OBS_HWDEC, PropData::Str(s)) => {
+                let zero_copy = s != "no" && !s.ends_with("-copy");
+                self.zero_copy = Some(zero_copy);
+                // A wrap judged before mpv told of a changed decoder may have given this one a queue.
+                if zero_copy && self.ahead_on {
+                    self.switch_ahead(false, "zero-copy");
+                    self.restart_decoder();
+                }
+            }
+            (OBS_HWDEC, _) => self.zero_copy = None,
             // `aid` (the *resolved* audio track selection — "manpage: the special
             // value `no` means no track is selected") always has a real textual value
             // ("auto" pre-resolution, then either a track number or `no`), unlike
@@ -3089,7 +3230,11 @@ impl Source for MpvSource {
                 }
                 r
             }
-            "speed" => self.set_f64(prop, "speed", num(v)),
+            "speed" => {
+                let sent = self.set_f64(prop, "speed", num(v));
+                self.push_ahead();
+                sent
+            }
             "loop" => self.push_loop(true),
             "position" => {
                 let t = num(v).to_string();
@@ -3118,7 +3263,14 @@ impl Source for MpvSource {
             }
             // Copy modes unless this render context loaded a GL interop (on the render
             // worker — `mpv_hwdec`, `docs/player/modules/sources.md` § Hardware decoding).
-            "hwdec" => self.set(prop, "hwdec", &mpv_hwdec(&s, self.hwdec_interop)),
+            "hwdec" => {
+                // Zero-copy from here on, maybe: that decoder must not fill a queue with its own surfaces.
+                if self.ahead_on && self.hwdec_interop.is_some() {
+                    self.switch_ahead(false, "hwdec");
+                    self.restart_decoder();
+                }
+                self.set(prop, "hwdec", &mpv_hwdec(&s, self.hwdec_interop))
+            }
             // `vf` `fps=<n>` — never on a still (`want_vf`); the prop keeps the value, and it
             // applies if the load turns out to move.
             "fps_cap" => self.push_vf(),

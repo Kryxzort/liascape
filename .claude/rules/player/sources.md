@@ -154,6 +154,14 @@ Crate-wide rules (units, graph, never fork) are in `.claude/rules/player/core.md
   `a_path_change_mutes_the_old_file_and_never_idles`, `src/player/tests/api.rs`
   `a_measured_path_change_sounds_no_worse_than_a_plain_one`,
   `a_stalled_measurement_plays_the_new_file_plain`, `a_file_swapped_after_its_measurement_keeps_its_own_pass_lengths`.
+- Above 1× keep a pass list's next head decoded ahead (`vd-queue-*`, `src/player/src/sources/ahead.rs`) in software and
+  copy decoding, never zero-copy (its queued frames are decoder surfaces, video memory, and it holds nothing at a wrap).
+  Restart a playing decoder for it only at a wrap while nothing is heard (mpv seeks in place). Judge a queue in a test by
+  mpv's own `dec/video` threads, never by the options we set. Guards: `src/player/tests/sources.rs`
+  `a_fast_loop_never_holds_its_picture_at_a_wrap`, `a_loop_sped_up_live_decodes_ahead_from_its_next_silent_wrap`,
+  `a_queue_goes_before_a_decoder_hands_out_its_own_surfaces`,
+  `frames_decoded_ahead_never_pass_a_pause_a_seek_or_an_end`, `src/player/tests/api.rs`
+  `a_fast_loops_sound_crosses_its_wraps_whole_with_frames_decoded_ahead`, units in `ahead.rs`.
 - Read an MP4 without `advanced_editlist` only with one edit and the same tail (`reads_simply`). Guard: unit
   `simple_edits_only_for_a_primed_mp4_with_one_edit_and_the_same_tail`.
 

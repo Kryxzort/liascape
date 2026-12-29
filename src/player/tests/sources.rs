@@ -365,7 +365,8 @@ fn decode_passes(
 /// its first and last included. Each pass starts `LEAD` before its first frame: with none mpv drops that frame
 /// wherever the sum of the lengths before it rounds to just after its stamp, in a 60 fps Matroska clip (1 ms stamps)
 /// from the second pass on and in a 23.976 fps MP4 from about the 23rd. The player's own lists, decoded as fast as
-/// mpv can and counted off its filter chain's log: a busy machine only takes longer.
+/// mpv can and counted off its filter chain's log: a busy machine only takes longer. The same with frames decoded ahead
+/// (`sources::ahead`): the queue passes a wrap on whole.
 #[test]
 fn every_pass_decodes_every_frame() {
     use liascape_player::sources::passes::{PassList, measure};
@@ -376,13 +377,17 @@ fn every_pass_decodes_every_frame() {
         let clip = passes_clip(rate, frames, ext, false);
         let pass = measure(path_str(&clip)).expect("a measured pass").pass;
         let list = PassList::new(path_str(&clip), &pass).expect("a pass list");
-        let per_pass = decode_passes(&dir, list.url(), pass.len, (0, PASSES), &[("aid", "no")]);
-        let wrong: Vec<(usize, u32)> = per_pass.iter().copied().enumerate().filter(|(_, n)| *n != frames).collect();
-        assert!(
-            wrong.is_empty(),
-            "{rate} fps {ext}: {} of {PASSES} passes decoded other than {frames} frames: {wrong:?}",
-            wrong.len()
-        );
+        for ahead in ["no", "yes"] {
+            let opts = [("aid", "no"), ("vd-queue-enable", ahead), ("vd-queue-max-samples", "12")];
+            let per_pass = decode_passes(&dir, list.url(), pass.len, (0, PASSES), &opts);
+            let wrong: Vec<(usize, u32)> = per_pass.iter().copied().enumerate().filter(|(_, n)| *n != frames).collect();
+            assert!(
+                wrong.is_empty(),
+                "{rate} fps {ext}, decoded ahead {ahead}: {} of {PASSES} passes decoded other than {frames} frames: \
+                 {wrong:?}",
+                wrong.len()
+            );
+        }
     }
 }
 
@@ -426,6 +431,272 @@ fn the_lists_level_steps_lose_no_frame_and_no_sample() {
                 sound.len()
             );
         }
+    }
+}
+
+/// How a video can be decoded, and the `hwdec` that asks for it. The first two get mpv's decoder queue for a fast loop
+/// (`sources::ahead`), zero-copy never.
+const DECODINGS: [(&str, &str); 3] = [("software", "no"), ("copy", "auto-copy"), ("zero-copy", "auto")];
+
+/// Whether mpv decodes `s` that way; a machine (or, for zero-copy, a run without the render worker) that can't says so.
+fn decodes_as(s: &MpvSource, how: &str) -> bool {
+    let now = s.mpv_get_string("hwdec-current").unwrap_or_default();
+    let is = match now.as_str() {
+        "" | "no" => "software",
+        n if n.ends_with("-copy") => "copy",
+        _ => "zero-copy",
+    };
+    println!("{how} decoding: {}", if is == how { now } else { format!("SKIP, mpv decodes it in {is} ({now:?})") });
+    is == how
+}
+
+/// 1080p at 120 fps, every frame its own grey ([`common::flash_index`]), 0.45 s a pass, no sound.
+const FLASH_120: ClipSpec = ClipSpec::Flash { w: 1920, h: 1080, fps: 120, frames: FLASH_FRAMES };
+const FLASH_FRAMES: u32 = 54;
+
+/// The threads mpv decodes video on behind a queue, one per queue (`dec/video`, filters/f_decoder_wrapper.c): what it
+/// really runs, whatever its options read. Without a queue it decodes in its playback core.
+fn decoder_threads() -> usize {
+    let tasks = std::fs::read_dir("/proc/self/task").expect("our threads");
+    tasks
+        .flatten()
+        .filter(|t| std::fs::read_to_string(t.path().join("comm")).is_ok_and(|c| c.trim() == "dec/video"))
+        .count()
+}
+
+/// The last test source's core goes on the reaper's thread: its decoder must not count as the next one's.
+fn no_decoder_left() {
+    let t0 = Instant::now();
+    while decoder_threads() > 0 {
+        assert!(t0.elapsed() < Duration::from_secs(10), "an earlier source's decoder never went");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A loop at 2× shows the frames around its wraps in step like any others: the last of a pass, then the next one's
+/// first, none held. mpv restarts its decoder at each wrap, and the picture waited for it there. Judged by the longest
+/// time one picture stood in the texture from a pass's last frames to the next one's first, against as many frames from
+/// the middle of the same passes, the median of all passes, so what a busy machine holds it holds in both; and by the
+/// frames the texture never showed. In each decoding mode apart ([`DECODINGS`]), and both loaded at 2× and sped up to it
+/// while it plays, unheard (the clip has no sound). Zero-copy it holds nothing without a queue, and never has one: a
+/// queued frame would be a surface of the decoder's own, the card's memory.
+#[test]
+fn a_fast_loop_never_holds_its_picture_at_a_wrap() {
+    const PASSES: usize = 30;
+    // Judged of each pass: its last TAIL frames with the next one's first HEAD, and TAIL + HEAD from its middle.
+    const TAIL: u32 = 4;
+    const HEAD: u32 = 12;
+    const MID: u32 = FLASH_FRAMES / 2 - (TAIL + HEAD) / 2;
+    let Some((_serial, gfx)) = gpu() else { return };
+    let clip = ensure_clip("flash_1080p120_54", FLASH_120);
+    for (hwdec, opt, live) in DECODINGS.iter().flat_map(|(how, opt)| [(*how, *opt, false), (*how, *opt, true)]) {
+        no_decoder_left();
+        let speed = if live { 1.0 } else { 2.0 };
+        let mut src = open_ready(&gfx, path_str(&clip), json!({"loop": true, "speed": speed, "hwdec": opt}));
+        if !decodes_as(&src, hwdec) {
+            continue;
+        }
+        let wake = Some(src.wake_fd());
+        let queues = usize::from(hwdec != "zero-copy");
+        if live {
+            pump(&gfx, &mut src, wake, Duration::from_secs(1), |_, _| false);
+            assert_eq!(decoder_threads(), 0, "hwdec {hwdec}: a decoder queue at 1×");
+            src.apply("speed", &PropValue::F64(2.0)).expect("speed");
+            let (_, ok) = pump(&gfx, &mut src, wake, Duration::from_secs(5), |_, _| decoder_threads() == queues);
+            assert!(ok, "hwdec {hwdec}: mpv never started a decoder queue after the speed-up");
+        }
+        let way = hwdec;
+        let hwdec = if live { format!("{hwdec}, sped up live") } else { hwdec.to_string() };
+        // Each frame as it came into the texture: (pass, frame, when).
+        let mut seen: Vec<(usize, u32, Instant)> = Vec::new();
+        let (_, ok) = pump(&gfx, &mut src, wake, Duration::from_secs(40), |_, s| {
+            if let Some(n) = common::flash_index(centre(&gfx, s)) {
+                match seen.last() {
+                    Some(&(_, l, _)) if n == l => {}
+                    last => {
+                        let pass = last.map_or(0, |&(p, l, _)| p + usize::from(n < l));
+                        seen.push((pass, n, Instant::now()));
+                    }
+                }
+            }
+            seen.last().is_some_and(|s| s.0 > PASSES + 1)
+        });
+        assert!(ok, "hwdec {hwdec}: only {} passes in 40 s", seen.last().map_or(0, |s| s.0));
+        assert_eq!(decoder_threads(), queues, "{way} decoding: the decoder queues");
+        // The longest a picture stood (ms) and the frames never shown, from frame `from` of pass `p`, TAIL + HEAD on.
+        let judge = |p: usize, from: u32| {
+            let at = |s: &(usize, u32, Instant)| s.0 * FLASH_FRAMES as usize + s.1 as usize;
+            let (a, n) = (p * FLASH_FRAMES as usize + from as usize, (TAIL + HEAD) as usize);
+            let of: Vec<_> = seen.iter().filter(|s| (a..a + n).contains(&at(s))).collect();
+            let held = of.windows(2).map(|w| (w[1].2 - w[0].2).as_secs_f64() * 1e3).fold(0.0, f64::max);
+            (held, n - of.len())
+        };
+        // The first pass holds the start, the last one is still running.
+        let at_wraps: Vec<(f64, usize)> = (1..=PASSES).map(|p| judge(p, FLASH_FRAMES - TAIL)).collect();
+        let between: Vec<(f64, usize)> = (1..=PASSES).map(|p| judge(p, MID)).collect();
+        println!("hwdec {hwdec}: longest hold (ms) and frames lost at the wraps {at_wraps:.1?}, between {between:.1?}");
+        let median = |v: &[(f64, usize)]| {
+            let (mut held, mut lost): (Vec<f64>, Vec<usize>) = v.iter().copied().unzip();
+            held.sort_by(f64::total_cmp);
+            lost.sort_unstable();
+            (held[held.len() / 2], lost[lost.len() / 2])
+        };
+        let ((held, lost), (usual, usually_lost)) = (median(&at_wraps), median(&between));
+        println!("hwdec {hwdec}: median {held:.1} ms and {lost} frames at a wrap, {usual:.1} ms and {usually_lost} between");
+        if usually_lost > 2 {
+            // Drawn on this thread, without the render worker: its wraps prove nothing.
+            assert!(!worker_mode(), "hwdec {hwdec}: this machine can't show the clip at 2× in the middle of a pass");
+            println!("SKIP hwdec {hwdec}: this machine can't show the clip at 2× without the render worker");
+            continue;
+        }
+        // Without a queue 0.8–2.4 ms longer in software and copy decoding (a clip this plain decodes fast, a real one
+        // holds longer: `tests/api.rs` `bench_wrap_hold`), with one 0.2 at most.
+        assert!(
+            held <= usual + 0.5 && lost <= usually_lost + 1,
+            "hwdec {hwdec}: a picture stands {held:.1} ms at a wrap and {lost} frames are lost, {usual:.1} ms and \
+             {usually_lost} in the middle of a pass"
+        );
+    }
+}
+
+/// A loop sped up since its load gets frames decoded ahead from its next wrap on, if nothing is heard: giving the
+/// decoder a queue seeks in place, which cuts the sound. One that is heard keeps its sound and gets them once it is
+/// muted (or as a new source). Back at 1× the queue empties, and the clip loops on throughout.
+#[test]
+fn a_loop_sped_up_live_decodes_ahead_from_its_next_silent_wrap() {
+    let Some((_serial, gfx)) = gpu() else { return };
+    let silent = ensure_clip("frame_index_30", ClipSpec::FrameIndex { frames: 30 });
+    for (clip, heard) in [(silent, false), (frame_index_with_sound(), true)] {
+        no_decoder_left();
+        let mut src = open_ready(&gfx, path_str(&clip), json!({"loop": true, "hwdec": "no"}));
+        let wake = Some(src.wake_fd());
+        let mut wraps = Wraps::new();
+        let mut on = |src: &mut MpvSource, n: usize| {
+            let to = wraps.seen + n;
+            let (_, ok) = pump(&gfx, src, wake, Duration::from_secs(10), |_, s| wraps.look(&gfx, s).1 >= to);
+            assert!(ok, "heard {heard}: not {n} more wraps in 10 s");
+            settle(&gfx, src);
+            (src.decoded_ahead(), decoder_threads())
+        };
+        assert_eq!(on(&mut src, 1), (0, 0), "heard {heard}: decoded ahead at 1×");
+        src.apply("speed", &PropValue::F64(2.0)).expect("speed");
+        if heard {
+            assert_eq!(on(&mut src, 2), (0, 0), "a loop that is heard had its decoder restarted");
+            src.apply("gain.mute", &PropValue::F64(-96.0)).expect("mute");
+        }
+        let (frames, queues) = on(&mut src, 2);
+        assert!(frames >= 3 && queues == 1, "heard {heard}: {frames} frames asked of {queues} decoder queues");
+        assert_eq!(src.mpv_get_string("vd-queue-max-samples"), Some(frames.to_string()));
+        src.apply("speed", &PropValue::F64(1.0)).expect("speed");
+        assert_eq!(on(&mut src, 1), (1, 1), "heard {heard}: back at 1×");
+    }
+}
+
+/// A decoder that hands out its own surfaces never fills a queue: one made while the same source was decoded in software
+/// goes when `hwdec` changes to a zero-copy one or a new file loads, which may be decoded that way; the clip loops on.
+/// Only where the source has a zero-copy interop (`RENDER_WORKER` on).
+#[test]
+fn a_queue_goes_before_a_decoder_hands_out_its_own_surfaces() {
+    let Some((_serial, gfx)) = gpu() else { return };
+    let clip = ensure_clip("flash_1080p120_54", FLASH_120);
+    for new_file in [false, true] {
+        no_decoder_left();
+        let mut src = open_ready(&gfx, path_str(&clip), json!({"loop": true, "speed": 2.0, "hwdec": "auto"}));
+        if src.hwdec_interop().is_none() {
+            println!("SKIP: no zero-copy decoding on this machine or without the render worker");
+            return;
+        }
+        assert!(decodes_as(&src, "zero-copy"), "mpv fell back from the GPU: a queue took its surfaces");
+        let wake = Some(src.wake_fd());
+        let until = |src: &mut MpvSource, queues: usize, decoder: &str| {
+            let (_, ok) = pump(&gfx, src, wake, Duration::from_secs(5), |_, s| {
+                let now = s.mpv_get_string("hwdec-current").unwrap_or_default();
+                decoder_threads() == queues && now == decoder
+            });
+            assert!(ok, "new file {new_file}: {} queues, not {queues}, decoded {decoder:?}", decoder_threads());
+        };
+        let zero_copy = src.mpv_get_string("hwdec-current").expect("a decoder");
+        until(&mut src, 0, &zero_copy);
+        src.apply("hwdec", &PropValue::Str("no".into())).expect("software");
+        until(&mut src, 1, "no");
+        if new_file {
+            // Still decoded in software: the queue is back at its first wrap, not before.
+            let big = ensure_clip("flash_4k30_30", ClipSpec::Flash { w: 3840, h: 2160, fps: 30, frames: 30 });
+            src.apply("path", &PropValue::Str(path_str(&big).into())).expect("path");
+            let (evs, ok) = pump(&gfx, &mut src, wake, Duration::from_secs(8), |evs, _| ready(evs));
+            assert!(ok, "the new file never readied: {evs:?}");
+            assert_eq!(decoder_threads(), 0, "a queue before the new file's decoder is known");
+            until(&mut src, 1, "no");
+        }
+        if !new_file {
+            // A decoder that turns zero-copy with its queue on, as after a wrap judged before mpv told of the change.
+            let zero = mpv_hwdec("auto", src.hwdec_interop());
+            src.mpv_set_string("hwdec", &zero).expect("raw hwdec");
+            until(&mut src, 0, &zero_copy);
+            src.apply("hwdec", &PropValue::Str("no".into())).expect("software");
+            until(&mut src, 1, "no");
+        }
+        src.apply("hwdec", &PropValue::Str("auto".into())).expect("zero-copy");
+        until(&mut src, 0, &zero_copy);
+        let mut wraps = 0;
+        let mut last = 0;
+        let (_, ok) = pump(&gfx, &mut src, wake, Duration::from_secs(5), |_, s| {
+            if let Some(n) = common::flash_index(centre(&gfx, s)) {
+                wraps += usize::from(n < last);
+                last = n;
+            }
+            wraps > 2
+        });
+        assert!(ok, "new file {new_file}: not three more wraps");
+        until(&mut src, 0, &zero_copy);
+    }
+}
+
+/// Frames decoded ahead are only shown in their turn: a pause just before a wrap holds the frame it came on, a seek made
+/// in that pause shows its own frame, and a loop turned off ends on its last frame after the passes it said
+/// (`extra_passes`), with the next pass's head already decoded each time. In
+/// software and copy decoding.
+#[test]
+fn frames_decoded_ahead_never_pass_a_pause_a_seek_or_an_end() {
+    let Some((_serial, gfx)) = gpu() else { return };
+    for (how, opt) in &DECODINGS[..2] {
+        let mut src =
+            open_ready(&gfx, path_str(&frame_index_with_sound()), json!({"loop": true, "speed": 2.0, "hwdec": opt}));
+        if !decodes_as(&src, how) {
+            continue;
+        }
+        let wake = Some(src.wake_fd());
+        assert!(src.decoded_ahead() >= 3, "nothing decoded ahead: this proved nothing");
+        let mut wraps = Wraps::new();
+        let (_, ok) = pump(&gfx, &mut src, wake, Duration::from_secs(5), |_, s| {
+            let (m, n) = wraps.look(&gfx, s);
+            n >= 1 && (25..=27).contains(&m)
+        });
+        assert!(ok, "never near a wrap");
+        src.apply("paused", &PropValue::Bool(true)).expect("pause");
+        // What mpv already gave its video output still shows (a few frames, `SnapshotSource`'s reason).
+        pump(&gfx, &mut src, wake, Duration::from_millis(200), |_, _| false);
+        let held = wraps.look(&gfx, &src).0;
+        pump(&gfx, &mut src, wake, Duration::from_millis(300), |_, _| false);
+        assert!((wraps.look(&gfx, &src).0 - held).abs() <= 1, "the picture moved in a pause, from frame {held}");
+        src.apply("position", &PropValue::F64(0.5)).expect("seek");
+        let (_, ok) =
+            pump(&gfx, &mut src, wake, Duration::from_secs(3), |_, s| (wraps.look(&gfx, s).0 - 15).abs() <= 1);
+        assert!(ok, "the seek to 0.5 s shows frame {}, not 15", wraps.look(&gfx, &src).0);
+        src.apply("paused", &PropValue::Bool(false)).expect("resume");
+        src.apply("loop", &PropValue::Bool(false)).expect("loop off");
+        let Some(PropValue::I64(said)) = src.read("extra_passes") else { panic!("no extra_passes") };
+        let mut wraps = Wraps::new();
+        let (_, ok) = pump(&gfx, &mut src, wake, Duration::from_secs(6), |evs, s| {
+            wraps.look(&gfx, s);
+            ended(evs)
+        });
+        assert!(ok, "never ended");
+        let (m, begun) = wraps.look(&gfx, &src);
+        assert_eq!(begun as i64, said, "the passes begun before the end");
+        // mpv says the end with its last frames still on their way to the texture, with a queue or without.
+        let (_, ok) = pump(&gfx, &mut src, wake, Duration::from_millis(500), |_, s| wraps.look(&gfx, s).0 == 29);
+        assert!(ok, "ended on frame {}, not its last (29); {m} as it ended", wraps.look(&gfx, &src).0);
     }
 }
 

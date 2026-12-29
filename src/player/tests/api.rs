@@ -7400,6 +7400,101 @@ fn bench_render_worker_ab() {
     }
 }
 
+/// The videos the server `pid` decodes behind a queue: mpv's own thread for each (`dec/video`,
+/// filters/f_decoder_wrapper.c), whatever its options read.
+fn decoder_threads(pid: u32) -> usize {
+    thread_ticks(pid).values().filter(|(comm, _)| comm == "dec/video").count()
+}
+
+/// A measurement (not a check — `cargo test --release --test api -- --ignored bench_wrap_hold --nocapture`): whether a
+/// fast loop's picture holds at its wraps (`sources::ahead`), and what the frames decoded ahead cost. One 1080p120 clip,
+/// two, and one on both of two 1920×1080@240 outputs, for each way to decode (software, copied from the GPU,
+/// zero-copy), each on a fresh server. `LIASCAPE_BENCH_ROUNDS`, default 1; `LIASCAPE_BENCH_SPEED`, default 2;
+/// `LIASCAPE_BENCH_CLIP` `1080p120`, `b-frames` (the same with B-frames) or `4k60`; `LIASCAPE_BENCH_DECODING` one way
+/// to decode. One `BENCH {json}` line per run:
+/// - `asked`, `decoder` (mpv's `hwdec-current`), `interop` (`cuda` = NVIDIA, `vaapi` = Intel / AMD), `ahead` (the frames
+///   asked of the decoder's queue) and `queues` (those mpv runs);
+/// - `wraps` seen, and `wrap` / `between`: over ~0.5 s windows of the first output (of two sharing the source, the worse
+///   one) with and without a wrap in them, how many windows, the missed refreshes in all and per window, the longest
+///   interval. A hold at the wraps is `wrap` above `between`;
+/// - `vram_mib` and `rss_mib`: the player process's video memory and its ordinary one, the medians of a sample per
+///   window.
+#[test]
+#[ignore]
+fn bench_wrap_hold() {
+    let env = |k: &str, or: &str| std::env::var(k).unwrap_or_else(|_| or.into());
+    let rounds: usize = env("LIASCAPE_BENCH_ROUNDS", "1").parse().expect("rounds");
+    let speed: f64 = env("LIASCAPE_BENCH_SPEED", "2").parse().expect("a speed");
+    let only = env("LIASCAPE_BENCH_DECODING", "");
+    let clip = match env("LIASCAPE_BENCH_CLIP", "1080p120").as_str() {
+        "4k60" => ensure_clip("bench_testsrc_4k60", BENCH_4K60),
+        "b-frames" => ensure_clip("bench_bframes_1080p120", ClipSpec::BFrames { w: 1920, h: 1080, fps: 120, secs: 6 }),
+        _ => ensure_clip("bench_testsrc_1080p120", BENCH_1080P120),
+    };
+    let mut gpu = liascape_player::vram::probe_from_env();
+    let modes = [("software", "no"), ("copy", "auto-copy"), ("zero-copy", "auto")];
+    let cases = (0..rounds)
+        .flat_map(|round| modes.into_iter().filter(|m| only.is_empty() || only == m.0).map(move |m| (round, m)))
+        .flat_map(|(round, m)| [(1, 1), (2, 2), (1, 2)].map(|n| (round, m, n)));
+    for (round, (how, hwdec), (videos, outputs)) in cases {
+        let args = ["--render-worker", "on", "--outputs", "1920x1080@240,1920x1080@240", "--redraw-policy", "content"];
+        let Some(srv) = real_serve_env(&args, &[]) else { return };
+        let pid = srv.child.as_ref().unwrap().id();
+        let mut c = srv.client();
+        let mut ids = Vec::new();
+        for out in ["VIRTUAL-1", "VIRTUAL-2"].iter().take(videos) {
+            let id = create_src(&mut c, json!({"path": s(&clip), "loop": true, "speed": speed, "hwdec": hwdec}));
+            c.ok("set", json!({"path": format!("lay:{out}:main.content"), "value": id}));
+            wait_playing(&mut c, &id, 0.5);
+            ids.push(id);
+        }
+        let shared = outputs > videos;
+        if shared {
+            c.ok("set", json!({"path": "lay:VIRTUAL-2:main.content", "value": ids[0]}));
+        }
+        std::thread::sleep(Duration::from_secs(1));
+        // Per kind of window: (windows, missed, longest ms).
+        let (mut wrap, mut between) = ((0u32, 0u64, 0f64), (0u32, 0u64, 0f64));
+        let (mut vram, mut rss, mut wraps) = (Vec::new(), Vec::new(), 0u32);
+        let pos = format!("{}.time_pos", ids[0]);
+        let _ = frames_all(&mut c);
+        let mut from = f64_of(&mut c, &pos).unwrap_or(0.0);
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(500));
+            let f = c.ok("probe", json!({"name": "frames", "args": {"reset": true}}));
+            let of: Vec<&Value> = (0..if shared { 2 } else { 1 }).map(|i| &f["outputs"][i]["all"]).collect();
+            let to = f64_of(&mut c, &pos).unwrap_or(0.0);
+            // Too near an end to say which window the wrap fell in: the hold may be in the next one.
+            wraps += u32::from(to < from);
+            let near = !(0.1..=5.9).contains(&to);
+            let w = if to < from || near { &mut wrap } else { &mut between };
+            *w = (
+                w.0 + 1,
+                w.1 + of.iter().filter_map(|f| f["missed"].as_u64()).max().unwrap_or(0),
+                of.iter().filter_map(|f| f["max_ms"].as_f64()).fold(w.2, f64::max),
+            );
+            from = to;
+            vram.extend(gpu.sample(&[pid]).ok().and_then(|x| x.procs?.get(&pid).copied()));
+            let pages = std::fs::read_to_string(format!("/proc/{pid}/statm")).unwrap_or_default();
+            rss.extend(pages.split(' ').nth(1).and_then(|n| n.parse::<f64>().ok()).map(|n| n / 256.0));
+        }
+        let line = |(n, missed, max): (u32, u64, f64)| {
+            json!({"windows": n, "missed": missed, "per_window": missed as f64 / f64::from(n.max(1)), "max_ms": max})
+        };
+        let mid = |v: &[f64]| sorted(v).get(v.len() / 2).copied();
+        let p = source_probe(&mut c, &ids[0]);
+        println!(
+            "BENCH {}",
+            json!({"round": round, "kind": "wrap_hold", "speed": speed, "asked": how, "decoder": p["mpv_hwdec_current"],
+                   "interop": p["hwdec_interop"], "skips_frames": p["frame_skip"]["on"], "videos": videos,
+                   "outputs": outputs, "ahead": p["decoded_ahead"], "queues": decoder_threads(pid), "wraps": wraps,
+                   "wrap": line(wrap), "between": line(between), "vram_probe": gpu.name(), "vram_mib": mid(&vram),
+                   "rss_mib": mid(&rss)})
+        );
+    }
+}
+
 /// A measurement (not a check — `LIASCAPE_BENCH_CLIP=<video> cargo test --release --test api --
 /// --ignored bench_heavy_video_speed --nocapture`; skipped without the clip): a video too heavy for
 /// the hardware decoder at high speeds (e.g. 3840×2160@120 H.264 at ~100 Mbps) on one
@@ -18128,6 +18223,98 @@ fn a_looping_videos_sound_has_no_gap_and_stays_in_sync() {
                  from sound cut or moved: {why}"
             );
         }
+    }
+}
+
+/// Where the chirp of [`head_clip`] starts over in a recording of it at 2×, from its pitch (mpv keeps it at any speed),
+/// each `(s in the recording, the pitch just before, the pitch it starts from)`: a few cycles' mean, Hz. The start's is
+/// read 30–60 ms in, past the stretching's own crossfade over the wrap, and taken back by the chirp's rise.
+fn chirp_restarts(rec: &[f32]) -> Vec<(f64, f64, f64)> {
+    let ups: Vec<f64> = rec
+        .windows(2)
+        .enumerate()
+        .filter(|(_, w)| w[0] < 0.0 && w[1] >= 0.0)
+        .map(|(i, w)| i as f64 + f64::from(w[0] / (w[0] - w[1])))
+        .collect();
+    let hz = |a: usize, b: usize| (b - a) as f64 * 48_000.0 / (ups[b] - ups[a]);
+    let mut found = Vec::new();
+    let mut i = 8;
+    while i + 5 < ups.len() {
+        // the old pitch up to here, the new one from a cycle on (the cycle across is neither)
+        let (before, after) = (hz(i - 8, i), hz(i + 1, i + 4));
+        if before > 1500.0 && after < 600.0 {
+            let at = |ms: f64| ups.partition_point(|u| *u < ups[i] + ms * 48.0);
+            let (a, b) = (at(30.0), at(60.0));
+            if b >= ups.len() {
+                break;
+            }
+            let rise = 800.0 * ((ups[a] + ups[b]) / 2.0 - ups[i]) / 48_000.0;
+            found.push((ups[i] / 48_000.0, before, hz(a, b) - rise));
+            i += 20;
+        }
+        i += 1;
+    }
+    found
+}
+
+/// A looping video's sound at 2× crosses its wraps whole with the next pass's frames decoded ahead
+/// (`sources::ahead`): no run of exact silence, each pass up to its last moments and from its first, one every half of
+/// its length. Told from the chirp's pitch, since a speed's stretching moves its phase about. A run in which the graph lost cycles (a
+/// quantum of silence each, the machine's doing) is run again, up to three times.
+#[test]
+fn a_fast_loops_sound_crosses_its_wraps_whole_with_frames_decoded_ahead() {
+    const RUNS: usize = 3;
+    for run in 1..=RUNS {
+        let Some((serial, root, pw)) = private_pw() else { return };
+        let srv = scene_audio_serve(&pw, root.clone(), serial);
+        let mut c = srv.client();
+        if !rt_graph_or_skip(&pw, &mut c) {
+            return;
+        }
+        let (clip, _) = head_clip(30, HEAD_SECS);
+        let scratch = MemDir::new(&root, &format!("liascape-fast-loop-{}-{run}", std::process::id()));
+        let wav = scratch.0.join("sink.wav");
+        let mut rec = Recorder(Some(record_sink_rt(&pw, &wav).0));
+        let v = create_src(&mut c, json!({"path": s(&clip), "loop": true, "speed": 2.0, "hwdec": "no"}));
+        show_all(&mut c, &v);
+        wait_playing(&mut c, &v, 0.5);
+        let pid = srv.child.as_ref().unwrap().id();
+        assert_eq!(decoder_threads(pid), 1, "nothing decoded ahead: this proved nothing");
+        std::thread::sleep(Duration::from_secs(13));
+        assert_eq!(decoder_threads(pid), 1, "the queue went meanwhile");
+        let lost = lost_cycles(&pw);
+        let (left, _) = stop_sink_recording(rec.0.take().expect("recording"), &wav);
+        let first = left.iter().position(|v| v.abs() > 1e-5).expect("sound");
+        let end = left.iter().rposition(|v| v.abs() > 1e-5).expect("sound");
+        let (mut holes, mut b) = (Vec::new(), first);
+        for (i, v) in left.iter().enumerate().take(end + 1).skip(first) {
+            if *v != 0.0 {
+                if i - b >= 3 {
+                    holes.push((b as f64 / 48_000.0, i - b));
+                }
+                b = i + 1;
+            }
+        }
+        let wraps = chirp_restarts(&left[first..=end]);
+        println!("run {run}: graph cycles lost {lost:?}, exact silence {holes:.3?}, wraps (s, Hz before, after) {wraps:.3?}");
+        let apart: Vec<f64> = wraps.windows(2).map(|w| w[1].0 - w[0].0).collect();
+        let whole = HEAD_SECS / 2.0;
+        // 300 Hz at a pass's first sample, +400 Hz a second of the file: both ends within 75 ms of it, what a few
+        // cycles' mean tells apart.
+        let (top, tol) = (300.0 + 400.0 * HEAD_SECS, 400.0 * 0.075);
+        let why = if !holes.is_empty() {
+            format!("exact silence (s, samples) {holes:.3?}")
+        } else if wraps.len() < 5 {
+            format!("only {} wraps heard in 13 s of a pass every {whole} s", wraps.len())
+        } else if let Some(w) = wraps.iter().find(|w| (w.1 - top).abs() > tol || (w.2 - 300.0).abs() > tol) {
+            format!("a pass cut at the wrap at {:.3} s: {:.0} Hz before it (not {top}), from {:.0} after (not 300)", w.0, w.1, w.2)
+        } else if apart.iter().any(|d| (d - whole).abs() > 0.03) {
+            format!("passes {apart:.3?} s apart, not {whole}")
+        } else {
+            return;
+        };
+        assert!(lost.as_ref().is_none_or(|l| !l.is_empty()) && run < RUNS, "{why} (graph cycles lost: {lost:?})");
+        println!("run {run} lost graph cycles, which sound like a cut: {why}");
     }
 }
 

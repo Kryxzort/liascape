@@ -92,6 +92,13 @@ impl FrameSkip {
         was
     }
 
+    /// The decoder restarted for another reason (`sources::ahead`): the drops of that aren't a trend either. Guard:
+    /// unit `the_drops_of_a_decoders_restart_are_not_a_trend`.
+    pub fn restarted(&mut self, now: Instant) {
+        self.samples.clear();
+        self.changed_at = Some(now);
+    }
+
     /// One observation: `speed` now, mpv's cumulative VO drops (`frame-drop-count`) and the
     /// cumulative frames rendered, and the clip's frame rate (`container-fps`) if known.
     /// Returns the new state when it changes (the caller sends [`SKIP`] / [`NO_SKIP`]).
@@ -352,6 +359,15 @@ mod tests {
         // A short burst right after switching off, then clean: never back on.
         assert!(s.run(0.4, 1.2, 200.0, 0.0, Some(120.0)).is_empty());
         assert!(s.run(3.0, 1.2, 0.0, 144.0, Some(120.0)).is_empty());
+    }
+
+    #[test]
+    fn the_drops_of_a_decoders_restart_are_not_a_trend() {
+        let mut s = Sim::new();
+        assert!(s.run(2.0, 2.0, 0.0, 240.0, Some(120.0)).is_empty());
+        s.f.restarted(s.now);
+        assert!(s.run(0.2, 2.0, 200.0, 0.0, Some(120.0)).is_empty());
+        assert!(s.run(3.0, 2.0, 0.0, 240.0, Some(120.0)).is_empty());
     }
 
     #[test]

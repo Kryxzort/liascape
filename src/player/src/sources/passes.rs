@@ -17,6 +17,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::Value;
 
+use super::ahead::Picture;
+
 /// How long ffprobe may take (measured 10–30 ms; 0.2 s for a file that is one long GOP, whose tail is the whole
 /// file). Past it the file plays plain.
 pub const MEASURE_MAX: Duration = Duration::from_secs(2);
@@ -56,6 +58,8 @@ pub struct Pass {
     /// MP4 that has an edit for them (20–45 ms off the head of the sound), and this file has the same time stamps
     /// either way. Guard: `tests/api.rs` `a_looping_videos_sound_has_no_gap_and_stays_in_sync` (AAC in MP4).
     pub simple_edits: bool,
+    /// What its frames decoded ahead of a wrap are ([`super::ahead`]).
+    pub picture: Picture,
 }
 
 /// A version of a file: its device and inode (another file moved over it), size, and modification and change times
@@ -284,7 +288,7 @@ fn ffprobe(path: &str, simple_edits: bool) -> Option<Probed> {
         "9999999%",
         "-show_entries",
         "format=format_name,start_time:\
-         stream=index,codec_type,time_base,start_time,initial_padding:\
+         stream=index,codec_type,time_base,start_time,initial_padding,width,height,pix_fmt,avg_frame_rate:\
          stream_disposition=default,attached_pic:\
          packet=stream_index,pts,dts,duration,flags",
         "-of",
@@ -431,6 +435,7 @@ fn pass_of(probe: &Value) -> Option<Pass> {
         start,
         fill: fills(len, start, frame, probe),
         simple_edits: false,
+        picture: Picture::of(video.v),
     })
 }
 
@@ -911,7 +916,7 @@ mod tests {
     /// The list mpv is handed names the next level down, which names the file.
     #[test]
     fn a_pass_list_lives_in_memory_files() {
-        let pass = Pass { len: 2.0, start: 0.0, fill: false, simple_edits: false };
+        let pass = Pass { len: 2.0, start: 0.0, fill: false, simple_edits: false, picture: Picture::default() };
         let l = PassList::new("/m/a.mp4", &pass).expect("memfd");
         let mut url = l.url().to_string();
         for _ in 0..LEVELS {

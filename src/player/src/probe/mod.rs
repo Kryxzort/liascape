@@ -264,6 +264,8 @@ fn sources(rt: &mut Runtime, args: &Value) -> Result<Value, ApiError> {
             );
             // Decoder-side frame skipping at a fast speed (`sources::frame_skip`).
             o.insert("frame_skip".into(), m.frame_skip_state());
+            // Frames decoded ahead of a loop's wrap at a fast speed (`sources::ahead`).
+            o.insert("decoded_ahead".into(), json!(m.decoded_ahead()));
             o.insert("requests_in_flight".into(), json!(m.requests_in_flight()));
             // The graph `af` mpv refused to build (it plays the fallback chain: no user filters).
             o.insert(
