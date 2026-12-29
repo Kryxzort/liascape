@@ -809,7 +809,17 @@ public static class ServerHost
         // GET → {library, browse}; POST {scope, hide: [{key, title, source?, card?}], unhide: [key]} → the new state
         // (broadcast as `hidden-changed`) and `undo`, the Undo stack after it. A Hide goes on that stack like a removal;
         // nothing touches a file.
-        app.MapGet("/hidden", () => Results.Json(HiddenItems.Load()));
+        // A file that can't be read is a 500, never "nothing hidden": the Library would show what the user hid.
+        // Guard: scripts/test-hidden.sh § torn
+        app.MapGet("/hidden", () =>
+        {
+            try { return Results.Json(HiddenItems.Saved()); }
+            catch (Exception e)
+            {
+                Console.Error.WriteLine($"hidden: {HiddenItems.FilePath} unreadable ({e.Message})");
+                return Results.Json(new { error = "the list of hidden wallpapers can't be read" }, statusCode: 500);
+            }
+        });
         app.MapPost("/hidden", (HiddenReq r) =>
         {
             if (!HiddenItems.ValidScope(r.Scope)) return Results.BadRequest(new { error = "scope must be library or browse" });

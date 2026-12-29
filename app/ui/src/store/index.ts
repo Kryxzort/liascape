@@ -250,6 +250,11 @@ interface State {
   weFilter: WorkshopFilter; libFilter: WorkshopFilter; webFilter: WorkshopFilter;
   // the hidden cards (GET /hidden, WS hidden-changed); hide goes on the backend's Undo stack (the top bar's Undo), unhide doesn't
   hidden: HiddenState; setHidden(h: HiddenState): void;
+  // whether the Library may show its cards: "wait" until /hidden first answers, "failed" once a live backend refused that
+  // read or took longer than BACKEND_DOWN_MS (the Library says so, with Retry and Show them all), then "open" for good. Someone may hide a
+  // card so that others don't see it: a hidden one never shows because the list is missing, only by showAllCards.
+  // Guard: probe-intro intro:hiddenHang, intro:hiddenFail
+  hiddenGate: "wait" | "failed" | "open"; showAllCards(): void;
   hideCards(scope: HiddenScope, entries: HideEntry[]): Promise<void>;
   unhideCards(scope: HiddenScope, keys: string[], titles: string[]): Promise<void>;
   // the shown Browse source's Hidden row is ✓: Browse shows its hidden cards (no request), not the source's list
@@ -900,7 +905,7 @@ export const useStore = create<State>((set, get) => ({
   wsList: null, wsListSort: LS.get<WsListSort>("wsListSort", "lastupdated") === "toprated" ? "toprated" : "lastupdated", wsListNote: null, browseExtra: null,
   wsFavs: null, wsLibDetails: {}, localSort: (() => { const v = LS.get<unknown>("wsLocalSort", DEFAULT_LOCAL_SORT); return isLocalSort(v) ? v : DEFAULT_LOCAL_SORT; })(),
   weFilter: loadBrowseFilter(FILTER_KEY.weLocal), libFilter: loadBrowseFilter(FILTER_KEY.library), webFilter: loadBrowseFilter(FILTER_KEY.web),
-  hidden: NO_HIDDEN,
+  hidden: NO_HIDDEN, hiddenGate: "wait",
   filterCollapsed: LS.get<string[]>("browseFilterCollapsed", ["features"]),
   scenePropsFolded: LS.get<boolean>("scenePropsFolded", false) === true,
   // the docked filter panel closed; remembered
@@ -925,13 +930,12 @@ export const useStore = create<State>((set, get) => ({
     browseLoaded = false;
     eventsOpened.then(() => rereadPlaying(set, get));
     // a library read unanswered by now: the backend is down, not slow, and the Library says so with Retry while this keeps
-    // trying. One that answered while a read its cards wait for (/hidden, the settings) is still out shows now.
+    // trying. One that answered while a read its cards wait for (the settings) is still out shows now; while /hidden is, the
+    // Library says that instead of showing the cards (hiddenGate; readBackend's own bound).
     // Guard: probe-intro intro:dead, intro:hiddenHang
     setTimeout(() => {
       if (get().libraryRead || get().libraryError) return;
-      // with the hidden cards when /hidden answered too and none changed since (the settings hang)
-      if (libraryAnswer) set({ libraryItems: keepSame(get().libraryItems, libraryAnswer), libraryRead: true,
-        ...(hiddenAnswer && hiddenAnswer.gen === hiddenGen ? { hidden: hiddenAnswer.h } : {}) });
+      if (libraryAnswer) set({ libraryItems: keepSame(get().libraryItems, libraryAnswer), libraryRead: true });
       else set({ libraryError: BACKEND_DOWN_WORDS });
     }, BACKEND_DOWN_MS);
     for (let i = 0; !(await get().resync()); i++) {
@@ -1050,7 +1054,8 @@ export const useStore = create<State>((set, get) => ({
   // the "web" scope's, each source's own filters their source's scope. Guard: probe-filters src:rows, wf:workshopOnly
   browseScope() { return shownSources(get()).length ? "web" : null; },
   hiddenViewOn() { return !!get().browseScope() && get().webFilter.include.includes(HIDDEN_TAG); },
-  setHidden(h) { hiddenGen++; set({ hidden: { library: h.library ?? {}, browse: h.browse ?? {} } }); },
+  setHidden(h) { hiddenGen++; set({ hidden: { library: h.library ?? {}, browse: h.browse ?? {} }, hiddenGate: "open" }); },
+  showAllCards() { set({ hiddenGate: "open" }); }, // the hidden ones leave should /hidden answer after all
   // Hide: the cards leave their grid at once (the store's copy first), then the backend keeps it and puts it on the Undo stack
   // (the top bar's Undo, as for a removal); a refusal puts back only the cards this Hide took (another Hide or Unhide that
   // landed meanwhile stays). Guard: probe-hidden hide:lib, hide:browse
@@ -2165,10 +2170,8 @@ useStore.subscribe((s, was) => { if (s.screens !== was.screens || s.selected !==
 // and init keeps trying meanwhile. Counted from init, so the app's own code loading (seconds under Vite's dev server)
 // doesn't use it up. Guard: probe-intro intro:wait:10s, intro:dead
 const BACKEND_DOWN_MS = 15000;
-// the last library a read answered with, as soon as it answers (readBackend applies it once what its cards need is in); the
-// hidden cards the same, with the hiddenGen its read started in
+// the last library a read answered with, as soon as it answers (readBackend applies it once what its cards need is in)
 let libraryAnswer: LibraryItem[] | null = null;
-let hiddenAnswer: { h: HiddenState; gen: number } | null = null;
 // Library reads in the order they were asked: one asked before the newest shown answers too late to show (a read held up
 // since a delete would take the item its Undo brought back off the page again). Guard: probe-hidden undo:heldReads
 let libraryGen = 0, libraryShown = 0;
@@ -2284,7 +2287,12 @@ const pickedIn = (v: ScreensView, picked: string) => (pickedRead ? picked : v.pi
 
 async function readBackend(set: Setter, get: () => State): Promise<boolean> {
   let unreachable = false;
-  const r = <T,>(p: Promise<T>, core = true) => p.then((v) => ({ v }), (e) => { if (core && e instanceof TypeError) unreachable = true; return null; });
+  let heard = () => {};
+  const alive = new Promise<void>((ok) => { heard = ok; }); // a read of this pass answered, whatever it said: the backend is up
+  const r = <T,>(p: Promise<T>, core = true) => p.then((v) => { heard(); return { v }; }, (e) => {
+    if (!(e instanceof TypeError)) heard(); else if (core) unreachable = true;
+    return null;
+  });
   const gen = ++passGen, libGen = ++libraryGen;
   // a live backend refused the library: say so at once, not after every read of the pass (another may hang; no backend at
   // all is init's to retry, until BACKEND_DOWN_MS). Guard: probe-intro intro:sideFail
@@ -2293,7 +2301,8 @@ async function readBackend(set: Setter, get: () => State): Promise<boolean> {
     throw e;
   });
   const curQ = askCurrent(), hGen = hiddenGen, sGen = screensEvents, tGen = todoEvents;
-  const hiddenRead = api.hidden().then((v) => { hiddenAnswer = { h: { library: v.library ?? {}, browse: v.browse ?? {} }, gen: hGen }; return v; });
+  let hiddenDown = false;
+  const hiddenRead = api.hidden().catch((e: unknown) => { hiddenDown = e instanceof TypeError; throw e; });
   // the bar of the screen that will be selected (the first read brings the selection kept in screens.json): one read, and no
   // moment of All's list before it
   const screensRead = api.screens();
@@ -2315,15 +2324,20 @@ async function readBackend(set: Setter, get: () => State): Promise<boolean> {
   };
   const settings = r(api.settings()).then((v) => { land(() => { if (v && !settingsSavePending) { set({ settings: v.v }); theme(); } }); return v; });
   const themes = r(api.themes()).then((v) => land(() => { if (v) { set({ themes: v.v }); theme(); } }));
-  const hidden = r(hiddenRead, false).then((v) => land(() => {
-    if (v && hGen === hiddenGen) set({ hidden: { library: v.v.library ?? {}, browse: v.v.browse ?? {} } }); // none changed meanwhile
+  // A backend that isn't up says nothing about the hidden cards: the gate stays shut without a word and init asks again (a
+  // core read). One that is up and hasn't told them for BACKEND_DOWN_MS since it was first heard in a pass has failed to,
+  // though later passes asked again: the cards never stay away for good. Guard: probe-intro intro:dead, intro:hiddenFail
+  const hidden = r(hiddenRead).then((v) => land(() => {
+    if (v && hGen === hiddenGen) set({ hidden: { library: v.v.library ?? {}, browse: v.v.browse ?? {} }, hiddenGate: "open" }); // none changed meanwhile
+    else if (!hiddenDown && get().hiddenGate === "wait") set({ hiddenGate: "failed" });
   }));
+  void alive.then(() => setTimeout(() => { if (get().hiddenGate === "wait") set({ hiddenGate: "failed" }); }, BACKEND_DOWN_MS));
   // The cards, in one update (Intro.tsx turns the logo into the cards this one builds): the library, once the reads that
   // would change the cards right after are in or have failed too. The hidden ones would show and leave again; the theme and
   // the settings (motion, glow, scenes) would repaint them. What a card only wears (the playing ring, why a scene can't play)
   // doesn't hold it back. One of these that hangs holds the cards until init's bound (BACKEND_DOWN_MS), which then shows
-  // the library without it: a hidden card in the grid is better than no library at all, and it leaves should /hidden
-  // answer after all. Guard: probe-intro intro:sideHang, intro:steamLate, intro:hiddenLate, intro:hiddenHang
+  // the library without it; without /hidden's answer the Library says that and shows no card (hiddenGate).
+  // Guard: probe-intro intro:sideHang, intro:steamLate, intro:hiddenLate, intro:hiddenHang, intro:hiddenFail
   const cards = Promise.all([r(libRead), hidden, settings, themes]).then(([lib]) => land(() => {
     if (lib) set({ ...(libraryNewest(libGen) ? { libraryItems: keepSame(get().libraryItems, lib.v) } : {}), libraryRead: true, libraryError: null });
   }));

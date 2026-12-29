@@ -12,7 +12,7 @@
 #  parallel: 24 concurrent POSTs, each hiding its own key, all land (in-process lock)
 #  procs:    16 `hidden-edit` processes (another liascape process than the backend) and 16 POSTs at once, all land (FileLock)
 #  restart:  the backend stopped and started again reads every key back
-#  torn:     a file that doesn't parse is never written over: a POST fails, the bytes stay; GET reads nothing hidden
+#  torn:     a file that doesn't parse is never written over: a POST fails, the bytes stay; GET answers 500, never "nothing hidden"
 #  files:    nothing under the library changes (Hide only hides)
 # Runs in its own network namespace (`unshare -rnm` + `scripts/test-netns.sh`), a temp HOME + XDG dirs and a private backend whose player is an
 # `exit 1` stub (nothing plays). Never touches ~/.local/share/liascape or ~/.config/liascape; everything it started is
@@ -185,7 +185,7 @@ printf '{"library": {"/lib/x": {"title": "X"' > "$F"; S1=$(sha256sum < "$F")
 code=$(post /hidden '{"scope":"library","hide":[{"key":"/lib/y","title":"Y"}]}')
 [ "$code" != "200" ] && ok "a Hide over a file that doesn't parse fails ($code)" || bad "a Hide over a file that doesn't parse → 200"
 check "the unparsable file is never written over" "$(sha256sum < "$F")" "$S1"
-check "GET reads nothing hidden from it" "$(get /hidden | jq -c '[(.library | length), (.browse | length)]')" "[0,0]"
+check "GET says it can't read it, never that nothing is hidden" "$(get /hidden | jq -c '[has("error"), has("library")]')" "[true,false]"
 
 echo "== files"
 check "nothing under the library changed" "$(libsum)" "$LIB0"

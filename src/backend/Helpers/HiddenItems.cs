@@ -49,7 +49,10 @@ public static class HiddenItems
         return s;
     }
 
-    // for a reader (GET /hidden): an unreadable file reads as nothing hidden, logged; it stays as it is on disk
+    // GET /hidden: an unreadable file throws, so the page can say it doesn't know what is hidden instead of showing it
+    public static State Saved() { lock (Gate) return Read(); }
+
+    // for the other readers (the switcher, a POST's answer): an unreadable file reads as nothing hidden, logged; it stays as it is on disk
     public static State Load()
     {
         lock (Gate)

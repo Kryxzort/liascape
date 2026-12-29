@@ -56,6 +56,7 @@ function sortItems(items: LibraryItem[], idx: number): LibraryItem[] {
   }
 }
 
+const HIDDEN_UNREAD_WORDS = "Liascape couldn't read which wallpapers you hid, so it isn't showing your library yet.";
 // PERF: memo'd so App's re-renders (status/modal/etc.) don't cascade into the 300-card grid;
 // Library re-renders only when its own store selectors change.
 // PERF: memo'd (App passes a stable onShowInBrowse) — App's re-renders don't reach the grid
@@ -67,6 +68,9 @@ export const Library = memo(function Library({ onShowInBrowse }: { onShowInBrows
   // the first read refused, or none answered in time (store libraryError): why, until a read answers
   const libraryError = useStore((s) => (s.libraryRead ? null : s.libraryError));
   const retryLibrary = useStore((s) => s.retryLibrary);
+  // no card shows until the hidden ones are known, or the user says to show them all (store hiddenGate)
+  const hiddenGate = useStore((s) => s.hiddenGate);
+  const showAllCards = useStore((s) => s.showAllCards);
   const welcomeOpen = useStore((s) => s.welcomeOpen);
   const libSort = useStore((s) => s.libSort);
   const playingPath = useStore((s) => s.playingPath);
@@ -140,6 +144,7 @@ export const Library = memo(function Library({ onShowInBrowse }: { onShowInBrows
 
   // PERF: one predicate per filter change and each item's facets computed once (components/facets.ts facetsOf) — no per-card work
   const filtered = useMemo(() => {
+    if (hiddenGate !== "open") return [];
     const q = libQuery.trim().toLowerCase();
     let f = items.filter((i) => !!hiddenLib[i.videoPath] === hidOnly);
     if (q) f = f.filter((i) => i.title.toLowerCase().includes(q) || (i.workshopId ?? "").includes(q));
@@ -147,7 +152,7 @@ export const Library = memo(function Library({ onShowInBrowse }: { onShowInBrows
     if (favSet) f = byFavorites(f, favMode, favSet, (i) => i.workshopId);
     if (crashMode) f = f.filter((i) => !!i.hasCrashed === (crashMode === "inc"));
     return sortItems(f, libSort);
-  }, [items, libQuery, libSort, match, favSet, favMode, crashMode, hiddenLib, hidOnly]);
+  }, [items, libQuery, libSort, match, favSet, favMode, crashMode, hiddenLib, hidOnly, hiddenGate]);
   // the marked items while the Crashed row is on: a mark lifted (the sidebar's Clear, Housekeeping's) narrows the selection
   // like a star does under Favourites
   const crashSig = useMemo(() => (crashMode ? items.filter((i) => i.hasCrashed).map((i) => i.videoPath).join("\n") : ""), [items, crashMode]);
@@ -191,11 +196,14 @@ export const Library = memo(function Library({ onShowInBrowse }: { onShowInBrows
   if (swap.wanted !== welcomeWanted) setSwap({ wanted: welcomeWanted, entering: welcomeWanted ? "welcome" : "grid" });
   // The first read's error in the grid's place, with Retry (it reads everything again, as at start): never a blank Library.
   // Once a read answers it leaves over the grid (or the welcome) coming in, as the welcome does. Guard: probe-intro
-  // intro:failed, intro:dead (each also :off)
-  const libErr = useLinger(libraryError && items.length === 0 ? libraryError : null, WELCOME_OUT_MS, motion);
+  // intro:failed, intro:dead (each also :off). The hidden cards' failed read says so in the same place, with a second way on:
+  // showing them all is the user's call, never a silent fallback. The welcome asked for from Settings stands alone. Guard: probe-intro intro:hiddenHang, intro:hiddenFail
+  const errWords = libraryError && items.length === 0 ? libraryError : hiddenGate === "failed" && items.length && !welcomeOpen ? HIDDEN_UNREAD_WORDS : null;
+  const libErr = useLinger(errWords, WELCOME_OUT_MS, motion);
+  const hiddenErr = libErr.value === HIDDEN_UNREAD_WORDS;
   const [hadError, setHadError] = useState(false);
-  if (libraryError && !hadError) setHadError(true);
-  if (hadError && libraryRead) {
+  if (errWords && !hadError) setHadError(true);
+  if (hadError && libraryRead && !errWords) {
     setHadError(false);
     if (!welcomeWanted) setSwap({ wanted: welcomeWanted, entering: "grid" });
   }
@@ -207,7 +215,7 @@ export const Library = memo(function Library({ onShowInBrowse }: { onShowInBrows
   // the grid showing nothing: what is empty, said with what fills it or the way back. Hidden ✓ with nothing hidden and
   // Favourites ✓ with no favourite at all teach how to fill them; a search alone says what it looked for; every wallpaper
   // hidden says where they are
-  const emptyKind = filtered.length || !items.length ? null
+  const emptyKind = filtered.length || !items.length || hiddenGate !== "open" ? null
     : hidOnly && !items.some((i) => hiddenLib[i.videoPath]) ? "hidden"
     : favMode === "inc" && favSet && favSet.size === 0 ? "favourites"
     : match || favSet || crashMode || hidOnly ? "filters" : libQuery.trim() ? "search"
@@ -337,7 +345,8 @@ export const Library = memo(function Library({ onShowInBrowse }: { onShowInBrows
   return (
     <>
     <div className={`scroll lib-scroll${welcome.value ? " has-welcome" : ""}`} ref={smoothRef} onClick={onBgClick} onPointerDown={welcomeWanted ? undefined : onMarquee}>
-      {libErr.value && <NoMatch kind="libError" text={libErr.value} clear="Retry" onClear={() => void retryLibrary()} leaving={libErr.closing} />}
+      {libErr.value && <NoMatch kind={hiddenErr ? "hiddenError" : "libError"} text={libErr.value} clear="Retry" onClear={() => void retryLibrary()}
+        also={hiddenErr ? { label: "Show them all", onClick: showAllCards } : undefined} leaving={libErr.closing} />}
       {welcome.value && <Welcome empty={items.length === 0} entering={swap.entering === "welcome"} leaving={welcome.closing} />}
       {!welcomeWanted && <>
       <WsSetLoad scope="library" />

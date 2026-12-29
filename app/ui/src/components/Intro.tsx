@@ -152,8 +152,8 @@ export function Intro() {
   const motion = useMotion();
   const still = stillAtStart || !motion;
   const ready = useStore((s) => s.settings != null);
-  // the first library read is in, or it won't be for now (the Library shows why)
-  const settled = useStore((s) => s.libraryRead || s.libraryError != null);
+  // the first library read is in with what it may show (store hiddenGate), or it won't be for now (the Library shows why)
+  const settled = useStore((s) => (s.libraryRead && s.hiddenGate !== "wait") || s.libraryError != null);
   // waiting past a quick start's hold: the cue shows
   const [waiting, setWaiting] = useState(false);
   const glows = useStore((s) => s.settings?.glows !== false);

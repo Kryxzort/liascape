@@ -1408,6 +1408,7 @@ input[type=range]:focus-visible { outline: none; }
 
 /* nothing in the list passes the filter (Library.tsx, Browse.tsx) */
 .wf-none { display: grid; justify-items: center; gap: 12px; padding: 12vh 16px; color: var(--muted); animation: side-rise-sm .25s ease-out; }
+.wf-none-acts { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
 /* leaving over what comes in its place (the Library's error once its read answers: views/Library.tsx), as the welcome does */
 .wf-none.leaving { position: absolute; top: var(--gap); left: var(--gap); right: var(--gap); pointer-events: none;
   animation: welcome-out .26s ease-in forwards; }

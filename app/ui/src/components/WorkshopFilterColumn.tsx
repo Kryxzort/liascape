@@ -219,13 +219,16 @@ export const WorkshopFilterColumn = memo(function WorkshopFilterColumn({ mode, s
 
 // a local filter that leaves nothing of the list: say so where the grid would be, with the way out (`clear` its words; null =
 // nothing to clear, no button). `kind` tells the cases apart: "" a local folder's filter, "set" a Yours row's set (Browse).
-// `leaving`: it goes over what comes in its place (index.css .wf-none.leaving)
-export function NoMatch({ onClear, text = "No wallpapers match these filters.", clear = "Clear filters", kind = "", leaving = false }:
-  { onClear: () => void; text?: string; clear?: string | null; kind?: string; leaving?: boolean }) {
+// `also`: a second way on, beside it. `leaving`: it goes over what comes in its place (index.css .wf-none.leaving)
+export function NoMatch({ onClear, text = "No wallpapers match these filters.", clear = "Clear filters", kind = "", also, leaving = false }:
+  { onClear: () => void; text?: string; clear?: string | null; kind?: string; also?: { label: string; onClick: () => void }; leaving?: boolean }) {
   return (
     <div className={`wf-none${leaving ? " leaving" : ""}`} data-wf-none={kind}>
       <span>{text}</span>
-      {clear && <button type="button" className="btn ghost" onClick={onClear}>{clear}</button>}
+      {(clear || also) && <div className="wf-none-acts">
+        {clear && <button type="button" className="btn ghost" onClick={onClear}>{clear}</button>}
+        {also && <button type="button" className="btn ghost" onClick={also.onClick}>{also.label}</button>}
+      </div>}
     </div>
   );
 }
