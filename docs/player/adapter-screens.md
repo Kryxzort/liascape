@@ -41,12 +41,12 @@ differs is sent, by one of two ways:
 - With nothing to switch (the option, an arrangement, a screen in or out of use, a replug, Follow All while its picture is
   shown already): the sync's one `outputs.span`.
 
-A part a switch brings holds from its start, so while one that changes the layout waits, the sync leaves the parts alone
-(`LayoutWaits`) and a `screens:laid` pass puts right what differs once it started, failed or was cancelled. An
-arrangement changed meanwhile isn't sent into the waiting switch (that would load it again): its older parts can show for
-a frame or two. The same pass sets the own fit of a screen that stays behind alone, which the switch's `fit` can't name.
-A command with the app closed waits for that pass before it exits (`WaitLayout`). The rotation's own switches change no
-layout and bring none.
+A part a switch brings holds from its first frame on screen: an effect's start, a cut's handoff (a cut fades the old
+sound out for 30 ms first, the old picture still up). So until then the sync leaves the parts alone (`LayoutWaits`), and
+a `screens:laid` pass puts right what differs once it shows, failed or was cancelled. An arrangement changed meanwhile
+isn't sent into the waiting switch (that would load it again): its older parts can show for a frame or two. The same
+pass sets the own fit of a screen that stays behind alone, which the switch's `fit` can't name. A command with the app
+closed waits for that pass before it exits (`WaitLayout`). The rotation's own switches change no layout and bring none.
 
 ## A wallpaper set per screen
 

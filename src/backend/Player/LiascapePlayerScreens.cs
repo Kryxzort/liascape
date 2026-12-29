@@ -203,13 +203,16 @@ public static class LiascapePlayerScreens
             .ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
         if (diff.Count == 0) return false;
         bool taken = client.TryCall("outputs.span", new Dictionary<string, object?> { ["spans"] = diff }, LiascapePlayerClient.QuickMs) != null;
-        LiascapePlayerClient.Log($"screens: outputs.span {JsonSerializer.Serialize(diff)}{(taken ? "" : " not taken")}");
+        // numbered: the log drops a line like one of the last 10 s, and the adapter IT counts these
+        LiascapePlayerClient.Log($"screens: outputs.span {JsonSerializer.Serialize(diff)}{(taken ? "" : " not taken")} (#{++_layoutsPut})");
         if (!taken) return false;
         var now = laid.ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
         foreach (var (c, part) in diff) now[c] = part?.Select(v => (double)v).ToArray();
         _laid = now;
         return true;
     }
+
+    private static int _layoutsPut;
 
     // whether these are the parts the player has
     internal static bool IsLaid(IReadOnlyDictionary<string, int[]?> parts)

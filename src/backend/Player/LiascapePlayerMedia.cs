@@ -491,7 +491,7 @@ public static class LiascapePlayerMedia
         var corr = c.GetString()!;
         if (outcome == null)
         {
-            Started(corr);
+            Started(corr, cut: Str(e, "effect_id").Length == 0);
             // `cur:*` (/current) names B from here, and only from here. /apply announced B when it was requested, so a page
             // that loaded in between missed that and read /current while it still said A (or nothing): tell every client
             // again now. B's path comes with the event (no query to time out into a "nothing plays"); Broadcast never
@@ -1028,16 +1028,16 @@ public static class LiascapePlayerMedia
     // request COMMITS it (→ handoff) and a cancel snaps back to A. An aligned switch is the session's
     // current item from here, not only from its handoff. The event can beat
     // the request's reply (different connections), so it's remembered by corr.
-    private static readonly ConcurrentDictionary<string, long> _startedAt = new();
+    private static readonly ConcurrentDictionary<string, (long At, bool Cut)> _startedAt = new();
     private static readonly ConcurrentDictionary<string, Action> _onStarted = new();
 
-    private static void Started(string corr)
+    private static void Started(string corr, bool cut)
     {
         long now = Environment.TickCount64;
-        _startedAt[corr] = now;
-        LayoutOver(corr);
+        _startedAt[corr] = (now, cut);
+        if (!cut) LayoutOver(corr);
         if (_startedAt.Count > 256)
-            foreach (var (k, at) in _startedAt) if (now - at > 120_000) _startedAt.TryRemove(k, out _);
+            foreach (var (k, v) in _startedAt) if (now - v.At > 120_000) _startedAt.TryRemove(k, out _);
         if (_onStarted.TryRemove(corr, out var cb)) _ = Task.Run(cb); // off the event thread: it takes PlayerHelper's _lock
     }
 
@@ -1455,17 +1455,19 @@ public static class LiascapePlayerMedia
         return corr;
     }
 
-    // The switches of ours that bring a layout (LiascapePlayerScreens.LayoutFor), by corr, until each starts or ends. Then
-    // the screens are synced again: one that failed left the layout to be set, one that waited put its own over what was
-    // set meanwhile (the screens rearranged; for a frame or two the older one shows), and a screen that only stays in the
-    // shrunk picture gets its own fit, which the switch can't name. Guard: adapter IT § "screens: one picture across the screens"
+    // The switches of ours that bring a layout (LiascapePlayerScreens.LayoutFor), by corr, until B shows in it (an effect
+    // from its start, a cut from its handoff: it fades A's sound out for 30 ms first, the old picture still up) or they end.
+    // Then the screens are synced again: one that failed left the layout to be set, one that waited put its own over what
+    // was set meanwhile (the screens rearranged; for a frame or two the older one shows), and a screen that only stays in
+    // the shrunk picture gets its own fit, which the switch can't name.
+    // Guards: player-selftest ScreenLayoutAssertions, adapter IT § "screens: one picture across the screens"
     private static readonly ConcurrentDictionary<string, Dictionary<string, int[]?>> _layoutOf = new();
 
     internal static void LayoutSent(string corr, Dictionary<string, int[]?>? spans)
     {
         if (spans == null || corr.Length == 0) return;
         _layoutOf[corr] = spans;
-        if (_startedAt.ContainsKey(corr) || _recent.ContainsKey(corr)) LayoutOver(corr); // the event beat the reply
+        if (_startedAt.TryGetValue(corr, out var started) && !started.Cut || _recent.ContainsKey(corr)) LayoutOver(corr); // the event beat the reply
     }
 
     private static void LayoutOver(string corr)
@@ -1478,14 +1480,14 @@ public static class LiascapePlayerMedia
         });
     }
 
-    // Whether one of them is still to start (in `st`, a `state` read) with other parts than the player has. One with the
+    // Whether one of them is still to show (in `st`, a `state` read) with other parts than the player has. One with the
     // same parts is no reason to wait: what is set now shows now.
     internal static bool LayoutWaits(JsonElement st) =>
         !_layoutOf.IsEmpty && st.TryGetProperty("transitions", out var trs) && trs.ValueKind == JsonValueKind.Array
-        && trs.EnumerateArray().Any(t => Str(t, "phase") is "scheduled" or "waiting_ready" or "waiting_start"
+        && trs.EnumerateArray().Any(t => Str(t, "phase") is "scheduled" or "waiting_ready" or "waiting_start" or "running"
             && _layoutOf.TryGetValue(Str(t, "corr"), out var brings) && !LiascapePlayerScreens.IsLaid(brings));
 
-    // A one-shot process about to exit: the start of a switch that changes the layout still has it to finish (LayoutOver).
+    // A one-shot process about to exit: a switch that changes the layout still has it to finish once it shows (LayoutOver).
     public static void WaitLayout(int ms)
     {
         for (var sw = Stopwatch.StartNew(); _layoutOf.Values.Any(l => !LiascapePlayerScreens.IsLaid(l)) && sw.ElapsedMilliseconds < ms;) Thread.Sleep(20);

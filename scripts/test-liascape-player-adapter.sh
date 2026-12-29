@@ -3287,9 +3287,9 @@ ALOG=$XDG_CACHE_HOME/liascape/liascape-player-adapter.log
 commits_of() { ctl logs '{"kind_prefix":"program.current","limit":10000}' | jq --arg id "$1" '[.events[] | select(.id==$id)] | length'; }
 prog_has() { ctl state | jq -e --arg id "$1" '[.programs[] | select(.id==$id)] | length == 1' >/dev/null; }
 prog_gone() { ! prog_has "$1"; }
-pl_play() {   # $1 = paths JSON, $2 = screen id ("" = All)
+pl_play() {   # $1 = paths JSON, $2 = screen id ("" = All); $PL_FX = more of its settings (its own transition: off without)
   local scr=""; [ -n "$2" ] && scr=",\"screen\":\"$2\""
-  post /playlist/play "{\"paths\":$1,\"settings\":{\"overrideGlobalSettings\":true,\"switchWhenVideoEnds\":false,\"intervalSeconds\":2}$scr}" >/dev/null
+  post /playlist/play "{\"paths\":$1,\"settings\":{\"overrideGlobalSettings\":true,\"switchWhenVideoEnds\":false,\"intervalSeconds\":2${PL_FX:-}}$scr}" >/dev/null
 }
 post /apply "{\"path\":\"$A\"}" >/dev/null; waitfor $WAIT both_show "$A" || bad "precondition: /apply a on All → V2 $(basename "$(on_out VIRTUAL-2)")"
 S2=$(sid_on VIRTUAL-2); v1src=$(src_on VIRTUAL-1); bar0=$(curl -sf -m 5 "$U/playlist/state" | jq -c .videoPaths)
@@ -3525,10 +3525,10 @@ waitfor 3000 gain_is VIRTUAL-1 heard 0 && [ "$(sees)" = "null true,true" ] && ok
 sound "[\"all\",\"$S1\",\"$S2\",\"loudest\"]"
 post /apply "{\"path\":\"$Bc\",\"screen\":\"$S2\"}" >/dev/null; waitfor $WAIT v2own || bad "after: b on $S2 again"
 # fit per screen
-fit0=$(oget lay:VIRTUAL-1:main.fit)
-post /screens/"$S2" '{"fit":"fit"}' >/dev/null
-fit_is() { [ "$(oget lay:VIRTUAL-2:main.fit)" = fit ] && [ "$(oget lay:VIRTUAL-1:main.fit)" = "$fit0" ]; }
-waitfor 3000 fit_is && ok "{fit: fit} on $S2 → lay:VIRTUAL-2:main.fit fit, VIRTUAL-1 keeps $fit0" \
+fit0=$(oget lay:VIRTUAL-1:main.fit); fit2=$([ "$fit0" = fit ] && echo fill || echo fit)   # not the one it has
+post /screens/"$S2" "{\"fit\":\"$fit2\"}" >/dev/null
+fit_is() { [ "$(oget lay:VIRTUAL-2:main.fit)" = "$fit2" ] && [ "$(oget lay:VIRTUAL-1:main.fit)" = "$fit0" ]; }
+waitfor 3000 fit_is && ok "{fit: $fit2} on $S2 → lay:VIRTUAL-2:main.fit $fit2, VIRTUAL-1 keeps $fit0" \
   || bad "fit: V2 $(oget lay:VIRTUAL-2:main.fit), V1 $(oget lay:VIRTUAL-1:main.fit) (was $fit0)"
 post /screens/"$S2" '{"fit":null}' >/dev/null
 # a follower's sound is All's
@@ -3856,13 +3856,23 @@ puts() { tail -n +"$((mark + 1))" "$ALOG" | grep -c 'screens: outputs.span'; }
 says() { echo "spans $(spans), fits $(oget lay:VIRTUAL-1:main.fit) $(oget lay:VIRTUAL-2:main.fit), $(puts) outputs.span, $(vs)"; }
 WHOLE='[null,null]'; HALVES='[[0,0,640,360,960,360],[640,0,320,180,960,360]]'
 post /screens/"$S1" '{"x":0,"y":0}' >/dev/null; post /screens/"$S2" '{"x":640,"y":0}' >/dev/null
+last_fx() { ctl logs '{"kind_prefix":"transition.started","limit":10000}' | jq -r '.events[-1].effect_id'; }
+other_fit() { [ "$1" = fit ] && echo fill || echo fit; }
+# The switches that change who is in the picture. $1 = the global fit ("Video scale"), $2 = VIRTUAL-2's own ("" = none), $3 =
+# the playlists' transition ("" = none: cuts, which start 30 ms before their picture shows). Ends with one picture on.
+FITS=""   # both screens' fits while each shows a whole picture
+span_switches() {
+echo "-- video scale $1, VIRTUAL-2's own fit ${2:-none}, playlists ${3:-cut}"
+FITS="$1 ${2:-$1}"; PL_FX=${3:+",\"transitionEnabled\":true,\"transitionEffectIds\":[\"$3\"],\"transitionDurationMs\":300"}
+setting ".VideoScale = \"$1\" | .GlobalTransitionEnabled = false"; post /playlist/state '{"settings":{"overrideGlobalSettings":false}}' >/dev/null
+post /screens/"$S2" "{\"fit\":$([ -n "$2" ] && echo "\"$2\"" || echo null)}" >/dev/null
 post /apply "{\"path\":\"$A\"}" >/dev/null; waitfor $WAIT v_are "$A" "$A" || bad "precondition: /apply a on All → $(vs)"
-fits_are "fill fill" && spans_are "$WHOLE" || bad "precondition: whole pictures, both fill → $(says)"
+waitfor 3000 fits_are "$FITS" && spans_are "$WHOLE" || bad "precondition: whole pictures, $FITS → $(says)"
 src0=$(src_on VIRTUAL-1); note
 c=$(code_of /screens/all '{"span":true}')
-waitfor 3000 spans_are "$HALVES" && [ "$c" = 200 ] && [ "$(puts)" = 1 ] && [ "$(src_on VIRTUAL-1) $(src_on VIRTUAL-2)" = "$src0 $src0" ] \
+waitfor 3000 spans_are "$HALVES" && waitfor 3000 fits_are "$1 $1" && [ "$c" = 200 ] && [ "$(puts)" = 1 ] && [ "$(src_on VIRTUAL-1) $(src_on VIRTUAL-2)" = "$src0 $src0" ] \
   && [ "$(jq -r .Span "$SJ")" = true ] && scr | jq -e '.span == true and .spanFit == null' >/dev/null \
-  && ok "{span: true} → each output its part, in one request, the same source; saved" || bad "{span: true} → $c $(cat "$T/code.json"), $(says), saved $(jq -c '{Span, SpanFit}' "$SJ")"
+  && ok "{span: true} → each output its part by the global fit, in one request, the same source; saved" || bad "{span: true} → $c $(cat "$T/code.json"), $(says), saved $(jq -c '{Span, SpanFit}' "$SJ")"
 post /screens/"$S2" '{"x":-320,"y":180}' >/dev/null
 waitfor 3000 spans_are '[[320,0,640,360,960,360],[0,180,320,180,960,360]]' && [ "$(src_on VIRTUAL-1)" = "$src0" ] && ok "VIRTUAL-2 moved to the other side → the new parts, live" || bad "rearranged: $(says)"
 post /screens/"$S2" '{"x":640,"y":0}' >/dev/null; waitfor 3000 spans_are "$HALVES" || bad "arranged back: $(says)"
@@ -3871,22 +3881,28 @@ waitfor 3000 fits_are "stretch stretch" && ok "{spanFit: stretch} → both layer
 c=$(code_of "/screens/$S2" '{"fit":"fit"}'); [ "$c" = 400 ] && grep -q "part of one picture" "$T/code.json" && ok "a fit for one screen of it → 400 ($(jq -r .error "$T/code.json"))" || bad "{fit} on a screen of the picture → $c $(cat "$T/code.json")"
 c=$(code_of /screens/all '{"spanFit":"crop"}'); c2=$(code_of /screens/all '{"span":1}'); [ "$c$c2" = 400400 ] && ok "an unknown fit, a span that is no switch → 400" || bad "spanFit crop → $c, span 1 → $c2"
 note; post /apply "{\"path\":\"$Bc\",\"screen\":\"$S2\"}" >/dev/null
-left() { v_are "$A" "$Bc" && spans_are "$WHOLE" && fits_are "fill fill"; }
+left() { v_are "$A" "$Bc" && spans_are "$WHOLE" && fits_are "$FITS"; }
 waitfor $WAIT left && [ "$(puts)" = 0 ] && ok "VIRTUAL-2 given its own → both whole again by their own fit, the parts brought by the switch" || bad "one of two given its own: $(says)"
 note; post /screens/"$S2" '{"follow":true}' >/dev/null
 joined() { v_are "$A" "$A" && spans_are "$HALVES" && fits_are "stretch stretch"; }
 waitfor $WAIT joined && ok "Follow All → its part again" || bad "Follow All: $(says)"
 post /apply "{\"path\":\"$Bc\",\"screen\":\"$S2\"}" >/dev/null; waitfor $WAIT left || bad "precondition: $S2 its own again → $(says)"
 note; post /apply "{\"path\":\"$C\"}" >/dev/null
-waitfor $WAIT eval 'v_are "$C" "$C" && spans_are "$HALVES" && fits_are "stretch stretch"' && [ "$(puts)" = 0 ] && ok "an apply on All takes it back → the parts brought by that switch" || bad "an apply on All: $(says)"
-# the same with an effect, and a program's first item; its own next leaves them
-setting '.GlobalTransitionEnabled = true'
-note; pl_play "[\"$Bc\",\"$D\"]" "$S2"; waitfor $WAIT eval 'prog_has "$P2" && settled && spans_are "$WHOLE" && fits_are "fill fill"' && [ "$(puts)" = 0 ] && ok "a playlist on VIRTUAL-2 → both whole, brought by its first item" || bad "a playlist on $S2: $(says)"
+waitfor $WAIT eval 'v_are "$C" "$C" && spans_are "$HALVES" && fits_are "stretch stretch"' && [ "$(puts) $(last_fx)" = "0 null" ] && ok "an apply on All takes it back → the parts brought by that switch" || bad "an apply on All: $(says), effect $(last_fx) (want a cut)"
+# the same with a program's first item; its own next leaves them
+note; pl_play "[\"$Bc\",\"$D\"]" "$S2"; waitfor $WAIT eval 'prog_has "$P2" && settled && spans_are "$WHOLE" && fits_are "$FITS"' && [ "$(puts)" = 0 ] && ok "a playlist on VIRTUAL-2 → both whole, brought by its first item" || bad "a playlist on $S2: $(says)"
 note; pl_play "[\"$A\",\"$D\"]" ""
-waitfor $WAIT eval 'prog_has prog:main && [ "$(src_on VIRTUAL-1)" = "$(src_on VIRTUAL-2)" ] && spans_are "$HALVES" && fits_are "stretch stretch"' && [ "$(puts)" = 0 ] && ok "a playlist on All → the parts, brought by its first item" || bad "a playlist on All: $(says)"
+waitfor $WAIT eval 'prog_has prog:main && [ "$(src_on VIRTUAL-1)" = "$(src_on VIRTUAL-2)" ] && spans_are "$HALVES" && fits_are "stretch stretch"' && [ "$(puts) $(last_fx)" = "0 ${3:-null}" ] && ok "a playlist on All → the parts, brought by its first item" || bad "a playlist on All: $(says), effect $(last_fx) (want ${3:-a cut})"
 note; was=$(on_out VIRTUAL-1); post /next '{}' >/dev/null
 waitfor $WAIT eval '[ "$(on_out VIRTUAL-1)" != "$was" ] && settled' && spans_are "$HALVES" && [ "$(puts)" = 0 ] && ok "…and its next leaves them" || bad "next: $(says) (was $(basename "$was"))"
-setting '.GlobalTransitionEnabled = false'
+PL_FX=""
+}
+# at both global fits: the other one first, then the one this run has, where the rest goes on
+note; F0=$(curl -sf -m 5 "$U/settings" | jq -r .videoScale); fits_are "$F0 $F0" || bad "precondition: the video scale $F0 on both → $(says)"
+span_switches "$(other_fit "$F0")" "$F0" fade
+post /screens/all '{"span":false,"spanFit":null}' >/dev/null
+waitfor 3000 eval 'spans_are "$WHOLE" && fits_are "$FITS"' && ok "{span: false} → both whole, each by its own fit" || bad "{span: false}, $FITS: $(says)"
+span_switches "$F0" "" ""
 # out of use, unplugged, a third screen
 post /screens/"$S2" '{"use":false}' >/dev/null; waitfor 3000 eval '[ "$(spans | jq -c ".[0]")" = null ]' && ok "VIRTUAL-2 out of use → VIRTUAL-1 whole" || bad "out of use: $(says)"
 post /screens/"$S2" '{"use":true}' >/dev/null; waitfor $WAIT spans_are "$HALVES" || bad "in use again: $(says)"
@@ -3905,7 +3921,7 @@ waitfor $WAIT spans_are "$WHOLE" && [ "$(puts)" -ge 1 ] && ok "a wallpaper on VI
 post /apply "{\"path\":\"$A\"}" >/dev/null; waitfor $WAIT joined || bad "after it: $(says)"
 # paused, a crash, an app restart, the app closed
 post /pause '{}' >/dev/null; post /screens/all '{"span":false}' >/dev/null
-waitfor 3000 eval 'spans_are "$WHOLE" && fits_are "fill fill"' && ok "off while paused → both whole, by their own fit" || bad "{span: false} while paused: $(says)"
+waitfor 3000 eval 'spans_are "$WHOLE" && fits_are "$FITS"' && ok "off while paused → both whole, by their own fit" || bad "{span: false} while paused: $(says)"
 post /screens/all '{"span":true}' >/dev/null; waitfor 3000 joined || bad "on again while paused: $(says)"
 post /pause '{}' >/dev/null
 snap_spans() { jq -e '[.. | objects | select(has("span")) | .span | select(. != null)] | length >= 2' "$SNAP" >/dev/null 2>&1; }
@@ -3913,9 +3929,9 @@ waitfor 20000 snap_spans; sleep 1; note; cp0=$(comp_pid); kill -9 "$cp0"
 waitfor 15000 eval '[ -n "$(comp_pid)" ] && [ "$(comp_pid)" != "$cp0" ] && joined' && sleep 2 && joined && [ "$(puts)" = 0 ] && ok "a compositor crash → the parts are back, nothing set again" || bad "a crash: $(says)"
 note; backend_down; scli next --screen all
 waitfor $WAIT eval '[ "$(on_out VIRTUAL-1)" != "$A" ] && [ "$(on_out VIRTUAL-1)" = "$(on_out VIRTUAL-2)" ] && spans_are "$HALVES"' && ok "no backend: liascape next → the next one across both" || bad "next, no backend: $(says)"
-jq '.SpanFit = "fit"' "$SJ" > "$SJ.new" && mv "$SJ.new" "$SJ"; post0=$(spans)
+PF=$(other_fit "$F0"); jq --arg f "$PF" '.SpanFit = $f' "$SJ" > "$SJ.new" && mv "$SJ.new" "$SJ"; post0=$(spans)
 player_quit; restore_cli; backend_up backend-screens9.log
-waitfor 20000 eval 'spans_are "$HALVES" && fits_are "fit fit"' && ok "player and app started again → the parts, and the fit saved meanwhile" || bad "both started again: $(says) (before $post0)"
+waitfor 20000 eval 'spans_are "$HALVES" && fits_are "$PF $PF"' && ok "player and app started again → the parts, and the fit saved meanwhile" || bad "both started again: $(says) (before $post0)"
 # a wallpaper set per screen: one picture is one source, at All's values
 post /library/per-screen "{\"path\":\"$LBc\",\"on\":true}" >/dev/null; pv "$LBc" all 55; pv "$LBc" "$S2" 20
 post /apply "{\"path\":\"$LBc\"}" >/dev/null; waitfor $WAIT eval 'both_show "$LBc" && spans_are "$HALVES"' || bad "precondition: bee across both → $(says)"
@@ -3923,7 +3939,7 @@ vols_ok 55 55 "a wallpaper set per screen across both → All's 55 %, not $S2's 
 [ "$(src_on VIRTUAL-1)" = "$(src_on VIRTUAL-2)" ] && ok "…one source" || bad "sources $(src_on VIRTUAL-1) $(src_on VIRTUAL-2)"
 post /library/per-screen "{\"path\":\"$LBc\",\"on\":false}" >/dev/null; post /library/volume "{\"path\":\"$LBc\",\"intValue\":null}" >/dev/null
 post /screens/all '{"span":false,"spanFit":null}' >/dev/null
-waitfor 3000 eval 'spans_are "$WHOLE" && fits_are "fill fill"' && ok "{span: false} → both whole" || bad "{span: false}: $(says)"
+waitfor 3000 eval 'spans_are "$WHOLE" && fits_are "$FITS"' && ok "{span: false} → both whole" || bad "{span: false}: $(says)"
 stop_now
 setting '.GlobalTransitionEnabled = true'
 fi

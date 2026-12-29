@@ -2147,6 +2147,7 @@ public static class LiascapePlayerSelfTest
             try
             {
                 var s = new AppSettings { NoAudio = false, Volume = 100 };
+                int outcomes0 = LiascapePlayerMedia.EventOutcomes; // the fake players' own
 
                 // A = colour (no previous picture), align now
                 var red = client.Call("transition", new Dictionary<string, object?>
@@ -2159,7 +2160,7 @@ public static class LiascapePlayerSelfTest
                 Phase("colour handoff");
                 if (redOut != "handoff") { fails.Add($"colour transition {redCorr}: {redOut}"); return; }
 
-                if (LiascapePlayerMedia.EventOutcomes != 0) fails.Add("an outcome arrived as an event before anything subscribed");
+                if (LiascapePlayerMedia.EventOutcomes != outcomes0) fails.Add("an outcome arrived as an event before anything subscribed");
                 // colour → clip, align now, an effect when the catalogue resolves → transition.handoff
                 var cfg = new TransitionService.Config(true, ["fade"], 200, 0, false);
                 using (var to = new CancellationTokenSource(20000))
@@ -2168,7 +2169,7 @@ public static class LiascapePlayerSelfTest
                     if (!ok) { fails.Add($"colour→clip (align now): no transition.handoff (corr {LiascapePlayerMedia.LastCorr})"); return; }
                 }
                 Phase("colour→clip handoff (align now)");
-                if (LiascapePlayerMedia.EventOutcomes < 1) fails.Add("colour→clip handoff came from the log poll, not the subscribed event");
+                if (LiascapePlayerMedia.EventOutcomes <= outcomes0) fails.Add("colour→clip handoff came from the log poll, not the subscribed event");
                 if (LiascapePlayerMedia.CurrentPath() != a) fails.Add($"CurrentPath after colour→clip = {LiascapePlayerMedia.CurrentPath() ?? "null"}, want a.mp4");
 
                 // dispatch-level translation end to end: mpv `volume 50` → srcs:*.gain.user −18.06 dB
@@ -2808,7 +2809,13 @@ public static class LiascapePlayerSelfTest
         }
         public void Clear() { lock (_gate) _log.Clear(); }
         // a switch it takes waits for its source, listed as the player lists it, until the check says otherwise
-        private string Switching() { Transitions = """[{"corr":"tr-layout","phase":"waiting_ready"}]"""; return """{"corr":"tr-layout"}"""; }
+        // (a corr of its own: the adapter remembers which have ended)
+        private static int _switches;
+        public static string NextCorr => $"tr-layout-{_switches + 1}";
+        private string Switching() { var corr = $"tr-layout-{++_switches}"; Transitions = $$"""[{"corr":"{{corr}}","phase":"waiting_ready"}]"""; return $$"""{"corr":"{{corr}}"}"""; }
+        private readonly List<NetworkStream> _subs = new();
+        // an event to who subscribed
+        public void Push(string line) { lock (_gate) foreach (var s in _subs) s.Write(System.Text.Encoding.UTF8.GetBytes(line + "\n")); }
         // a restart without its snapshot: the program is gone from the player
         public void Lose() { lock (_gate) _exists = false; }
         // a restart with an older snapshot: the program under the key it had then
@@ -2866,6 +2873,7 @@ public static class LiascapePlayerSelfTest
                             : $"{{\"id\":{id},\"ok\":true,\"result\":{result}}}";
                     }
                     ns.Write(System.Text.Encoding.UTF8.GetBytes(reply + "\n"));
+                    if (cmd == "subscribe") lock (_gate) _subs.Add(ns);
                 }
             }
             catch { }
@@ -3148,11 +3156,81 @@ public static class LiascapePlayerSelfTest
             if (play.Count != 1 || !play[0].TryGetProperty("spans", out var ps) || "{\"spans\":" + ps.GetRawText() + "}" != Both(A, B) || play[0].GetProperty("fit").GetString() != "stretch")
                 fails.Add($"layout, a Play on All: it brings {string.Join(" ", play.Select(x => x.GetRawText()))}, want both parts and their fit");
             Is("a Play on All: nothing beside it", Spans());
+            // A cut has started before B shows: it fades A's sound out for 30 ms, its layout comes at its handoff. A sync in
+            // between leaves the old picture alone, whatever the fits. `early`: its start is heard before its reply
+            void Heard(string line)
+            {
+                int upTo = LiascapePlayerMedia.EventOutcomes + (line.Contains("handoff") ? 2 : 1);
+                fake.Push(line);
+                fake.Push("""{"event":"output.changed"}"""); // a sync
+                fake.Push("""{"event":"transition.handoff","corr":"tr-mark"}"""); // counted once the two are handled
+                for (var sw = Stopwatch.StartNew(); LiascapePlayerMedia.EventOutcomes < upTo;)
+                {
+                    if (sw.ElapsedMilliseconds > 5000) { fails.Add($"layout: {line} never reached the adapter, proved nothing"); break; }
+                    Thread.Sleep(5);
+                }
+                LiascapePlayerMedia.Drain().Wait(5000);
+            }
+            List<string> FitSets() => fake.Log().Where(x => x.Cmd == "set" && x.Path.EndsWith("main.fit")).Select(x => x.Path + "=" + x.Value).Order(StringComparer.Ordinal).ToList();
+            void Switches(string what, string target, string scale, string? effect, bool early, (string A, string B) before, (string A, string B) after, params string[] fits)
+            {
+                string group = target, corr = ProgramPlayer.NextCorr, fx = JsonSerializer.Serialize(effect);
+                fake.Transitions = "[]"; fake.Outputs = Outputs(before.A, before.B, group == "all" ? id : "all");
+                ScreensService.Update(f => f.Screens.First(s => s.Id == id).Follow = group == "all");
+                LiascapePlayerScreens.SyncNow(client, reconcile: false, switchFollows: true);
+                fake.Outputs = Outputs(before.A, before.B, group); fake.Clear();
+                string started = $$"""{"event":"transition.started","corr":"{{corr}}","effect_id":{{fx}}}""";
+                Task? first = null;
+                if (early)
+                {
+                    fake.DelayMs["transition"] = 300;
+                    first = Task.Run(() =>
+                    {
+                        for (var sw = Stopwatch.StartNew(); !fake.Log().Any(x => x.Cmd == "transition") && sw.ElapsedMilliseconds < 5000;) Thread.Sleep(5);
+                        fake.Push(started);
+                    });
+                }
+                LiascapePlayerMedia.Switch("/c.mp4", new AppSettings { VideoScale = scale }, null, target);
+                first?.Wait(5000); fake.DelayMs.Remove("transition");
+                if (effect != null) fake.Outputs = Outputs(after.A, after.B, group); // an effect lies in it from its start
+                fake.Transitions = $$"""[{"corr":"{{corr}}","phase":"running"}]""";
+                Heard(started);
+                Is($"{what}: started, nothing set beside it", Spans());
+                if (effect == null)
+                {
+                    Is($"{what}: started, no fit set", FitSets());
+                    fake.Outputs = Outputs(after.A, after.B, group);
+                    fake.Transitions = $$"""[{"corr":"{{corr}}","phase":"handoff"}]"""; fake.Clear();
+                    Heard($$"""{"event":"transition.handoff","corr":"{{corr}}"}""");
+                    Is($"{what}: B shows, nothing set again", Spans());
+                }
+                Is($"{what}: B shows, the fits", FitSets(), fits);
+            }
+            (string, string) whole = ("null", "null"), halves = (A, B);
+            foreach (var (scale, spanFit, own, early) in new (string, string?, string?, bool)[]
+                { ("fill", "stretch", null, false), ("fit", "stretch", null, true), ("fit", null, "fill", false), ("fill", null, "fit", true) })
+            {
+                SettingsService.Update(s => s.VideoScale = scale);
+                ScreensService.Update(f => { f.SpanFit = spanFit; f.Screens.First(s => s.Id == id).Fit = own; });
+                string what = $"a cut, {scale} everywhere, {spanFit ?? "no fit"} for one picture, {own ?? "none"} of its own";
+                Switches(what + ", All takes it back", "all", scale, null, early, whole, halves, "lay:*:main.fit=" + (spanFit ?? scale));
+                Switches(what + ", one leaves", id, scale, null, early, halves, whole,
+                    own == null ? new[] { "lay:*:main.fit=" + scale } : new[] { "lay:VIRTUAL-1:main.fit=" + scale, "lay:VIRTUAL-2:main.fit=" + own });
+            }
+            // an effect: what is rearranged while it runs shows at once
+            ScreensService.Update(f => { f.SpanFit = "stretch"; f.Screens.First(s => s.Id == id).Fit = null; });
+            Switches("an effect, All takes it back", "all", "fill", "fade", false, whole, halves, "lay:*:main.fit=stretch");
+            ScreensService.Update(f => { var s = f.Screens.First(x => x.Id == id); s.X = 0; s.Y = 360; s.Arranged = true; });
+            fake.Clear();
+            LiascapePlayerScreens.SyncNow(client);
+            Is("rearranged while an effect runs: set now", Spans(), Both("[0,0,640,360,640,720]", "[0,360,640,360,640,720]"));
         }
         finally
         {
             LiascapePlayerMedia.Drain().Wait(5000);
             LiascapePlayerProgram.Forget();
+            LiascapePlayerMedia.ForgetIntent();
+            SettingsService.Update(s => s.VideoScale = "fill");
             ScreensService.Update(f => { f.Span = false; f.SpanFit = null; f.Screens.Clear(); });
             LiascapePlayerClient.ResetShared();
             try { Directory.Delete(tmp, true); } catch { }
