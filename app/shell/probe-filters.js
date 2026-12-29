@@ -1913,6 +1913,10 @@ app.whenReady().then(async () => {
     const libFeatures = () => page(`await m.ensure(); const h = m.q('.wf-col[data-wf-page="library"] [data-wf-head="features"]');
       if (h?.getAttribute("aria-expanded") === "false") { h.click(); await m.sleep(200); }
       return [...(m.q('.wf-col[data-wf-page="library"] [data-wf-group="features"]')?.querySelectorAll(".wf-row") ?? [])].map((x) => x.dataset.wfTag);`);
+    // what the Library's page and its panel are at, for a failure's words
+    const libState = async () => J(await page(`return { width: innerWidth, tab: m.q(".tab.active")?.textContent ?? null, toggle: m.tog()?.getAttribute("aria-expanded") ?? "none",
+      panels: [...document.querySelectorAll(".wf-col")].map((c) => c.dataset.wfPage + ": " + c.className + (c.checkVisibility() ? "" : " (hidden)")), savedClosed: localStorage.getItem("liascape.libFilterHidden"),
+      cards: m.qa(".lib-scroll .card:not(.skel-card)").length, sidebars: m.qa(".side-panel").length, says: m.q("[data-wf-none]")?.textContent ?? null };`));
     const libClear = () => page(`m.q('.wf-col[data-wf-page="library"] [data-wf-clear]')?.click(); await m.sleep(250);`);
 
     await cell("lib:column", async () => {
@@ -2362,7 +2366,12 @@ app.whenReady().then(async () => {
       // React's commit hook before the page's scripts (probe-layout's RC_HOOK): what a filter change re-renders
       const d = win.webContents.debugger; if (!d.isAttached()) d.attach("1.3");
       await d.sendCommand("Page.enable"); await d.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: RC_HOOK });
-      await loadUi(`localStorage.removeItem("liascape.libFilter"); true`); await tab("Library"); await sleep(1500);
+      await loadUi(`localStorage.removeItem("liascape.libFilter"); true`); await tab("Library");
+      // the Library offers its filters once it and the few reads its cards need are in (store readBackend): seconds on a
+      // machine whose disk or CPU is held up. Past the store's own bound for them (BACKEND_DOWN_MS, 15 s) it is a failure
+      const came = await page(`for (let i = 0; i < 200; i++) { if (m.tog() && m.q(".lib-scroll .card:not(.skel-card)")) return true; await m.sleep(100); } return false;`);
+      if (!came) return [`20 s after a reload the Library offers no filters: ${await libState()}`];
+      await sleep(1500);
       const nCards = await page(`return m.qa(".lib-scroll .card").length;`);
       if (nCards < 300) v.push(`${nCards} library cards after importing 300 — the perf check proves little`);
       // PERF: hiding one card re-renders the Library, the column and the changed row — never the 300 cards that stay
@@ -2371,6 +2380,7 @@ app.whenReady().then(async () => {
         // counted over the click's own commits only (the switch commits in its event, the selection trim in a layout effect
         // right after): a card's own thumbnail loading meanwhile is not the filter's doing
         await page(`await m.ensure();`); await sleep(1500);
+        if (!(await page(`return !!m.q('.wf-col[data-wf-page="library"]:not(.closing)');`))) return [...v, `the Library's filter panel doesn't show after its toggle: ${await libState()}`];
         const rc = await page(`const r = [...m.q('.wf-col[data-wf-page="library"]').querySelectorAll(".wf-row")].find((x) => x.dataset.wfTag === "Nature");
           window.__rc = { rendered: 0, mounted: 0, unmounted: 0 }; window.__rcWho = {};
           r.querySelector('[data-seg="exc"]').click(); await new Promise((res) => setTimeout(res, 0));
