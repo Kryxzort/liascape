@@ -45,6 +45,10 @@
 //                     ordinary time (a slow side read never holds the library back)
 //   intro:steamLate   /steam/status answered 6 s late: the cards and the filter toggle show within the opening's ordinary time,
 //                     seconds before it; its answer is applied once it lands (the Favourites row dims, signed out)
+//   intro:steamFail:500, intro:steamFail:refused  /steam/status answered with a 500, or refused as by a closed port: the
+//                     cards and the filter toggle show in the opening's ordinary time, with no error in the Library
+//   intro:hiddenCold  a hidden Library card on an ordinary start: in no frame from the page's first script on is it in the grid
+//                     or among the hand-over's tiles, though the others are
 //   intro:hiddenLate  a hidden Library card and /hidden answered 2.5 s late: no card shows before it, the hidden one never does
 //   intro:hiddenHang  /hidden held past the store's bound: no "backend isn't answering" error; at the bound the library shows,
 //                     the logo turning into its cards
@@ -168,10 +172,11 @@ async function shot(name) { const img = await win.webContents.capturePage(); fs.
 // = its items 8 times over (each copy its own path, the same pictures: rows to join and room to scroll), `slow` = `many`
 // with GET /settings answered SLOW_DATA_MS after the page's first frame (the sampler's), `wait` = `many` with GET /library
 // answered `ms` after it, `sideHang` = `many` with GET /library/ops (a side read) held 30 s, `hiddenHang` = the same
-// with GET /hidden, `steamLate` = `many` with GET /steam/status and `hiddenLate` = GET /hidden answered `ms` after it, `failed` = GET /library refused with the backend's words (a 500), `dead` = every request refused
+// with GET /hidden, `steamLate` = `many` with GET /steam/status and `hiddenLate` = GET /hidden answered `ms` after it, `steam500` / `steamRefused` = `many`
+// with GET /steam/status answered with a 500 / refused as by a closed port, `failed` = GET /library refused with the backend's words (a 500), `dead` = every request refused
 // as by a closed port (a TypeError, as fetch throws), `hung` = every request never answered, `sideFail` = `failed` with GET
 // /library/ops held; the last four until the cell sets window.__libUp (the backend back: a hung request stays hung)
-const STUB = (kind, ms = 0) => `(() => { const f = window.fetch.bind(window), many = ["many", "slow", "wait", "sideHang", "hiddenHang", "steamLate"].includes(${J(kind)});
+const STUB = (kind, ms = 0) => `(() => { const f = window.fetch.bind(window), many = ["many", "slow", "wait", "sideHang", "hiddenHang", "steamLate", "steam500", "steamRefused"].includes(${J(kind)});
   window.fetch = async (u, o) => { const p = new URL(String(u?.url ?? u), location.href).pathname, get = !o?.method || o.method === "GET";
     if (${J(kind)} === "dead" && !window.__libUp) throw new TypeError("Failed to fetch");
     if (${J(kind)} === "hung" && !window.__libUp) return new Promise(() => {});
@@ -179,6 +184,9 @@ const STUB = (kind, ms = 0) => `(() => { const f = window.fetch.bind(window), ma
     if ((${J(kind)} === "failed" || ${J(kind)} === "sideFail") && get && p === "/library" && !window.__libUp)
       return new Response(JSON.stringify({ error: "the library's index can't be read" }), { status: 500, headers: { "Content-Type": "application/json" } });
     if (get && p === ({ sideHang: "/library/ops", hiddenHang: "/hidden" })[${J(kind)}]) { await new Promise((ok) => setTimeout(ok, 30000)); return f(u, o); }
+    if (${J(kind)} === "steam500" && get && p === "/steam/status") { window.__failed = true;
+      return new Response(JSON.stringify({ error: "the status can't be read" }), { status: 500, headers: { "Content-Type": "application/json" } }); }
+    if (${J(kind)} === "steamRefused" && get && p === "/steam/status") { window.__failed = true; throw new TypeError("Failed to fetch"); }
     if (get && p === ({ wait: "/library", steamLate: "/steam/status", hiddenLate: "/hidden" })[${J(kind)}]) { const at = (window.__intro?.phase[0]?.[0] ?? 0) + ${ms};
       await new Promise((ok) => setTimeout(ok, Math.max(0, at - performance.now()))); window.__lateAt = Math.round(performance.now()); }
     // the copies have no files: the backend is never asked to make their previews ahead (it would work at files that aren't there
@@ -717,13 +725,15 @@ app.whenReady().then(async () => {
       return v;
     });
     await cardsCell("intro:sideHang", "sideHang");
+    // when the page first shows a card and its filter toggle (null: not within 20 s), and whether a late read had answered by then
+    const cardsAndToggle = () => js(`new Promise((ok) => { const f = () => { const t = Math.round(performance.now());
+        if (document.querySelector(".lib-scroll .grid > .card[data-key]") && document.querySelector('[data-wf-toggle][data-wf-page="library"]')) ok({ t, late: window.__lateAt ?? null });
+        else if (t > 20000) ok(null); else requestAnimationFrame(f); }; f(); })`);
     await cell("intro:steamLate", async () => {
       const LATE = 6000;
       await open({ stub: "steamLate", stubMs: LATE });
-      // when the page first shows a card and its filter toggle; the Favourites row's words then, and after Steam's status
-      const at = await js(`new Promise((ok) => { const f = () => { const t = Math.round(performance.now());
-        if (document.querySelector(".lib-scroll .grid > .card[data-key]") && document.querySelector('[data-wf-toggle][data-wf-page="library"]')) ok({ t, late: window.__lateAt ?? null });
-        else if (t > 20000) ok(null); else requestAnimationFrame(f); }; f(); })`);
+      // the Favourites row's words as the cards come, and after Steam's status
+      const at = await cardsAndToggle();
       if (!at) return ["no card with a filter toggle within 20 s"];
       const v = [];
       const s = await frames(); if (!s) return ["the sampler never finished"];
@@ -737,6 +747,37 @@ app.whenReady().then(async () => {
       if (before.late == null && before.off) v.push("Favourites reads as signed out before Steam's status is known");
       if (!(await until(async () => (await fav()).off, LATE + 3000))) v.push(`Steam's status, answered late, was never applied: ${J(await fav())}`);
       return v;
+    });
+    for (const [how, stub] of [["500", "steam500"], ["refused", "steamRefused"]]) await cell(`intro:steamFail:${how}`, async () => {
+      await open({ stub });
+      const at = await cardsAndToggle();
+      if (!at) return ["no card with a filter toggle within 20 s"];
+      const s = await frames(); if (!s) return ["the sampler never finished"];
+      const v = [], tm = deadlines(s, v);
+      console.log(`        ${tm.line}; cards and toggle at ${at.t} ms`);
+      if (!(await js(`!!window.__failed`))) v.push("the page never asked /steam/status — proved nothing");
+      if (at.t > USABLE_MS) v.push(`the cards and the filter toggle came at ${at.t} ms with /steam/status failing (want ≤ ${USABLE_MS})`);
+      const err = await js(`document.querySelector('[data-wf-none="libError"]')?.textContent ?? null`);
+      if (err) v.push(`the Library says ${J(err)} though only /steam/status failed`);
+      return v;
+    });
+    // an ordinary start, read from the sampler's own frames (it runs from the document's first script)
+    await cell("intro:hiddenCold", async () => {
+      const lib = (await http("GET", "/library")).json ?? [];
+      await open(); const s0 = await frames(); if (!s0) return ["the sampler never finished"];
+      const seenIn = (s) => new Set([...s.grid, ...s.cards].flatMap(([, a]) => a.map((x) => x[0])));
+      const key = s0.grid.at(-1)?.[1][0]?.[0]; // a card the start before it showed, first in the grid
+      if (!key || !lib.some((x) => x.videoPath === key) || seenIn(s0).size < 2) return [`the start before it showed ${seenIn(s0).size} card(s), the first ${J(key)} — proved nothing`];
+      const hid = await http("POST", "/hidden", { scope: "library", hide: [{ key, title: "" }] });
+      if (hid.status !== 200) return [`couldn't hide a card: ${hid.status} ${J(hid.json)}`];
+      try {
+        await open(); const s = await frames(); if (!s) return ["the sampler never finished"];
+        const v = [], all = seenIn(s), n = [...s.grid, ...s.cards].filter(([, a]) => a.some((x) => x[0] === key)).length;
+        console.log(`        ${s.grid.length} frames, ${all.size} cards seen (${seenIn(s0).size} with nothing hidden)`);
+        if (!all.size) v.push("no card showed — proved nothing");
+        if (n) v.push(`the hidden card was in the grid or the hand-over in ${n} frame(s) (want none)`);
+        return v;
+      } finally { await http("POST", "/hidden", { scope: "library", unhide: [key] }); }
     });
     await cell("intro:hiddenLate", async () => {
       const LATE = 2500, lib = (await http("GET", "/library")).json ?? [], key = lib[0]?.videoPath;
