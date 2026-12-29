@@ -1881,6 +1881,7 @@ app.whenReady().then(async () => {
     // the stubbed paged Workshop source (BR_STUB, as tabs:browse does), its first page loaded, and puts the page back after
     const browseStub = async (fn, o = {}) => {
       makeBrowseThumbs();
+      if (o.settings) await setSettings(o.settings);
       const ws = ((await http("GET", "/sources")).json ?? []).find((s) => s.supportsTagFilter && s.available);
       if (!ws) return ["no available Workshop source (supportsTagFilter) in /sources — proved nothing"];
       const ls0 = await js(`({ on: localStorage.getItem("liascape.browseOn"), only: localStorage.getItem("liascape.browseOnly"), bf: localStorage.getItem("liascape.browseFilter") })`);
@@ -2383,9 +2384,10 @@ app.whenReady().then(async () => {
       const scrolled = await js(`window.__rcWho["div.card"] ?? 0`);
       const n1 = await js(`${SC}.querySelectorAll(".card:not(.skel-card)").length`);
       // a hover over a card whose still is in: "On hover" shows the gif (the default order), which mounts once it's on screen
-      const at = await js(`(() => { const s = ${SC}, b = s.getBoundingClientRect(); const c = [...s.querySelectorAll(".card:not(.skel-card)")].find((e) => { const r = e.getBoundingClientRect(); return r.top >= b.top && r.bottom <= b.bottom && !e.querySelector("img.anim"); });
-        if (!c) return null; const r = c.querySelector(".thumb-wrap").getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), key: c.dataset.key }; })()`);
-      if (!at) return ["no card on screen without its gif — proved nothing"];
+      const at = await js(`(() => { const s = ${SC}, b = s.getBoundingClientRect(); const on = [...s.querySelectorAll(".card:not(.skel-card)")].filter((e) => { const r = e.getBoundingClientRect(); return r.top >= b.top && r.bottom <= b.bottom; });
+        const c = on.find((e) => !e.querySelector("img.anim")); if (!c) return { on: on.length }; const r = c.querySelector(".thumb-wrap").getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), on: on.length, key: c.dataset.key }; })()`);
+      if (!at.on) return ["no loaded card fully on screen — proved nothing"];
+      if (!at.key) return [`all ${at.on} cards on screen hold their gif with the pointer away from them ("Not hovered" is the still image)`];
       const rc0 = await js(`(window.__rcWho = {}, window.__rc.rendered)`);
       win.webContents.sendInputEvent({ type: "mouseMove", x: at.x, y: at.y }); await sleep(900);
       const hovered = await js(`window.__rcWho["div.card"] ?? 0`), saw = (await js(`window.__rc.rendered`)) - rc0;
@@ -2399,7 +2401,8 @@ app.whenReady().then(async () => {
       if (scrolled > BR_SCROLL_RENDERS_MAX) v.push(`a scroll over cards whose stills are in rendered them ${scrolled}× (≤ ${BR_SCROLL_RENDERS_MAX})`);
       if (hovered > BR_HOVER_RENDERS_MAX) v.push(`a hover that mounts a card's gif rendered it ${hovered}× (≤ ${BR_HOVER_RENDERS_MAX}: the hover, the gif)`);
       return v;
-    }, { gif: true, rc: true }));
+    // the gif on hover, the still at rest: a cell before it (perf:barFarGlide) leaves the gif playing on every card on screen
+    }, { gif: true, rc: true, settings: { previewOnHover: ["gif", "video", "image"], previewNotHovered: ["image", "gif", "video"] } }));
 
     // A fast wheel glide holds the Library's cards still (components/fastScroll.ts): while it moves the grid faster than about
     // a screen a second no preview <video> mounts or drops and no card takes the pointer resting over the grid, and a press
