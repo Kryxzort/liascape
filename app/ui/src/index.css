@@ -1892,7 +1892,7 @@ input[type=range]:focus-visible { outline: none; }
    toward pink. :where keeps it below the exclusions above and the bg-live rule below (text already under a
    drop-shadow filter). Guard: probe-layout look:textShadowTint */
 :root.text-shadow { --ts-tint: color-mix(in oklab, currentColor 15%, var(--ts-c)); }
-:root.text-shadow :where(.btn.danger, .card-pv-h, .health-sum-head, .hms span.s-warn-text, .ord-n, .playlist-bar-label, .pw-err,
+:root.text-shadow :where(.btn.danger, .card-pv-h, .health-sum-head, .hms span.s-warn-text, .ord-n, .ord-item[data-now] .ord-note, .playlist-bar-label, .pw-err,
   .notice.err, .pw-wait, .s-warn-text, .side-sec-title, .side-val, .side-vol-val.follow, .sp-group, .ssection h3, .st-hold-text, .st-msg,
   .st-name, .st-use, .tr-sec-label, .wf-row.exc .wf-name, .wf-title) { text-shadow: var(--ts-tint) 0 0 1px, var(--ts-tint) 0 0 2px; }
 /* the sidebar title's two-line clamp (overflow: hidden) would cut a text-shadow off at its box: the unclipped wrapper draws
@@ -1904,7 +1904,7 @@ input[type=range]:focus-visible { outline: none; }
    accent highlight: no shadow, or it would leak out round the highlight. A filter shadows its whole subtree, so a status line
    showing a coloured message or name, or an excluded filter row, takes none. */
 :root.text-shadow :is(.st-layer:not(:has(.st-msg, .st-name)), .lib-title span, .st-title, .sel-val, .sh-text,
-  .wf-row:not(.exc) .wf-name, .wf-srow .wf-name, .wf-src-title, .seg-opt:not(.on), .screen-car-name, .pl-target-name, .dl-failed-text) {
+  .wf-row:not(.exc) .wf-name, .wf-srow .wf-name, .wf-src-title, .seg-opt:not(.on), .screen-car-name, .pl-target-name, .ord-name, .dl-failed-text) {
   filter: drop-shadow(2px 1.9px 1px var(--ts-c)); text-shadow: none; }
 :root.text-shadow .seg-opt.on { text-shadow: none; }
 /* a notice beside its control clips itself too; an error's takes its own tinted halo. One hanging under the top bar has a fill

@@ -1159,6 +1159,10 @@ app.whenReady().then(async () => {
       const fit = await js(`const l = ${LIST}, p = document.querySelector(".screen-pop"), b = p.getBoundingClientRect(); return { over: l.scrollWidth - l.clientWidth, side: p.querySelector(".screen-pop-scroll").scrollWidth - p.querySelector(".screen-pop-scroll").clientWidth, bottom: innerHeight - b.bottom }`);
       if (fit.over > 0 || fit.side > 0 || fit.bottom < 0) v.push(`it doesn't fit: ${J(fit)}`);
       await shot("all-sound", 640);
+      // "heard now" is in the accent: under Settings → "Text shadow" its own tinted halo, never the plain offset copy
+      const halo = await js(`const c = document.documentElement.classList, had = c.contains("text-shadow"), e = ${LIST}.querySelector("[data-now] .ord-note"); c.add("text-shadow");
+        const s = getComputedStyle(e).textShadow; c.toggle("text-shadow", had); return s`);
+      if (halo === "none" || /2px 1\.9px/.test(halo)) v.push(`Text shadow on: "heard now" carries ${halo} (want its tinted halo)`);
       // by keys: Tab reaches the button, Enter moves the screen one up, above All screens
       await js(`document.documentElement.classList.add("kbd-nav"); ${LIST}.querySelector('[data-ord-id="${s1}"] [data-ord-move="up"]').focus({ preventScroll: true }); return true`);
       for (const type of ["keyDown", "char", "keyUp"]) send({ type, keyCode: type === "char" ? "\r" : "Enter" });
