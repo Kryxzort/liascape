@@ -800,9 +800,11 @@ app.whenReady().then(async () => {
           await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
           let op = 1; for (let x = e; x && x.nodeType === 1; x = x.parentElement) op *= +getComputedStyle(x).opacity;
           return { op, dpr: devicePixelRatio };`);
-        // against the box itself: its glow off (soft, and a transition would still run between the captures)
+        // against the box itself: its glow off (soft, and a transition would still run between the captures), and Settings' live
+        // background hidden: a random library video plays there, and a moving one disturbs the measurement (some never settle,
+        // some read another box). Hidden, not paused: components/WallpaperBg.tsx seeks it, and plays it again on a refocus
         const r = await PXC.measure(win, { chip: "[data-tick-probe]", glyph: "[data-tick-probe]::after", png: path.join(OUT, "steam-tick.png"),
-          css: "[data-tick-probe], [data-tick-probe]::after { box-shadow: none !important; transition: none !important; }" });
+          css: ".settings-bg { visibility: hidden !important; } [data-tick-probe], [data-tick-probe]::after { box-shadow: none !important; transition: none !important; }" });
         // one device pixel at a fractional ratio, without PXC's allowance for a square chip drawn a row short: the tick's box
         // is a checkbox's fill, and a row short moves its centre half a device pixel, well inside one
         const tol = PXC.tolerance(null, b2.dpr);
