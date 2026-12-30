@@ -409,8 +409,8 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       the way it does (`tests/api.rs` `scene_sound_refused_rt`).
 - [ ] Rename the rotation's code identifiers to the UI's labels (`IntervalSeconds` in `Models/CustomPlaylist.cs` and
       the settings → switch-every / minimum play time, …).
-- [ ] Explicit sync back on NVIDIA once egl-wayland2 > 1.0.2 ships: 1.0.2 leaks one queued `wl_buffer.release` per
-      present with explicit sync (upstream fix 6235dd8, unreleased), so `serve` defaults `__NV_DISABLE_EXPLICIT_SYNC=1`
+- [ ] Explicit sync back on NVIDIA for drivers that ship egl-wayland2 ≥ 1.0.3: up to 1.0.2 it leaks one queued
+      `wl_buffer.release` per present with explicit sync, so `serve` defaults `__NV_DISABLE_EXPLICIT_SYNC=1`
       and drains libwayland's default queue every iteration. With a fixed driver drop the env default, keep the drain
       (`docs/player/modules/wayland.md` § NVIDIA: explicit sync and the default queue).
 - [ ] Slow IO against the player's own deadlines. Recipe, under `scripts/test-lock.sh` on a quiet night: 2 writers
