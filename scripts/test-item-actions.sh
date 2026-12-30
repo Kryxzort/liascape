@@ -604,6 +604,20 @@ check "an unreadable files/: the item's other files still told, its rewritten pr
   "$([ -n "$UV0" ] && [ -n "$UV1" ] && [ "$UV1" != "$UV0" ] && echo told)" "told"
 check "the preset of the made-whole one: /library and every page say it plays" \
   "$(item "preset of refetched" | jq -c .presetReason) $(evt "$PR" | jq -c 'del(.path)')" 'null {"presetReason":null}'
+# a copy placed after the start, its index entry only after the watcher looked at it (a download's folder comes first): the
+# pages read it, then its preview is another picture. The first change of an item new here is told like any other
+mkdir -p "$LIB/workshop/940000009"
+printf '{"type":"scene","file":"scene.json","title":"new copy"}' > "$LIB/workshop/940000009/project.json"; head -c 16 /dev/zero > "$LIB/workshop/940000009/scene.pkg"
+cp "$T/still0.jpg" "$LIB/workshop/940000009/preview.jpg"
+sleep 2 # the watcher's look (0.3 s after the last write) finds no entry
+jq -c '. + {"940000009":{"title":"new copy","isScene":true,"workshopId":"940000009"}}' "$LIB/workshop/index.json" > "$T/wsidx" && mv "$T/wsidx" "$LIB/workshop/index.json"
+NS=$(item "new copy" | jq -r .videoPath); NV0=$(item "new copy" | jq -r .filesVersion)
+sleep 1.5 # …and the one the index's write asked for
+ffmpeg -nostdin -loglevel error -y -f lavfi -i "color=c=blue:s=48x48" -frames:v 1 "$LIB/workshop/940000009/preview.jpg"
+got=""; for _ in $(seq 1 50); do got=$(evt "$NS"); [ -n "$got" ] && break; sleep 0.1; done
+NV1=$(item "new copy" | jq -r .filesVersion)
+check "an item the watcher saw before its index entry came: its rewritten preview told too" \
+  "$([ "${#NV0}" -ge 8 ] && [ "$NV1" != "$NV0" ] && echo new) $(jq -c 'del(.path)' <<< "${got:-null}")" "new {\"filesVersion\":\"$NV1\"}"
 api -o "$T/still1.jpg" -w '%{http_code}' "$U/still?u=$WQ&w=64&fv=$WV1" > "$T/code"
 api -o "$T/still2.jpg" "$U/still?u=$WQ&w=64"
 check "/still with fv: answered as without it, the new picture" \

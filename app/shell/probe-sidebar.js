@@ -4546,29 +4546,34 @@ app.whenReady().then(async () => {
     // lib:thumbFollows — tf, a Workshop scene in the library's own workshop/ folder (a copy of s2: a 320×180 blue preview.png),
     // has its preview.png rewritten in place by another picture (200×200 yellow), as Steam downloading it again does. The open
     // page is never reloaded; the card's picture must become the new one (its /still URL carries the item's filesVersion,
-    // which the backend's watcher sends as library-item-changed). Proved nothing when the card never showed the old picture.
+    // which the backend's watcher sends as library-item-changed). It is rewritten before the watcher first looked at the new
+    // folder (FolderWatch's debounce, 2 s after the last write there), as Steam may an item just added: the page has the old
+    // picture and the watcher's first look sees only the new one. Proved nothing when the card never showed the old picture, or
+    // that look may have come first.
     await cell("lib:thumbFollows", async () => {
       const v = [], J = JSON.stringify, id = "910000020", dir = path.join(WSDIR, id), prev = path.join(dir, "preview.png");
       const idx = path.join(WSDIR, "index.json"), idx0 = fs.readFileSync(idx, "utf8");
       const writeIdx = (t) => { fs.writeFileSync(idx + ".tf", t); fs.renameSync(idx + ".tf", idx); };
       const s0 = await getSettings();
       const pic = () => page(`const i = m.card("tf")?.querySelector("img.thumb"); return i ? { src: i.src, nw: i.naturalWidth, nh: i.naturalHeight, done: i.complete } : null;`);
+      const tmp = path.join(OUT, "tf-new.png");
       try {
+        require("child_process").execFileSync("ffmpeg", ["-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=yellow:s=200x200", "-frames:v", "1", tmp]);
+        // scenes on first (it makes every watcher look at once), and the looks the cells before asked for behind us
+        await setSettings({ allowScenes: true });
+        await sleep(2500);
         fs.cpSync(SC[1], dir, { recursive: true });
         const pj = JSON.parse(fs.readFileSync(path.join(dir, "project.json"), "utf8"));
         fs.writeFileSync(path.join(dir, "project.json"), JSON.stringify({ ...pj, title: "tf" }));
+        const t0 = Date.now(); // no later than the last write before the picture's
         writeIdx(JSON.stringify({ ...JSON.parse(idx0), [id]: { title: "tf", isScene: true, workshopId: id } }));
-        await setSettings({ allowScenes: true });
         await loadUi();
         let a = null;
         for (let i = 0; i < 80; i++) { await page(`m.card("tf")?.scrollIntoView({ block: "center" });`); a = await pic(); if (a?.done && a.nw > 0) break; await sleep(100); }
         if (!(a?.done && a.nw === 320 && a.nh === 180)) return [`tf's card never showed its 320×180 picture (${J(a)}) — proved nothing`];
         await js(`window.__noReload = 1`);
-        await sleep(1500); // the watcher's first look at the folder (its reference) is behind us
-        const tmp = path.join(OUT, "tf-new.png");
-        require("child_process").execFileSync("ffmpeg", ["-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=yellow:s=200x200", "-frames:v", "1", tmp]);
         fs.copyFileSync(tmp, prev); // in place: the same path, the same file
-        fs.rmSync(tmp, { force: true });
+        if (Date.now() - t0 > 1800) return [`the picture was rewritten only ${Date.now() - t0} ms after the folder came: the watcher may have looked — proved nothing`];
         let b = null;
         for (let i = 0; i < 150; i++) { b = await pic(); if (b?.done && b.nw === 200 && b.nh === 200) break; await sleep(100); }
         console.log(`        before ${J({ nw: a.nw, nh: a.nh })}, after ${J(b && { nw: b.nw, nh: b.nh, newUrl: b.src !== a.src })}`);
@@ -4577,6 +4582,7 @@ app.whenReady().then(async () => {
         else if (b.src === a.src) v.push("the picture changed under the same URL");
         await shot("thumbfollows");
       } finally {
+        fs.rmSync(tmp, { force: true });
         fs.rmSync(dir, { recursive: true, force: true });
         writeIdx(idx0);
         await setSettings({ allowScenes: s0.allowScenes ?? false });

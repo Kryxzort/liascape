@@ -705,6 +705,7 @@ public static class ServerHost
         {
             var timing = new LibraryTiming();
             var items = WorkshopSubOps.MarkSubscribed(LibraryService.LoadAll(timing), timing);
+            ItemFilesWatch.Served(items);
             try { await Results.Json(items).ExecuteAsync(ctx); }
             finally { timing.Done(); }
         });

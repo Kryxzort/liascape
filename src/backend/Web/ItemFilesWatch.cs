@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -14,14 +15,27 @@ namespace Liascape.Web;
 // that was "Download incomplete" would stay greyed until the next sync. FolderWatch's watchers on the folders those items live
 // in (Roots) run Pass, which compares every Workshop item folder's direct entries (name, size, write time) with the last pass
 // and sends each changed item's changed fields as library-item-changed; a running rotation's skip flag follows
-// (LiascapePlayerProgram.PushItem). The first sight of a folder is only its reference. A folder with a file younger than
-// `stable` (still being written) waits for the next pass. Guard: scripts/test-item-actions.sh § files changed,
+// (LiascapePlayerProgram.PushItem). The first sight of a folder is only its reference, unless a page read the item before it
+// (Served) and its files have changed since: that change is told too. A folder with a file younger than `stable` (still being
+// written) waits for the next pass. Guard: scripts/test-item-actions.sh § files changed,
 // --probe probe-sidebar.js lib:thumbFollows
 public static class ItemFilesWatch
 {
     private static readonly object _lock = new();
     // item folder → its entries' signature, the item as it was then built, and whether the index had it
-    private static readonly Dictionary<string, (string Sig, LibraryItem? Item, bool Indexed)> _seen = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<string, (string Sig, LibraryItem? Item, bool Indexed)> _seen = new(StringComparer.Ordinal);
+    // item folder → the item as the first /library read since it came listed it, until a pass has seen it with its index entry
+    private static readonly ConcurrentDictionary<string, LibraryItem> _served = new(StringComparer.Ordinal);
+
+    // GET /library's answer: what the pages hold. A new item's files can change before the first pass over it (the watcher's
+    // debounce), which alone would take the new files for the ones the pages show. No lock: a pass may hold it for long.
+    public static void Served(IEnumerable<LibraryItem> items)
+    {
+        foreach (var i in items)
+            if (LibraryStore.Locate(i.VideoPath) is { } at && at.Source is LibraryStore.Workshop or LibraryStore.Local
+                && Path.Combine(LibraryStore.SourceDir(at.Source), at.Key) is var dir && !(_seen.TryGetValue(dir, out var s) && s.Indexed))
+                _served.TryAdd(dir, i);
+    }
 
     // the library's own Workshop copies (workshop/), and every folder a local/<id> link points into (Steam's Workshop folders)
     public static IEnumerable<string> Roots()
@@ -60,17 +74,22 @@ public static class ItemFilesWatch
                     alive.Add(dir);
                     var (sig, young) = SignatureOf(dir, stable);
                     if (sig == null) continue;
-                    bool known = _seen.TryGetValue(dir, out var last);
+                    bool seen = _seen.TryGetValue(dir, out var last), known = seen && last.Indexed;
                     if (known && last.Sig == sig) continue;
                     if (known && young) { unsettled = true; continue; }
                     var key = Path.GetFileName(dir);
                     if (!idx.ContainsKey(key)) { _seen[dir] = (sig, null, false); continue; }
                     var item = LibraryService.LoadOne(source, key);
+                    var was = known ? last.Item : _served.GetValueOrDefault(dir);
+                    bool changed = known || (was != null && was.FilesVersion != item?.FilesVersion);
+                    if (changed && young) { unsettled = true; continue; }
                     _seen[dir] = (sig, item, true);
-                    if (known && last.Indexed) Changed(last.Item, item);
+                    _served.TryRemove(dir, out _);
+                    if (changed) Changed(was, item);
                 }
             }
-            foreach (var gone in _seen.Keys.Where(k => !alive.Contains(k)).ToList()) _seen.Remove(gone);
+            foreach (var gone in _seen.Keys.Where(k => !alive.Contains(k)).ToList()) _seen.TryRemove(gone, out _);
+            foreach (var gone in _served.Keys.Where(k => !alive.Contains(k)).ToList()) _served.TryRemove(gone, out _);
             return unsettled;
         }
     }
