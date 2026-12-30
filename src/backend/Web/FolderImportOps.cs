@@ -368,6 +368,7 @@ public static class FolderImportOps
     //   - new: imported (the folder's link / copy choice), never one in its Skip, never one the library has under another
     //     source (the same Workshop id), never a Steam subscription (FolderScanner: the WE auto-import's alone), never a scene while "Play scenes" is off (the next pass takes it once it's on).
     //   - changed (its Sig): imported again in the form it has; a video's loudness is measured again.
+    //   - no bytes: neither, until it has some.
     //   - gone: only an item this folder brought in (LibMeta.WatchedFrom). A link leaves the library (unlinked: AppOps.Trash
     //     without an undo, so the playlist and a playing wallpaper follow, like a delete); a copy stays as the user's own and
     //     is no longer the folder's, until the same file is back at its path, whatever its date (another one there is an item of its own).
@@ -424,6 +425,9 @@ public static class FolderImportOps
         var apart = new List<string>();
         foreach (var f in scan.Items)
         {
+            // no bytes yet (a browser's placeholder under the final name while it downloads): as one still being written. An
+            // old one is no reason to look again soon: its bytes make an event, or the periodic pass finds them.
+            if (f.Sig.StartsWith("0:", StringComparison.Ordinal)) { unsettled |= f.Mtime > cutoff; continue; }
             if (bySrc.TryGetValue(f.Path, out var have))
             {
                 if (have.Meta.WatchedFrom == null && Other(have.Meta, f))

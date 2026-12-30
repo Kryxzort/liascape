@@ -551,9 +551,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       without its page: Browse doesn't mark it as in the library, and downloading it again adds a second one
       (`DownloadHelper.Record` ignores the failed write; an import takes the item back and fails: `ImportService.AdmitAsync`).
       Reproduced with an unreadable index.
-- [ ] A 0-byte file in a watched folder (what Firefox puts there under the final name while it downloads) is imported as a
-      wallpaper that can't play until the download ends, and an empty picture is told as damaged. Let a watch's pass
-      wait for a file with no bytes as for one still being written. Reproduced.
 - [ ] Downloading a selection of cards that holds one still downloading: its Cancel then stops only the second request, and
       the wallpaper lands all the same (`download` in `app/ui/src/store/index.ts` replaces the first one's `dlCtrls` entry).
       Skip a card whose download is under way. Found reading the code, not reproduced.

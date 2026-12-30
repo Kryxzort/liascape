@@ -18,6 +18,7 @@
 #          A copy whose file comes back, its date new or not, is the folder's again; a different file at its path is an item of
 #          its own beside it, every kind compared by content; one that can't be read is left for a later pass.
 #          One deleted from a folder watched inside another never comes back through either, until that one is added again.
+#          A file with no bytes stays out, untold, until it has some; one emptied to be written again keeps its item.
 #  meanwhile: the library read while an import is putting its file in place: the half copy is never listed, the read never
 #          deletes the item's folder, the import comes in whole; an import that doesn't come in (its file gone, an index that
 #          can't be written) answers and logs why and leaves nothing behind.
@@ -624,6 +625,27 @@ post /library/undo '{}' > /dev/null
 if wait_for 5 has n2; then ok "…and its Undo brings it back"; else bad "…and its Undo brings it back"; fi
 sleep 2; check "…for good, once" "$(lib | jq '[.[] | select(.title | startswith("n2"))] | length')" 1
 watch "$NI" true; watch "$NO" true
+stopbe
+
+echo "== watch: a file with no bytes yet"
+startbe LIASCAPE_WATCH_DEBOUNCE_MS=300 LIASCAPE_WATCH_STABLE_MS=500 LIASCAPE_WATCH_RESCAN_MS=1500
+WE0=$T/empty; mkdir -p "$WE0"; vid "$WE0/z1.mp4"
+: > "$WE0/z2.mp4"; : > "$WE0/z3.png"; : > "$WE0/z4.gif"
+post /library/watched "$(jq -nc --arg w "$WE0" '{path: $w}')" > /dev/null
+wait_for 10 has z1; sleep 3   # settled long since, passes after that
+check "files with no bytes stay out" "$(jq -c '[keys[] | select(startswith("z"))]' "$IMP/index.json")" '["z1"]'
+check "…and nothing is told" "$(api "$U/library/import-failures" | jq -c --arg d "$WE0/" '[.failures[] | select(.path | startswith($d)) | .name]')" "[]"
+vid "$T/z2.mp4"; cat "$T/z2.mp4" > "$WE0/z2.mp4"
+if wait_for 8 has z2; then ok "one that gets its bytes comes in on its own"; else bad "one that gets its bytes comes in on its own"; fi
+pic "$T/z3.png"; mv "$T/z3.png" "$WE0/z3.png"
+if wait_for 8 has z3; then ok "…as does one a finished file is moved over"; else bad "…as does one a finished file is moved over"; fi
+SIGZ=$(meta z1 | jq -r .sourceSig); : > "$WE0/z1.mp4"; sleep 2.5
+check "one emptied to be written again waits, still in the library" "$(meta z1 | jq -r .sourceSig)" "$SIGZ"
+vid "$WE0/z1.mp4" red
+rewritten() { [ "$(meta z1 | jq -r .sourceSig)" = "$(stat -c %s "$WE0/z1.mp4"):$(meta z1 | jq -r .sourceSig | cut -d: -f2)" ]; }
+if wait_for 8 rewritten; then ok "…and is imported again once it is written"; else bad "…and is imported again once it is written"; fi
+check "the one that stays empty is still out, untouched" "$(meta z4) $(stat -c %s "$WE0/z4.gif")" "null 0"
+post /library/watched "$(jq -nc --arg w "$WE0" '{path: $w, remove: true}')" > /dev/null
 stopbe
 
 echo "== failed: an import that doesn't end in the library is told, by name and reason, until a page has shown it"
