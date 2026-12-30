@@ -248,42 +248,50 @@ public static class ServerHost
 
     // Cache an animated gif, trimming a leading fade-from-black (frame 0 black → loop flashes black).
     // Detect the leading black segment with ffmpeg blackdetect, trim from its end, re-encode (palette).
-    // Falls back to the raw bytes on any failure / no leading black. One-time per gif (then cached).
+    // Falls back to the raw bytes on any failure (an ffmpeg out of its time too: the next ask would only take as long and end
+    // the same) / no leading black. One-time per gif (then cached).
+    // A trim cut off says nothing about the gif: it throws and leaves no file, so the next ask makes it again.
+    // Guard: scripts/test-card-pictures.sh "cut off".
     private static readonly Regex _blackRe = new(@"black_start:([\d.]+)\s+black_end:([\d.]+)", RegexOptions.Compiled);
     // `background`: the preview backfill's (PreviewBackfill.cs): nice'd ffmpeg outside the cards' gate
     private static async Task CacheGifTrimmed(byte[] data, string outPath, bool background = false)
     {
-        var tmp = outPath + ".src.gif";
-        await File.WriteAllBytesAsync(tmp, data);
+        // both temporaries carry outPath's name (Extracting); outPath itself appears only whole
+        string src = outPath + ".src.gif", cut = outPath + ".cut.gif";
         try
         {
-            double ss = LeadingBlack(tmp, background);
-            if (ss > 0)
+            await File.WriteAllBytesAsync(src, data);
+            var done = src;
+            try
             {
-                RunFfmpeg(["-y", "-ss", ss.ToString(System.Globalization.CultureInfo.InvariantCulture), "-i", tmp,
-                    "-vf", "split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse", "-loop", "0", outPath], background);
-                if (new FileInfo(outPath).Length > 0) { File.Delete(tmp); return; }
+                double ss = FindLeadingBlack(src, background);
+                if (ss > 0)
+                {
+                    RunFfmpeg(["-y", "-ss", ss.ToString(System.Globalization.CultureInfo.InvariantCulture), "-i", src,
+                        "-vf", "split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse", "-loop", "0", cut], background);
+                    if (new FileInfo(cut).Length > 0) done = cut;
+                }
             }
+            catch (Exception e) when (e is not OperationCanceledException) { }
+            File.Move(done, outPath, true);
         }
-        catch { }
-        try { File.Move(tmp, outPath, true); } catch { try { await File.WriteAllBytesAsync(outPath, data); File.Delete(tmp); } catch { } }
+        finally { foreach (var f in new[] { src, cut }) try { File.Delete(f); } catch { } }
     }
 
     // Where a gif's leading fade-from-black ends (s), or 0 without one. Shared with the gif previews played as videos
-    // (ClipStore.cs), which cut the same lead so their loop has no black seam either.
+    // (ClipStore.cs), which cut the same lead so their loop has no black seam either. 0 on a failure too, and when the stop
+    // cut the look short: no clip is made from that one, its encode never starts (ChildProcess.Start).
     internal static double LeadingBlack(string gif, bool background)
     {
-        try
-        {
-            // blackdetect → stderr lines: "black_start:0 black_end:0.4 ..."
-            var det = RunFfmpeg(["-hide_banner", "-i", gif, "-vf", "blackdetect=d=0.03:pix_th=0.10", "-an", "-f", "null", "-"], background);
-            var m = _blackRe.Match(det);
-            if (m.Success && double.TryParse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture, out var bs)
-                && bs < 0.15 && double.TryParse(m.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture, out var be) && be > 0.02)
-                return be;
-        }
-        catch { }
-        return 0;
+        try { return FindLeadingBlack(gif, background); } catch { return 0; }
+    }
+    private static double FindLeadingBlack(string gif, bool background)
+    {
+        // blackdetect → stderr lines: "black_start:0 black_end:0.4 ..."
+        var det = RunFfmpeg(["-hide_banner", "-i", gif, "-vf", "blackdetect=d=0.03:pix_th=0.10", "-an", "-f", "null", "-"], background);
+        var m = _blackRe.Match(det);
+        return m.Success && double.TryParse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture, out var bs)
+            && bs < 0.15 && double.TryParse(m.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture, out var be) && be > 0.02 ? be : 0;
     }
 
     // A non-black/white STILL for the card thumbnail (so a card whose gif isn't playing doesn't show the gif's
@@ -320,6 +328,9 @@ public static class ServerHost
         {
             var run = ChildProcess.RunAsync(background ? "nice" : "ffmpeg",
                 background ? ["-n", "19", "ionice", "-c3", "ffmpeg", .. args] : args, TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+            // a stop that signals the whole unit or session reaches ffmpeg before this process ends its tools: it finishes
+            // the half it has and exits 255, which is the stop too, not its word on the file
+            if (run.Exit == 255 && run.Err.Contains("received signal", StringComparison.Ordinal)) throw new OperationCanceledException("ffmpeg was stopped");
             // what a killed one wrote is half a picture: callers catch the throw and don't look at it
             return run.Exit != null ? run.Err : throw new InvalidOperationException("ffmpeg isn't installed, or ran out of time");
         }
@@ -338,7 +349,7 @@ public static class ServerHost
     // where /still and /anim keep what they made (Settings → Housekeeping's "thumbs", AppOps.CacheCategories)
     internal static string PreviewCacheDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
         ".cache", "liascape", "workshop_previews");
-    // an extraction in flight owns `file`: its output, or a temporary named after it (`<out>.tmp.jpg`, `<out>.src.gif`, a
+    // an extraction in flight owns `file`: its output, or a temporary named after it (`<out>.tmp.jpg`, `<out>.src.gif`, `<out>.cut.gif`, a
     // remote preview's `<hash>.<ext>` and `<hash>.<id>.part<ext>` under the key `<hash>`), so a cache clear leaves it to finish
     internal static bool Extracting(string file)
     {

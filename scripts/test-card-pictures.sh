@@ -15,6 +15,10 @@
 #  4. "still before trim": stills alone for 6 cold gifs that open on black (each one's trim re-encodes it): a still answers
 #     as soon as its frame is made from the download, before the gif's trim is done (its trimmed file not there yet), and
 #     the gifs asked after are each still that one download, trimmed.
+#  5. "cut off": a gif's trim ended half-way, while it looks for the black start or while it re-encodes, by the backend's
+#     stop or by the signal its own ffmpeg gets with it (a systemd unit's stop signals both at once): nothing is cached and
+#     no temporary stays, and the next ask, after a new start, serves the trimmed gif. An ffmpeg that fails by itself still
+#     leaves the untrimmed gif (better than none).
 # Never touches ~/.config/liascape, ~/.cache or the real library; everything it started is stopped on exit.
 #
 # Usage: scripts/test-card-pictures.sh [--no-build]   LIASCAPE_BACKEND_DLL=<dll>: another backend build (a RED run).
@@ -86,14 +90,17 @@ N=24
 BOUND=$(( N * GIFB * 1250 / BPS + 1500 ))
 
 LOG=$T/backend.log
-rm -f "$XDG_CONFIG_HOME/liascape/serve.port"
-(cd /tmp && exec "$DOTNET" "$DLL" serve > "$LOG" 2>&1) & BP=$!
-for _ in $(seq 1 300); do [ -s "$XDG_CONFIG_HOME/liascape/serve.port" ] && break; kill -0 $BP 2>/dev/null || break; sleep 0.1; done
-[ -s "$XDG_CONFIG_HOME/liascape/serve.port" ] || { bad "backend didn't start"; tail -15 "$LOG"; exit 1; }
-PORT=$(cat "$XDG_CONFIG_HOME/liascape/serve.port")
-TOKEN=$(cat "$XDG_CONFIG_HOME/liascape/serve.token")
-for _ in $(seq 1 50); do curl -sf -m 2 -H "X-Liascape-Token: $TOKEN" "http://127.0.0.1:$PORT/health" >/dev/null && break; sleep 0.1; done
-MEDIA=http://127.0.0.1:$((PORT + 1))
+startbe() {
+  rm -f "$XDG_CONFIG_HOME/liascape/serve.port"
+  (cd /tmp && exec "$DOTNET" "$DLL" serve >> "$LOG" 2>&1) & BP=$!
+  for _ in $(seq 1 300); do [ -s "$XDG_CONFIG_HOME/liascape/serve.port" ] && break; kill -0 $BP 2>/dev/null || break; sleep 0.1; done
+  [ -s "$XDG_CONFIG_HOME/liascape/serve.port" ] || { bad "backend didn't start"; tail -15 "$LOG"; exit 1; }
+  PORT=$(cat "$XDG_CONFIG_HOME/liascape/serve.port")
+  TOKEN=$(cat "$XDG_CONFIG_HOME/liascape/serve.token")
+  for _ in $(seq 1 50); do curl -sf -m 2 -H "X-Liascape-Token: $TOKEN" "http://127.0.0.1:$PORT/health" >/dev/null && break; sleep 0.1; done
+  MEDIA=http://127.0.0.1:$((PORT + 1))
+}
+startbe
 OLD=""; [ "${CARD_PICTURES_OLD:-}" = 1 ] && OLD=--old
 page() { node "$ROOT/scripts/test-fixtures/drive-card-pictures.mjs" "$MEDIA" "$TOKEN" "$CDN" "$@" $OLD; }
 stats() { curl -sf -m 5 "$CDNIP/stats"; }
@@ -155,6 +162,71 @@ AN=0; for c in 301 303 305 307 309 311; do
 G4=$(( $(stats | jq '[.gets[]] | add // 0') - G0 ))
 [ "$AN" = 6 ] && [ "$G4" = 6 ] && ok "their gifs: $AN of 6 served from the same $G4 downloads" \
   || bad "their gifs: $AN of 6 served, $G4 downloads for 6 cards (want 6 and 6)"
+
+echo "== 5. a gif's trim cut off"
+stopbe
+# the backend's ffmpeg: reads its input at a tenth of real time for the step $T/slow names (a trim's 2.8 s gif then takes
+# 28 s), fails at once for the one $T/fail names, and is the real one otherwise
+mkdir -p "$T/ffbin"
+cat > "$T/ffbin/ffmpeg" <<EOS
+#!/usr/bin/env bash
+slow=\$(cat "$T/slow" 2>/dev/null); fail=\$(cat "$T/fail" 2>/dev/null)
+[ -n "\$fail" ] && [[ "\$*" == *"\$fail"* ]] && exit 1
+args=()
+for a in "\$@"; do
+  [ "\$a" = -i ] && [ -n "\$slow" ] && [[ "\$*" == *"\$slow"* ]] && args+=(-readrate 0.1)
+  args+=("\$a")
+done
+exec "$(command -v ffmpeg)" "\${args[@]}"
+EOS
+chmod +x "$T/ffbin/ffmpeg"
+RPATH=$PATH
+fresh() { PATH="$T/ffbin:$PATH"; startbe; PATH=$RPATH; }
+anim() { curl -s -m 60 "$MEDIA/anim?u=$(jq -rn --arg u "$1" '$u|@uri')&token=$TOKEN"; }
+trimmed() { # $1 = a served file: "trimmed" when it is a gif that doesn't open on black, "untrimmed" when it does
+  [ "$(head -c 3 "$1")" = GIF ] || { echo "no gif"; return; }
+  ffmpeg -nostdin -hide_banner -i "$1" -vf blackdetect=d=0.03:pix_th=0.10 -an -f null - 2>&1 | grep -q 'black_start:0 ' && echo untrimmed || echo trimmed
+}
+left() { find "$PREV" -type f -name "$1*" -printf '%f ' ; } # a gif's files in the cache, by the hash they are named after
+LGIF=$XDG_DATA_HOME/liascape/library/imported/cut/preview.gif
+mkdir -p "$(dirname "$LGIF")"; cp "$T/cdn/lead.gif" "$LGIF"
+lhash() { printf %s "$LGIF|$(( ($(stat -c %Y "$LGIF") + 62135596800) * 10000000 ))" | sha256sum | cut -c1-24 | tr a-f A-F; }
+touch -d @1700000000 "$LGIF" # whole seconds: the hash above counts in .NET's 100 ns ticks
+uhash() { printf %s "$1" | sha256sum | cut -c1-24 | tr a-f A-F; }
+[ "$(trimmed "$LGIF")" = untrimmed ] || bad "cut off: the fixture doesn't open on black (proved nothing)"
+cut_off() { # $1 = label, $2 = the gif, $3 = its hash, $4 = the step cut off, $5 = stop | signal
+  fresh; echo "$4" > "$T/slow"
+  anim "$2" > /dev/null & local ap=$!
+  local running="ffmpeg .*-readrate 0.1 -i $T/.*$4" fp=""
+  for _ in $(seq 1 100); do fp=$(pgrep -f "$running") && break; sleep 0.1; done
+  sleep 0.5
+  [ -n "$fp" ] && kill -0 $fp 2>/dev/null || { bad "$1: the trim isn't running (proved nothing)"; }
+  if [ "$5" = signal ]; then kill -TERM $fp; else stopbe; fi
+  wait $ap 2>/dev/null
+  rm -f "$T/slow"
+  local files; files=$(left "$3")
+  [ -z "$files" ] && ok "$1: nothing cached, no temporary left" || bad "$1: left in the cache: $files"
+  [ "$5" = signal ] || fresh
+  anim "$2" > "$T/served.gif"
+  local got; got=$(trimmed "$T/served.gif")
+  [ "$got" = trimmed ] && ok "$1: the next ask serves it trimmed" || bad "$1: the next ask serves: $got"
+  [ "$(left "$3")" != "" ] || bad "$1: the served gif isn't in the cache under $3 (proved nothing)"
+  stopbe
+}
+R1=$CDN/ugc/401/lead.gif R2=$CDN/ugc/403/lead.gif
+cut_off "cut off by the stop, looking for the black start (a Workshop card)" "$R1" "$(uhash "$R1")" blackdetect stop
+cut_off "cut off by the stop, re-encoding (a library gif)" "$LGIF" "$(lhash)" palettegen stop
+touch -d @1700000100 "$LGIF"
+cut_off "cut off by ffmpeg's own signal, looking for the black start (a library gif)" "$LGIF" "$(lhash)" blackdetect signal
+cut_off "cut off by ffmpeg's own signal, re-encoding (a Workshop card)" "$R2" "$(uhash "$R2")" palettegen signal
+fresh
+for step in blackdetect palettegen; do
+  echo $step > "$T/fail"; [ $step = blackdetect ] && u=$CDN/ugc/405/lead.gif || u=$CDN/ugc/407/lead.gif
+  anim "$u" > "$T/served.gif"; rm -f "$T/fail"
+  got=$(trimmed "$T/served.gif"); f=$(left "$(uhash "$u")")
+  [ "$got" = untrimmed ] && [ "$f" = "$(uhash "$u").gif " ] && ok "an ffmpeg that fails by itself ($step): the untrimmed gif, kept" \
+    || bad "an ffmpeg that fails by itself ($step): served $got, cached: $f (want the untrimmed gif, kept)"
+done
 
 stopbe
 grep -E "error|Exception" "$LOG" | head -5
