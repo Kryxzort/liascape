@@ -2100,12 +2100,18 @@ async function sayRefused<T>(get: () => State, what: string, asked: Promise<T>):
 // a backend that takes a save of the bar and never answers counts as away after this long, or every action that waits for the
 // save would hang
 const BAR_SAVE_MS = 10_000;
+// whether the list the bar holds came whole (the first one read, another screen's or another playlist's), rather than from an
+// edit of the one shown, made here, in another window or from the tray (components/PlaylistToggle.tsx)
+let barRead = false, broughtList: string[] | null = null;
+export const playlistBrought = () => useStore.getState().playlist === broughtList;
 // the playlist bar's reads and saves, each for the bar it was made for (store/playlistBar.ts)
 const bars = playlistBars({
   target: () => useStore.getState().barTarget(),
   shown: () => { const s = useStore.getState(); return { of: s.barOf, videoPaths: s.playlist, settings: s.playlistSettings, name: s.playlistName }; },
   show: (b) => {
     const s = useStore.getState();
+    if (!barRead || b.of !== s.barOf || (b.name || "") !== (s.playlistName || "")) broughtList = b.videoPaths;
+    barRead = true;
     useStore.setState({ barOf: b.of, playlist: b.videoPaths, playlistSettings: b.settings ?? DEFAULT_PS, playlistName: b.name });
     if (b.of !== s.barOf && s.statusPlaying) s.refreshPlayingStatus(); // with one screen the line tells of the list
   },

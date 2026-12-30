@@ -23,6 +23,9 @@
 //                       back past 1 and settles at 1
 //   icon:toggle         a Library card's playlist toggle clicked → the new state pops (scale through in-between frames); a fresh
 //                       page pops none of the cards
+//   icon:toggle:late    the playlist bar's first read lands after the cards: their ticks show without a pop, as another playlist's
+//                       do; one card's tick pops once, set by a click (its save's answer pops nothing) or in another window;
+//                       leaving the Library and coming back plays none of them again
 //   icon:status         the item sidebar's crash notice glyph: no motion on hover; a glow under Glow effects, none under no-glow
 //   icon:loops          after hovering every icon host of the Library, the playlist bar and the Browse sidebar + card: no icon
 //                       animation loops except progress (the spinner, the indeterminate bar)
@@ -67,6 +70,8 @@ const setSettings = (patch) => http("POST", "/settings", patch); // a partial bo
 // before the page's own scripts: Workshop items for Browse, the Steam / subscription answers, a fake WS for the Steam to-do;
 // /open and the downloads recorded, never done
 const STUB = `(() => {
+  window.__pops = 0; // the playlist toggles' pops begun on this page
+  document.addEventListener("animationstart", (e) => { if (/^icon-pop/.test(e.animationName) && e.target.closest?.(".card.lib .pl-toggle")) window.__pops++; }, true);
   const OrigWS = window.WebSocket, sockets = [];
   window.WebSocket = class extends OrigWS { constructor(...a) { super(...a); sockets.push(this); } };
   window.__fakeWs = (type, payload) => { let n = 0; for (const s of sockets) if (s.readyState === 1 && s.onmessage) { s.onmessage({ data: JSON.stringify({ type, payload }) }); n++; } return n; };
@@ -90,6 +95,8 @@ const STUB = `(() => {
     if (p === "/browse" && m === "POST") { const b = JSON.parse(o.body); if (b.filter) return res(b.page > 1 ? [] : items); }
     if (p === "/detail" && m === "POST") return res({ title: "x", previewUrl: "", downloadUrl: "" });
     if ((p === "/download" || p === "/open") && m === "POST") return new Promise(() => {});
+    // icon:toggle:late: the playlist bar's reads wait until the cell lets them go
+    if (p.endsWith("/playlist/state") && m === "GET" && localStorage.getItem("__probe_ic_bar") === "1") return new Promise((r) => (window.__barGo ??= []).push(r)).then(() => f(u, o));
     // icon:status: k1 crashed the player, so its sidebar shows the crash notice (its status glyph)
     if (p === "/library" && m === "GET" && localStorage.getItem("__probe_ic_crash") === "1")
       return f(u, o).then((r) => r.json()).then((l) => res(l.map((x) => (x.title === "k1" ? { ...x, hasCrashed: true } : x))));
@@ -477,6 +484,42 @@ app.whenReady().then(async () => {
       if (between < 3) v.push(`the new state doesn't pop (${between} frames under scale .97)`);
       if (!cross) v.push("the pop doesn't spring past 1");
       await page(`${host}.click();`); await sleep(500);
+      return v;
+    });
+
+    await cell("icon:toggle:late", async () => {
+      const v = [], ons = () => js(`document.querySelectorAll(".card.lib .pl-toggle.on").length`);
+      const ticked = async (n) => { for (let i = 0; i < 50 && (await ons()) !== n; i++) await sleep(100); await sleep(900); return ons(); };
+      // the pops of one step
+      const step = async (fn) => { const p0 = await js(`window.__pops`); await fn(); return (await js(`window.__pops`)) - p0; };
+      const state = (videoPaths, name = null) => http("POST", "/playlist/state", { videoPaths, settings: null, name });
+      try {
+        await state(K.slice(0, 3));
+        await js(`localStorage.setItem("__probe_ic_bar", "1"); true`); await load();
+        const early = await ons(), held = await js(`window.__barGo?.length ?? 0`);
+        if (early || !held) return [`the cards show ${early} ticks with ${held} reads of the bar held — proved nothing`];
+        let n = 0;
+        const late = await step(async () => { await js(`localStorage.removeItem("__probe_ic_bar"); for (const go of window.__barGo) go(); true`); n = await ticked(3); });
+        if (n !== 3) return [`${n} ticks once the bar is read (3) — proved nothing`];
+        if (late) v.push(`${late} playlist toggles pop when the bar's first read lands after the cards (none: nobody ticked them)`);
+        // a click on one: one pop, none more once its save (200 ms later) has been answered
+        const host = `[...document.querySelectorAll(".card.lib .pl-toggle:not(.on)")][0]`;
+        if (!(await js(`!!${host}`))) return [...v, "every card is ticked — the click proved nothing"];
+        const own = await step(async () => { await js(`${host}.click(); true`); n = await ticked(4); });
+        if (n !== 4) v.push(`a click on a toggle left ${n} ticks (4) — proved nothing`);
+        else if (own !== 1) v.push(`one card ticked: ${own} pops (1)`);
+        const back = await step(async () => { await tab("Settings"); await tab("Library"); await sleep(500); });
+        if (back) v.push(`back on the Library ${back} playlist toggles pop again`);
+        const other = await step(async () => { await state(K.slice(0, 2)); n = await ticked(2); });
+        if (n !== 2) v.push(`an edit in another window left ${n} ticks (2) — proved nothing`);
+        else if (other !== 2) v.push(`two cards unticked in another window: ${other} pops (2)`);
+        const whole = await step(async () => { await state(K.slice(0, 4), "probe other"); n = await ticked(4); });
+        if (n !== 4) v.push(`another playlist left ${n} ticks (4) — proved nothing`);
+        else if (whole) v.push(`${whole} playlist toggles pop when another playlist comes (none)`);
+        console.log(`        pops: the late bar ${late}, a click ${own}, back on the page ${back}, another window ${other}, another playlist ${whole}`);
+      } finally {
+        await js(`localStorage.removeItem("__probe_ic_bar"); true`); await state(K.slice(0, 3)); await sleep(400);
+      }
       return v;
     });
 

@@ -228,7 +228,9 @@ for f in $FILES; do
     # the playlist bar's Save / Load dialogs: a saved playlist saved, loaded, renamed, deleted
     app/ui/src/components/LoadPlaylistModal.tsx|app/ui/src/components/SavePlaylistModal.tsx)
       add "plSave|plLoad|plRename|plDelete" "$f (+ --probe probe-plbar.js dialog:; bash scripts/test-saved-playlists.sh)"; runs probe-plbar.js 'dialog:' ;;
-    app/ui/src/components/Playlist*|app/ui/src/components/PlaylistToggle.tsx) add "$PL|plStart|plTr|travel:|global:sceneTiming|playlist:sceneTiming" "$f" ;;
+    # a card's playlist tick: its pop, and what it plays when the Library shows again
+    app/ui/src/components/PlaylistToggle.tsx) add "$PL|plStart|plTr|travel:|global:sceneTiming|playlist:sceneTiming" "$f (+ --probe probe-icons.js icon:toggle; probe-layout.js perf:tabs)"; runs probe-icons.js icon:toggle; runs probe-layout.js perf:tabs ;;
+    app/ui/src/components/Playlist*) add "$PL|plStart|plTr|travel:|global:sceneTiming|playlist:sceneTiming" "$f" ;;
     # the health warning icon (Settings rows + the playlist modal's Transitions field): drawn only — the modal cells must still open
     app/ui/src/components/FeatureWarn.tsx) add "plTr|plStart|$NUM" "$f" ;;
     app/ui/src/components/LibraryCard.tsx|app/ui/src/views/Library.tsx|app/ui/src/components/MotionThumb.tsx|app/ui/src/hooks/useResetOnLeave.ts) add "$CARD|$KEYS|travel:|appear|clip:" "$f (+ --probe probe-presence.js lib:; probe-select.js — box selection; probe-layout.js tabs:keep, perf:tabs, perf:restControls, perf:restControlsTab; probe-sidebar.js lib:type:icon; probe-steam.js — lib:yours:, side:unsub:copying; probe-libops.js bar:status:kept)"; runs probe-presence.js 'lib:trash|lib:undo'; runs probe-select.js 'plainClick|lib:selWords'; runs probe-libops.js bar:status:kept; runs probe-steam.js side:unsub:copying; runs probe-layout.js 'tabs:keep|perf:tabs|perf:restControls|perf:restControlsTab'; runs probe-sidebar.js lib:type:icon ;;

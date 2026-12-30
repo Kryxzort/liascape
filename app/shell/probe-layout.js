@@ -77,7 +77,8 @@
 //                         reduced motion
 //   perf:tabs             on a PERF_N-item library: each real tab click forces no layout from script (an effect / handler
 //                         measuring the new page before its frame does); a switch to Library restyles under PERF_STYLED_MAX
-//                         elements per element of the document (no whole-page restyle) and runs no requestAnimationFrame
+//                         elements per element of the document (no whole-page restyle, no animation playing again on the
+//                         playlist's ticked cards, which are on screen) and runs no requestAnimationFrame
 //                         callback, with a Library card playing that the playlist bar doesn't hold; prints the longest task,
 //                         what mounted and what was restyled
 //   perf:sidebar          right-click open / switch / Escape close re-render the sidebar, not the grid's cards or the
@@ -442,10 +443,11 @@ async function perfStep(fn) {
   const script = perTask.reduce((a, b) => a + b, 0), maxScript = Math.max(0, ...perTask);
   // elements the style recalcs visited (an inherited custom property written high up restyles every element under it again)
   // against the document's size; the requestAnimationFrame callbacks that ran
-  const styled = on.filter((e) => e.name === "UpdateLayoutTree").reduce((n, e) => n + (e.args?.elementCount ?? 0), 0);
+  const recalcs = on.filter((e) => e.name === "UpdateLayoutTree").map((e) => e.args?.elementCount ?? 0);
+  const styled = recalcs.reduce((n, c) => n + c, 0);
   const dom = await js(`document.getElementsByTagName("*").length`);
   return { longest: Math.max(0, ...tasks.map((e) => e.dur)) / 1000, busy: tasks.reduce((s, e) => s + e.dur, 0) / 1000,
-    script, maxScript, share: script ? maxScript / script : 0, styled, dom, rafs: on.filter((e) => e.name === "FireAnimationFrame").length,
+    script, maxScript, share: script ? maxScript / script : 0, styled, recalcs: recalcs.length, styledMost: Math.max(0, ...recalcs), dom, rafs: on.filter((e) => e.name === "FireAnimationFrame").length,
     forced: forced.length, forcedMs: forced.reduce((s, e) => s + e.dur, 0) / 1000, forcedStyle: forcedStyle.length,
     // who forced it: the JS frame that asked (file:line:col of the bundle)
     forcedBy: forced.map((e) => { const f = e.args?.beginData?.stackTrace?.[0]; return f ? `${f.functionName || "?"}@${String(f.url).split("/").pop()}:${f.lineNumber}:${f.columnNumber}` : "?"; }).join(", "),
@@ -1962,6 +1964,12 @@ app.whenReady().then(async () => {
     // reads a size before the frame would lay out anyway), and the React components that rendered / mounted.
     await cell("perf:tabs", async () => {
       const v = [];
+      // the grid at its top, whatever a cell before it left: the playlist's cards (perfSetup) are there, so what a return
+      // plays on a ticked card counts
+      await tab("Library"); await js(`document.querySelector(".lib-scroll").scrollTop = 0`); await sleep(300);
+      const ticks = await js(`(() => { const b = document.querySelector(".lib-scroll").getBoundingClientRect();
+        return [...document.querySelectorAll(".lib-scroll .card.lib")].filter((c) => { const r = c.getBoundingClientRect(); return r.bottom > b.top && r.top < b.bottom && c.querySelector(".pl-toggle.on"); }).length; })()`);
+      if (!ticks) v.push("no card of the playlist on screen — what a return plays on them proved nothing");
       await tab("Browse"); await sleep(800);
       const rows = [];
       for (const t of ["Library", "Settings", "Library", "Browse", "Library"]) {
@@ -1973,7 +1981,7 @@ app.whenReady().then(async () => {
           return { n: sc.length, lib: sc.length === 1 && sc[0].classList.contains("lib-scroll") ? sc[0].querySelectorAll(".card.lib").length : -1,
             playing: document.querySelectorAll(".lib-scroll .card.playing").length, barPlaying: document.querySelectorAll(".pl-item.playing").length }; })()`);
         rows.push({ t, ...r, showing });
-        console.log(`        → ${t.padEnd(8)} longest task ${r.longest.toFixed(0)} ms, busy ${r.busy.toFixed(0)} ms, script ${r.script.toFixed(0)} ms (one task ${r.maxScript.toFixed(0)} ms = ${(r.share * 100).toFixed(0)} %), ${r.forced} forced layouts (${r.forcedMs.toFixed(1)} ms), rendered ${r.rendered}, mounted ${r.mounted}, styled ${r.styled} of ${r.dom} elements, ${r.rafs} rAF callbacks`);
+        console.log(`        → ${t.padEnd(8)} longest task ${r.longest.toFixed(0)} ms, busy ${r.busy.toFixed(0)} ms, script ${r.script.toFixed(0)} ms (one task ${r.maxScript.toFixed(0)} ms = ${(r.share * 100).toFixed(0)} %), ${r.forced} forced layouts (${r.forcedMs.toFixed(1)} ms), rendered ${r.rendered}, mounted ${r.mounted}, styled ${r.styled} of ${r.dom} elements in ${r.recalcs} recalcs (the largest ${r.styledMost}), ${r.rafs} rAF callbacks`);
       }
       const lib = rows.filter((r) => r.t === "Library");
       for (const r of rows) if (r.showing.n !== 1) v.push(`→ ${r.t}: ${r.showing.n} pages showing after the switch (one)`);
@@ -1987,7 +1995,7 @@ app.whenReady().then(async () => {
       for (const r of rows) if (r.mounted >= PERF_BUILD_MOUNTS && r.share > PERF_SCRIPT_SHARE_MAX) v.push(`→ ${r.t}: one task ran ${(r.share * 100).toFixed(0)} % of the switch's script (${r.maxScript.toFixed(0)} of ${r.script.toFixed(0)} ms; ≤ ${PERF_SCRIPT_SHARE_MAX * 100} %)`);
       for (const r of rows) if (r.forced > PERF_FORCED_MAX) v.push(`→ ${r.t}: ${r.forced} layouts forced from script (≤ ${PERF_FORCED_MAX}): ${r.forcedBy}`);
       for (const r of lib) if (!r.styled) v.push("→ Library: the trace saw no style recalc — nothing measured (proved nothing)");
-      for (const r of lib) if (r.styled > PERF_STYLED_MAX * r.dom) v.push(`→ Library: ${r.styled} elements restyled = ${(r.styled / r.dom).toFixed(2)}× the document's ${r.dom} (≤ ${PERF_STYLED_MAX}×): a whole-page restyle`);
+      for (const r of lib) if (r.styled > PERF_STYLED_MAX * r.dom) v.push(`→ Library: ${r.styled} elements restyled = ${(r.styled / r.dom).toFixed(2)}× the document's ${r.dom} (≤ ${PERF_STYLED_MAX}×): ${r.styledMost > r.styled / 2 ? "a whole-page restyle" : `an animation that runs on after the switch (${r.recalcs} recalcs, the largest ${r.styledMost})`}`);
       for (const r of lib) if (r.rafs > PERF_RAFS_MAX) v.push(`→ Library: ${r.rafs} requestAnimationFrame callbacks (≤ ${PERF_RAFS_MAX})`);
       return v;
     });
@@ -2437,14 +2445,15 @@ app.whenReady().then(async () => {
     });
 
     // the Library's cards wholly on screen and those of them with a preview <video>; `off`: cards wholly off screen that still
-    // have one; `own`: cards without the pointer that still play the wallpaper's own file (a hover's preview, never handed back)
+    // have one (`past`: the nearest one's distance past the view's edge, px); `own`: cards without the pointer that still play the wallpaper's own file (a hover's preview, never handed back)
     const VIDS = `(() => { const sc = document.querySelector(".lib-scroll"), r = sc.getBoundingClientRect(), cards = [...sc.querySelectorAll(".card.lib")];
       const box = cards.map((c) => c.getBoundingClientRect()), on = cards.filter((c, i) => box[i].top >= r.top && box[i].bottom <= r.bottom);
+      const past = cards.flatMap((c, i) => { const d = Math.max(r.top - box[i].bottom, box[i].top - r.bottom); return d > 0 && c.querySelector("video") ? [d] : []; });
       return { on: on.length, video: on.filter((c) => c.querySelector("video")).length,
-        off: cards.filter((c, i) => (box[i].bottom < r.top || box[i].top > r.bottom) && c.querySelector("video")).length,
+        off: past.length, ...(past.length ? { past: +Math.min(...past).toFixed(2), top: sc.scrollTop } : {}),
         own: cards.filter((c) => !c.matches("[data-hover], :hover") && [...c.querySelectorAll("video")].some((v) => v.src.includes("/media?"))).length }; })()`;
     const settledVids = async () => { let a = null; for (let w = 0; w < 80; w++) { a = await js(VIDS); if (a.on && a.video === a.on && !a.off && !a.own) break; await sleep(100); } return a; };
-    const leftOver = (a) => [...(a.off ? [`${a.off} cards off screen keep a preview <video> once the list has slowed`] : []),
+    const leftOver = (a) => [...(a.off ? [`${a.off} cards off screen keep a preview <video> once the list has slowed (the nearest ${a.past} px past the edge, the list at ${a.top} px)`] : []),
       ...(a.own ? [`${a.own} cards without the pointer still play the wallpaper's own file once the list has slowed`] : [])];
 
     await cell("perf:glideHold", async () => {
