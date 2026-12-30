@@ -1237,6 +1237,12 @@ api -o /dev/null -X POST "$U/library/import-link" -d "$(jq -nc --arg u "$SITE/ra
 within 10 partly || bad "the link's half never reached the disk (proved nothing)"
 kill -KILL "$BP"; wait "$BP" 2>/dev/null; wait "$CP" 2>/dev/null; startbe; within 10 clean
 check "SIGKILL during a link's import, a new start: nothing listed, nothing left" "$(item rain) $(left)" "null 0 0"
+# a network gone mid-body: the connection stays open and nothing more comes
+stopbe; export LIASCAPE_DOWNLOAD_STALL_MS=1500; startbe
+download hold; within 15 test -s "$T/dl.code"
+check "the site sends no more half-way: the download ends by itself, says why, nothing listed, nothing left" \
+  "$(cat "$T/dl.code") $(jq -c .error "$T/dl.body" 2>/dev/null) $(rains) $(left)" '500 "The server stopped sending the file." [] 0 0'
+kill "$CP" 2>/dev/null; wait "$CP" 2>/dev/null; stopbe; unset LIASCAPE_DOWNLOAD_STALL_MS; startbe; wipe
 check "the starts left the trash's batch and what the link leads to alone" "$(cat "$LIB/.trash/0badcafe/imported/kept/kept.mp4") $(cat "$T/theirs/mine.mp4")" "keep mine"
 kill "$FP" 2>/dev/null
 

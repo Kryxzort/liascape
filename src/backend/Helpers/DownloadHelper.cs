@@ -180,7 +180,30 @@ public static class DownloadHelper
         answer.EnsureSuccessStatusCode();
         await using var file = new ProgressStream(new FileStream(to, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 16, useAsync: true),
             answer.Content.Headers.ContentLength, progress);
-        await answer.Content.CopyToAsync(file, ct);
+        await CopyBodyAsync(answer, file, ct);
+    }
+
+    // An answer's body into `file`. A server that sends nothing for Stall is given up on: a network that goes away mid-body
+    // (Wi-Fi lost, a VPN down) ends no connection, and HttpClient's own timeout is over once the headers are in, so the read
+    // would wait for ever. LIASCAPE_DOWNLOAD_STALL_MS shortens it for the hermetic test.
+    // Guard: scripts/test-item-actions.sh § browse download "the site sends no more"
+    private static readonly TimeSpan Stall = TimeSpan.FromMilliseconds(
+        int.TryParse(Environment.GetEnvironmentVariable("LIASCAPE_DOWNLOAD_STALL_MS"), out var ms) && ms is >= 100 and <= 60_000 ? ms : 60_000);
+    private static async Task CopyBodyAsync(HttpResponseMessage answer, Stream file, CancellationToken ct)
+    {
+        await using var body = await answer.Content.ReadAsStreamAsync(ct);
+        var buf = new byte[1 << 16];
+        using var stall = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        while (true)
+        {
+            stall.CancelAfter(Stall);
+            int n;
+            try { n = await body.ReadAsync(buf, stall.Token); }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new LinkRefused("The server stopped sending the file."); }
+            if (n == 0) return;
+            stall.CancelAfter(Timeout.InfiniteTimeSpan); // a slow disk is no silent server
+            await file.WriteAsync(buf.AsMemory(0, n), ct);
+        }
     }
 
     // ---- an import from a link (Web/LinkImportOps.cs) ---------------------------------------------------------------------
@@ -190,7 +213,7 @@ public static class DownloadHelper
     // LinkImport.MaxBytes. Guard: scripts/test-item-actions.sh § link
     public sealed class LinkRefused(string why) : Exception(why);
     private const int MaxRedirects = 5;
-    private static readonly TimeSpan LinkAnswerWait = TimeSpan.FromSeconds(30), LinkStall = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan LinkAnswerWait = TimeSpan.FromSeconds(30);
     private static HttpClient? _linkHttp;
     private static HttpClient LinkHttp => _linkHttp ??= Liascape.Web.ApiSecurity.PublicOnlyHttp(Timeout.InfiniteTimeSpan, redirects: false,
         loopbackToo: LinkImport.LoopbackForTests);
@@ -235,8 +258,7 @@ public static class DownloadHelper
         }
     }
 
-    // The answer's body → `to` (a new file), at most LinkImport.MaxBytes; a refusal or a failure leaves no file. A server that
-    // stops sending for LinkStall is given up on.
+    // The answer's body → `to` (a new file), at most LinkImport.MaxBytes; a refusal or a failure leaves no file.
     public static async Task SaveLinkAsync(HttpResponseMessage answer, string to, IProgress<double>? progress, CancellationToken ct)
     {
         long max = LinkImport.MaxBytes;
@@ -245,20 +267,9 @@ public static class DownloadHelper
         if (length > max) throw new LinkRefused(tooBig);
         try
         {
-            await using var body = await answer.Content.ReadAsStreamAsync(ct);
             await using var file = new ProgressStream(new FileStream(to, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 16, useAsync: true),
                 length, progress, max);
-            var buf = new byte[1 << 16];
-            using var stall = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            while (true)
-            {
-                stall.CancelAfter(LinkStall);
-                int n;
-                try { n = await body.ReadAsync(buf, stall.Token); }
-                catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new LinkRefused("The server stopped sending the file."); }
-                if (n == 0) break;
-                await file.WriteAsync(buf.AsMemory(0, n), ct);
-            }
+            await CopyBodyAsync(answer, file, ct);
         }
         catch (ProgressStream.TooLarge) { TryDelete(to); throw new LinkRefused(tooBig); }
         catch { TryDelete(to); throw; }

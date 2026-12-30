@@ -73,6 +73,9 @@ themselves. How the Steam side works (sessions, the one-off and preset-base rout
 - A website's wallpaper lands once: take `POST /download` and a pasted page's import through `ServerHost.OnceAsync` (by page
   address), which answers with the library's item, or waits for the same page's download under way. The UI doesn't check: a
   selection of cards holds ones the library has. Guard: `scripts/test-item-actions.sh` § browse download "asked for …".
+- Read a download's body through `DownloadHelper.CopyBodyAsync`: a server silent for 60 s ends it with why (HttpClient's
+  timeout ends at the headers, so a lost network would hold it for ever). Guard: `scripts/test-item-actions.sh` § browse
+  download "the site sends no more …".
 - A still a source downloads lands as it came (`LibraryService.StillName`: `<key>.still.<ext>`), never re-encoded.
   Guard: scraper-selftest "download: a still, as the library lists it". One that comes with no thumbnail (an import
   from a link, a failed thumbnail fetch) gets its `<key>.jpg` card picture from the picture, the file import's way
