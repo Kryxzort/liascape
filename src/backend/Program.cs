@@ -184,6 +184,8 @@ sealed class Program
                 Environment.ExitCode = fwdCode;
                 return;
             }
+            // no backend: the screens are asked for first, as for the actions below (their scenes rule, their own rotations' end)
+            Liascape.Player.LiascapePlayerScreens.EnsureSeen();
             if (run(arg) is string why)
             {
                 Console.Error.WriteLine($"liascape {args[0]}: {why}");

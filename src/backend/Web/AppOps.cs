@@ -655,14 +655,13 @@ public static class AppOps
         }
     }
 
-    // A single wallpaper, as /apply plays it (the CLI's `liascape apply <path>`): null = it plays, else why not
+    // A single wallpaper, as /apply plays it (the CLI's `liascape apply <path>`, the tray's Recent with the app closed): on
+    // every screen, those with a wallpaper of their own too. null = it plays, else why not.
+    // Guard: scripts/test-cross-process.sh § apply, the app closed
     public static string? ApplyOne(string path)
     {
-        try { PlayerHelper.Apply(path); }
+        try { return ScreenOps.ApplyOn("all", path); }
         catch (InvalidOperationException e) { return e.Message; }
-        // only LastSession: saving a whole settings copy loaded before the switch reverted a /settings change made meanwhile
-        SettingsService.Update(x => x.LastSession = new LastSession { Paths = new List<string> { path } });
-        return null;
     }
 
     // GET /tray: what liascape-tray's menu shows (src/tray/), read again on every event it doesn't skip. Titles from the

@@ -549,6 +549,14 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 - [ ] Downloading a selection of cards that holds one still downloading: its Cancel then stops only the second request, and
       the wallpaper lands all the same (`download` in `app/ui/src/store/index.ts` replaces the first one's `dlCtrls` entry).
       Skip a card whose download is under way. Found reading the code, not reproduced.
+- [ ] `liascape apply` with a path that isn't there (a typo, a wallpaper on a drive that isn't connected) says nothing and exits 0: it
+      ends the playlist that plays, and the missing file becomes the session the next login restores. `/apply` too. Refuse it
+      with the reason before anything changes, as the quick switcher does (`SwitcherOps.Pick`), in
+      `PlayerHelper.CheckApplicable`, so a restore names it as well.
+- [ ] A damaged playlist bar or screens file (a power cut, a hand edit's typo), once `settings.json` is set aside whole
+      (`SettingsService.KeepDamaged`): `playlist_state.json` reads as an empty bar, and the next change to it writes over the
+      list; `screens.json` refuses every change to a screen, and an apply on one, until it is deleted by hand, with a JSON error
+      that doesn't name the file. Set both aside the same way and name them in the feature health.
 - [ ] The web API's plain `{error}` refusals under the UI's compile-time check (`scripts/test-backend-api-shapes.sh`): they
       are still anonymous objects (`ErrorAnswer`, `src/backend/Web/ErrorAnswer.cs`, covers only the ones that say more), so a
       renamed `error` in one would show the path and status instead of the words.

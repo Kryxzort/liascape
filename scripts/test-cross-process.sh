@@ -6,6 +6,7 @@
 # expects every step to land. Temp HOME + every XDG dir; never touches the real settings, a backend or a
 # player (no serve.port → nothing to forward to; no player socket → the live push is a no-op).
 # Then a settings.json that can't be read: the CLI's save and a backend's /settings set it aside whole, never over it.
+# And `liascape apply` with the app closed: on every screen, as the app's own.
 #
 # Usage: scripts/test-cross-process.sh [--no-build]
 #   LIASCAPE_KEEP_TMP=1 keeps the temp folder; a failed run keeps only its logs / screenshots and prints where (last line).
@@ -102,6 +103,25 @@ same "…saves the change" "$(jq -r .Volume "$SJ")" "44"
 same "…and keeps the damaged file whole" "$(aside | wc -l) $(cat $(aside) /dev/null)" '1 {"Volume":30,"Theme":"Nord",}'
 case "$(health)" in *"set aside as $(basename "$(aside)")"*) ok "…named in the feature health" ;; *) bad "…the feature health says: $(health)" ;; esac
 kill "$BP" 2>/dev/null; wait "$BP" 2>/dev/null
+
+# apply, the app closed: the wallpaper goes on every screen, as the running app's /apply and a Play do: a screen with a
+# wallpaper of its own, connected or not, follows All again
+rm -f "$CF"/settings.json.bad-* "$CF/serve.port"
+: > "$T/a b ü.mp4"
+own() { printf '{"Screens":[{"Id":"s1","Name":"Desk","Connector":"DP-1","Follow":false,"Volume":20,"Session":{"Paths":["/own.mp4"],"Playlist":false}},{"Id":"s2","Name":"TV","Connector":"HDMI-A-1"}],"NextId":3}' > "$CF/screens.json"; }
+screens() { jq -c '[.Screens[] | [.Id, .Follow, .Session.Paths, .Volume]]' "$CF/screens.json"; }
+own
+same "one screen has its own wallpaper before it" "$(screens)" '[["s1",false,["/own.mp4"],20],["s2",null,null,null]]'
+"$DOTNET" "$DLL" apply "$T/a b ü.mp4" >>"$T/cli.log" 2>&1; rc=$?
+same "liascape apply with the app closed: every screen follows All again, its settings kept" "$rc $(screens)" '0 [["s1",true,null,20],["s2",true,null,null]]'
+same "…and it is the session a restore plays" "$(jq -c .LastSession "$SJ")" "$(jq -nc --arg p "$T/a b ü.mp4" '{Paths: [$p], Playlist: false}')"
+own
+"$DOTNET" "$DLL" apply "$T/scene" >"$T/refused.log" 2>&1; rc=$?
+same "a refused apply leaves the screen its own wallpaper" "$rc $(grep -c 'Play scenes' "$T/refused.log") $(screens)" '1 1 [["s1",false,["/own.mp4"],20],["s2",null,null,null]]'
+printf '{bad' > "$CF/screens.json"
+"$DOTNET" "$DLL" apply "$T/a b ü.mp4" >>"$T/cli.log" 2>&1; rc=$?
+same "a screens file that can't be read refuses no apply on every screen, and stays as it is" "$rc $(cat "$CF/screens.json")" '0 {bad'
+rm -f "$CF/screens.json"
 
 echo "RESULT pass=$pass fail=$fail"
 [ $fail = 0 ]

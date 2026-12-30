@@ -234,7 +234,9 @@ public static class ScreenOps
     public static void RejoinAll()
     {
         var own = new List<string>();
-        ScreensService.Update(f =>
+        // nothing written while every screen follows All already: a screens file that can't be read (no screens then) refuses
+        // the write, and must not refuse every apply and Play on All. Guard: scripts/test-cross-process.sh § apply, the app closed
+        if (ScreensService.Load().Screens.Any(s => !s.Follow || s.Session != null)) ScreensService.Update(f =>
         {
             own.Clear();
             foreach (var s in f.Screens.Where(s => !s.Follow || s.Session != null)) { s.Follow = true; s.Session = null; own.Add(s.Id); }
