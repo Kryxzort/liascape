@@ -63,6 +63,12 @@
 #         when another item (a copy, a linked folder, a dead link) took its name meanwhile: that one's files, link, entry and
 #         source stay as they are, `nameTaken` says so, and once it is deleted the next Undo brings the old one back.
 #         A linked item whose folder is away (deleted before or after that) keeps its link, in the trash and through Undo. LibraryService.RestoreBatch, AppOps.Undo.
+#  sub-folder: a Workshop video or scene whose project.json names a file in a sub-folder, a local/ link (Steam's folder on the
+#         library's file system and on another) and a folder of the library's own: a delete takes the link alone or the whole
+#         folder, Undo brings it back playing, a delete without Undo leaves Steam's folder untouched; one added from the
+#         Wallpaper Engine folder links or copies its whole folder. LibraryStore.ItemDir, DownloadHelper.VideoFolder.
+#         Undo of an item the library got again deletes the trashed folder only when every file of it is in the new one
+#         too, else it stays with its entry, the log says why. LibraryService.NotIn
 #  the bar: a save, a Play or a playlist loaded that names a wallpaper deleted before it leaves it off the bar (All's, a
 #         screen's own), also when both run at once, keeps the rest as sent, and tells the page that sent it too
 #         (playlist-changed naming no client); Undo puts it where the bar had it, or where a list saved since did; a new
@@ -838,6 +844,75 @@ check "with its entry readable again it comes back" "$(undo) $(details unb) $(de
 trash unb; rm -r "$BATCH"
 check "a batch deleted by hand: nothing back, said so, no step left behind" "$(undo) $(jq -r .message "$T/body") $(depth)" \
   "[false,0,[],[]] Can't restore unb: its files aren't in the trash any more 0"
+
+echo "== sub-folder: an item whose project.json names a file in a sub-folder goes and comes back whole"
+# Steam's stand-in folder on the library's file system and on another one (a tmpfs mounted here)
+OTHER=$T/other; mkdir -p "$OTHER"; mount -t tmpfs tmpfs "$OTHER" || bad "sub-folder: can't mount a second file system: the cross-file-system cases prove nothing"
+dev() { stat -c %d "$1"; }
+check "sub-folder: Steam's stand-in folders are on the library's file system and on another" \
+  "$([ "$(dev "$WE")" = "$(dev "$LIB")" ] && echo same) $([ "$(dev "$OTHER")" != "$(dev "$LIB")" ] && echo other)" "same other"
+nested() {   # $1 folder, $2 video | scene, $3 title
+  if [ $2 = video ]; then
+    mkdir -p "$1/videos"; cp "$IMP/v1/v1.mp4" "$1/videos/clip.mp4"; echo more > "$1/videos/more.txt"
+    printf '{"type":"video","file":"videos/clip.mp4","title":"%s"}' "$3" > "$1/project.json"
+  else
+    mkdir -p "$1/scenes"; echo '{}' > "$1/scenes/main.json"; head -c 16 /dev/zero > "$1/scene.pkg"
+    printf '{"type":"scene","file":"scenes/main.json","title":"%s"}' "$3" > "$1/project.json"
+  fi
+  echo picture > "$1/preview.jpg"
+}
+entered() { jq --arg k "$2" --arg t "$3" --argjson s "$([ $4 = scene ] && echo true || echo false)" '.[$k] = {title: $t, volume: 27, workshopId: $k, isScene: $s}' "$LIB/$1/index.json" > "$T/sidx" && mv "$T/sidx" "$LIB/$1/index.json"; }
+vol() { jq -c --arg k "$2" '.[$k].volume' "$LIB/$1/index.json"; }
+plays() {   # $1 item, $2 kind: its card, and a video's own bytes over /media
+  local p; p=$(vp "$1"); [ "$(item "$1" | jq -r .videoPath)" = "$p" ] || { echo unlisted; return; }
+  if [ $2 = video ]; then api -o "$T/served" "$U/media?path=$(jq -rn --arg p "$p" '$p|@uri')"; cmp -s "$T/served" "$IMP/v1/v1.mp4" && echo plays
+  else item "$1" | jq -r 'if .isScene and (.downloadIncomplete | not) then "plays" else "broken" end'; fi
+}
+is() { [ "$1" = "$2" ] && echo "$3" || echo "NOT-$3"; }
+N=0
+# (the library's own folder is on the library's file system only, whatever Steam's is on)
+for how in "video link $WE" "scene link $WE" "video link $OTHER" "scene link $OTHER" "video folder $LIB/workshop" "scene folder $LIB/workshop"; do
+  read -r kind form at <<< "$how"; N=$((N + 1)); ID=96000000$N; K=sub$N; STEAMS=$at/$ID; D1=$(depth)
+  L="sub-folder, a $kind as a $form"; [ "$at" = "$OTHER" ] && L="$L to another file system"
+  nested "$STEAMS" $kind $K; WHOLE=$(sum "$STEAMS"); S=workshop
+  [ $form = link ] && { S=local; ln -s "$STEAMS" "$LIB/local/$ID"; }
+  entered $S $ID $K $kind; MV[$K]=$(item $K); HAS=$(readlink "$LIB/$S/$ID")
+  check "$L: in the library" "$(vp $K) $(plays $K $kind)" "$LIB/$S/$ID$([ $kind = video ] && echo /videos/clip.mp4) plays"
+  trash $K
+  check "$L: its delete takes $([ $form = link ] && echo "the link alone, Steam's folder untouched" || echo "the whole folder")" \
+    "$(answer) $([ -e "$LIB/$S/$ID" ] || [ -L "$LIB/$S/$ID" ] && echo left) $(vol $S $ID) $(readlink "$BATCH/$S/$ID") $(is "$(sum "$BATCH/$S/$ID")" "$WHOLE" whole) $([ $form = link ] && is "$(sum "$STEAMS")" "$WHOLE" untouched)" \
+    "[]  null $HAS whole $([ $form = link ] && echo untouched)"
+  check "$L: …Undo brings it back with its details, and it plays" \
+    "$(undo | jq -c '.[:3]') $(readlink "$LIB/$S/$ID") $(is "$(sum "$LIB/$S/$ID")" "$WHOLE" whole) $(vol $S $ID) $(plays $K $kind) $([ -e "$BATCH" ] && echo left) $(depth)" \
+    "[true,1,[]] $HAS whole 27 plays  $D1"
+  check "$L: a delete without Undo leaves nothing of it in the library$([ $form = link ] && echo ", Steam's folder untouched")" \
+    "$(postc /library/delete "${MV[$K]}" | cut -c1-3) $([ -e "$LIB/$S/$ID" ] || [ -L "$LIB/$S/$ID" ] && echo left) $(vol $S $ID) $([ $form = link ] && is "$(sum "$STEAMS")" "$WHOLE" untouched)" \
+    "200  null $([ $form = link ] && echo untouched)"
+done
+# the library got the item again without all of the trashed one's files: those are the only ones, and stay
+ID=960000007; OWN=$LIB/workshop/$ID; nested "$OWN" video sub7; entered workshop $ID sub7 video; MV[sub7]=$(item sub7); WHOLE=$(sum "$OWN"); D1=$(depth)
+trash sub7; OLD=$BATCH/workshop/$ID
+nested "$OWN" video sub7; entered workshop $ID sub7 video; rm "$OWN/videos/more.txt"
+stays() { check "sub-folder, the item again $1: the trashed folder and its entry stay, the log says why" \
+  "$(undo) $(is "$(sum "$OLD")" "$WHOLE" whole) $([ -f "$OLD.meta.json" ] && echo entry) $(depth) $(grep "undo: workshop/$ID stays" "$LOG" | tail -1 | sed 's/.*trash: //')" \
+  "[false,0,[\"sub7\"],[]] whole entry $((D1 + 1)) the library's own copy lacks videos/more.txt"; }
+stays "without one of its files"
+echo "more than it was" > "$OWN/videos/more.txt"; stays "with another size of one"
+rm "$OWN/videos/more.txt"; ln -s "$T/nowhere/more.txt" "$OWN/videos/more.txt"; stays "with a dead link for one"
+rm "$OWN/videos/more.txt"; echo more > "$OWN/videos/more.txt"; echo new > "$OWN/new.txt"
+check "sub-folder, the item again with every file: it stays, the trashed one goes" \
+  "$(undo) $(cat "$OWN/new.txt") $(vol workshop $ID) $([ -e "$BATCH" ] && echo left) $(depth)" "[true,1,[],[\"clip.mp4\"]] new 27  $D1"
+postc /library/delete "${MV[sub7]}" > /dev/null
+# added from the Wallpaper Engine folder: the item's own folder is linked, or copied, never the sub-folder
+ID=960000008; nested "$WE/$ID" video sub8; WHOLE=$(sum "$WE/$ID")
+WESRC=$(api "$U/sources" | jq 'map(.name) | index("Wallpaper Engine (Local)")')
+add() { api -m 30 -o "$T/dl.body" -w '%{http_code}' -X POST "$U/download" -d "$(jq -nc --argjson s "$WESRC" --argjson o "$1" --arg i "$ID" --arg p "$WE/$ID/videos/clip.mp4" '{source: $s, apply: false, oneOff: $o, result: {title: "sub8", thumbnailUrl: "", pageUrl: $p, workshopId: $i}}')"; }
+check "sub-folder, added from the Wallpaper Engine folder: a link to the item's folder" "$(add false) $(readlink "$LIB/local/$ID")" "200 $WE/$ID"
+MV[sub8]=$(item sub8); postc /library/delete "${MV[sub8]}" > /dev/null
+check "sub-folder, downloaded without subscribing: a copy of the whole folder" "$(add true) $(is "$(sum "$LIB/workshop/$ID")" "$WHOLE" whole)" "200 whole"
+MV[sub8]=$(item sub8); postc /library/delete "${MV[sub8]}" > /dev/null
+check "…both deleted, Steam's folder is as it was" "$([ -e "$LIB/local/$ID" ] || [ -e "$LIB/workshop/$ID" ] && echo left) $(is "$(sum "$WE/$ID")" "$WHOLE" untouched) $(depth)" " untouched $D1"
+umount "$OTHER"
 
 echo "== the bar: a deleted wallpaper leaves the playlist bars, and no later save puts it back"
 body() { local a=(); for k; do a+=("$(vp $k)"); done; printf '%s\n' "${a[@]}" | jq -Rnc '{videoPaths: [inputs]}'; }

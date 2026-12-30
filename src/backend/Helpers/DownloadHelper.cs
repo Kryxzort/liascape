@@ -42,7 +42,7 @@ public static class DownloadHelper
     private static LibraryItem FromWorkshopFolder(Request r, string id, IProgress<double>? progress)
     {
         var d = r.Detail;
-        string? folder = d.IsScene ? (Directory.Exists(d.DownloadUrl) ? d.DownloadUrl : null) : Path.GetDirectoryName(d.DownloadUrl);
+        string? folder = d.IsScene ? (Directory.Exists(d.DownloadUrl) ? d.DownloadUrl : null) : VideoFolder(d.DownloadUrl, id);
         if (folder == null || !Directory.Exists(folder)) throw new DirectoryNotFoundException($"the Workshop item's folder isn't there ({d.DownloadUrl})");
         string weFolder = SettingsService.Load().WorkshopFolder;
         bool steams = !r.OwnCopy && weFolder.Length > 0 && Within(RealPath(folder), RealPath(weFolder));
@@ -62,9 +62,19 @@ public static class DownloadHelper
         progress?.Report(1.0);
         string? still = FirstThere(item, "preview.jpg", "preview.png"), moving = FirstThere(item, "preview.gif", "preview.webp");
         if (d.IsScene) return Item(d, r.SourceId, item, still, moving, copiedScene: steams ? null : item);
-        string media = Path.Combine(item, Path.GetFileName(d.DownloadUrl));
+        string media = Path.Combine(item, Path.GetRelativePath(folder, d.DownloadUrl));
         if (!File.Exists(media)) media = Directory.EnumerateFiles(item).FirstOrDefault(IsVideo) ?? media;
         return Item(d, r.SourceId, media, still, moving);
+    }
+
+    // A Workshop video's item folder: the one named by its id above the file, which project.json may name in a sub-folder; with
+    // none of that name, the file's own. Guard: scripts/test-item-actions.sh § sub-folder
+    private static string? VideoFolder(string file, string id)
+    {
+        string? parent = Path.GetDirectoryName(file);
+        for (var dir = parent; !string.IsNullOrEmpty(dir); dir = Path.GetDirectoryName(dir))
+            if (Path.GetFileName(dir) == id) return dir;
+        return parent;
     }
 
     // The library's own copy of a Workshop folder, made in the library's trash and moved in whole:

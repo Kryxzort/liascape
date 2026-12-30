@@ -1146,13 +1146,14 @@ public static class LibraryService
         var dest = Path.Combine(batchDir, loc.Value.Source);
         Directory.CreateDirectory(dest);
         // Under the index lock, in this order: the index entry saved in the batch (so Undo can replay it), the item's folder
-        // moved there (scene → the folder IS VideoPath; video → its parent; a local/ symlink moves itself, not its target),
+        // moved there (a local/ symlink moves itself, not its target; never the media file's parent: project.json may name a file
+        // in a sub-folder, and `local/<id>/videos` moves out of Steam's own folder, through the link),
         // the entry dropped from the index. The saved entry is written before the index drops it (SceneFiles.Referenced
         // reads the two in an order that relies on it). The folder moves before the drop, so a step that fails leaves an
         // index nobody wrote: the entry needs no putting back, which another process's write, or the full disk that failed
         // the step, could spoil. It throws with the saved entry removed: the item stays in the library as it was, Undo never
-        // offers it, and the caller says so. Guard: scripts/test-item-actions.sh § trash fails.
-        var assetDir = item.IsScene ? item.VideoPath : Path.GetDirectoryName(item.VideoPath)!;
+        // offers it, and the caller says so. Guard: scripts/test-item-actions.sh § trash fails, § sub-folder
+        var assetDir = LibraryStore.ItemDir(loc.Value);
         // tests only: `LIASCAPE_TEST_TRASH_SLOW=<key>=<ms>` makes that item's trash take that long (a big batch's), so a test can
         // run another request while a Delete from source is still between its queueing and its end
         if (Environment.GetEnvironmentVariable("LIASCAPE_TEST_TRASH_SLOW") is { } slow && slow.Split('=') is [var slowKey, var slowMs]
@@ -1312,7 +1313,7 @@ public static class LibraryService
             if (entries.Count > 0)
             {
                 bool written = false, compared = false;
-                var stay = new HashSet<string>(StringComparer.Ordinal); // the keys that wait in the trash
+                var stay = new Dictionary<string, string>(StringComparer.Ordinal); // the keys that wait in the trash → why
                 try
                 {
                     LibraryStore.UpdateIndex(source, idx =>
@@ -1323,9 +1324,12 @@ public static class LibraryService
                             string old = Path.Combine(sourceDir, e.Key);
                             // its own folder, which an Undo moved here before its entry could be written (below): only the entry is missing
                             bool own = !Directory.Exists(old) && !IsSymlink(old) && !idx.ContainsKey(e.Key) && LibraryStore.KeptEntry(idx, e.Key) == null;
-                            if (held && !own && !SameItem(source, e, idx)) { taken.Add((source, e.Key)); stay.Add(e.Key); continue; }
+                            if (held && !own && !SameItem(source, e, idx)) { taken.Add((source, e.Key)); stay[e.Key] = "another item has its name now"; continue; }
                             // the same item, but nothing behind it: the trash still has the only files
-                            if (held && Directory.Exists(old) && !HasFiles(Path.Combine(target, e.Key))) { stay.Add(e.Key); continue; }
+                            if (held && Directory.Exists(old) && !HasFiles(Path.Combine(target, e.Key))) { stay[e.Key] = "the library's own has no files behind it"; continue; }
+                            // …or not all of them: back means the trashed folder is deleted below
+                            if (held && Directory.Exists(old) && !IsSymlink(old) && NotIn(Path.Combine(target, e.Key), old) is { } lacks)
+                            { stay[e.Key] = $"the library's own copy lacks {lacks}"; continue; }
                             if (e.Raw != null) LibraryStore.PutKeptEntry(idx, e.Key, new(e.Raw, e.RawField ?? ""));
                             else if (e.Meta != null) idx[e.Key] = e.Meta;
                             else continue;
@@ -1339,10 +1343,9 @@ public static class LibraryService
                 foreach (var r in entries)
                 {
                     var key = r.Entry.Key;
-                    bool waits = stay.Contains(key);
+                    bool waits = stay.TryGetValue(key, out var why);
                     if (!waits && (r.Entry.Raw != null || r.Entry.Meta != null ? written : compared)) continue;
-                    Console.WriteLine($"library: undo: {source}/{key} stays in the trash: " + (!waits ? "its entry couldn't be written to the index"
-                        : taken.Contains((source, key)) ? "another item has its name now" : "the library's own has no files behind it"));
+                    Console.WriteLine($"library: undo: {source}/{key} stays in the trash: " + (waits ? why : "its entry couldn't be written to the index"));
                     // one that can't go back either is in the library with its entry in the trash: the next Undo writes that
                     if (r.Moved) try { Directory.Move(Path.Combine(target, key), Path.Combine(sourceDir, key)); } catch { }
                     ready.Remove(r);
@@ -1400,6 +1403,31 @@ public static class LibraryService
         catch { return false; }
     }
 
+    // The first file of a trashed folder that `dir` hasn't (by its path in the folder and its size; one that can't be read on
+    // either side counts as missing), null when it has them all. A link in the trashed folder holds no file of its own.
+    // Guard: scripts/test-item-actions.sh § sub-folder
+    private static string? NotIn(string dir, string trashed)
+    {
+        static long Size(string path)
+        {
+            if (!File.Exists(path)) return -1;
+            var f = new FileInfo(path);
+            if (f.ResolveLinkTarget(returnFinalTarget: true) is FileInfo real) f = real;
+            return f.Exists && (f.Length == 0 || Liascape.Web.ApiSecurity.ReadHead(path, 1) != null) ? f.Length : -1; // (File.Exists says yes to a dead link)
+        }
+        try
+        {
+            var all = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = false, AttributesToSkip = FileAttributes.ReparsePoint };
+            foreach (var file in Directory.EnumerateFiles(trashed, "*", all))
+            {
+                var rel = Path.GetRelativePath(trashed, file);
+                if (Size(file) is var size && (size < 0 || Size(Path.Combine(dir, rel)) != size)) return rel;
+            }
+            return null;
+        }
+        catch (Exception e) { return $"files that can't be compared ({e.Message})"; }
+    }
+
     public static void PurgeBatch(string batchDir) { try { Directory.Delete(batchDir, recursive: true); } catch { } }
 
     // Deletes every batch for good. Nothing calls it: when the trash is emptied is an open decision (docs/TODO.md § Backend
@@ -1414,9 +1442,9 @@ public static class LibraryService
     {
         var loc = LibraryStore.Locate(item.VideoPath);
         if (loc == null) return;
-        // scene → the folder IS VideoPath; video → its parent. A `local/<id>` or an imported folder may be a link into the
-        // user's own folder: TryDeleteDir unlinks it, never touching what it points to.
-        var assetDir = item.IsScene ? item.VideoPath : Path.GetDirectoryName(item.VideoPath)!;
+        // the item's folder, as in TrashOne. A `local/<id>` or an imported folder may be a link into the user's own folder:
+        // TryDeleteDir unlinks it, never touching what it points to. Guard: scripts/test-item-actions.sh § sub-folder
+        var assetDir = LibraryStore.ItemDir(loc.Value);
         if (Directory.Exists(assetDir) || IsSymlink(assetDir)) TryDeleteDir(assetDir); // a link whose target is gone too
         LibraryStore.Remove(item.VideoPath);
         ForgetCrashedKept(item.VideoPath);

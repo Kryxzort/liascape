@@ -931,7 +931,7 @@ public static class AppOps
         }
         if (done.Count == 0) return batchDir;
         // their preview clips live as long as they are in the library (an undo makes them again)
-        foreach (var i in done) ClipStore.ForgetUnder(i.IsScene ? i.VideoPath : Path.GetDirectoryName(i.VideoPath) ?? i.VideoPath);
+        foreach (var i in done) if (LibraryStore.Locate(i.VideoPath) is { } l) ClipStore.ForgetUnder(LibraryStore.ItemDir(l));
         var del = new HashSet<string>(done.Select(i => i.VideoPath));
         foreach (var p in del) _trashed[p] = 0; // before the bars: a save from here on has them no more (WithoutTrashed)
         // off the bar as it is now, an edit saved since the trash began kept; a running rotation follows below. For the Undo: where
