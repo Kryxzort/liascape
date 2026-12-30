@@ -80,9 +80,9 @@ and § Settings & state.
 - Steam's cooldown: the store's end (`steamCoolUntil`) comes only from the backend's `cooldownMs` (`/steam/status` reads,
   older than its last change dropped; WS `steam-cooldown`; a 429 through `noteSteamRefusal`); a refused read shows `app/ui/src/components/SteamCooldown.tsx`'s notice once per surface
   instead of its own error, and asks again at the end (`browseCooled`, `app/ui/src/hooks/useAfterCooldown.ts`). Guard: probe-steam `cool:*`.
-- One request per page being downloaded (`dlRuns`): a download, or an import of its link, asked for while one runs joins it,
+- One request per page being downloaded (`dlRuns`): a download, a Redownload, or an import of its link, asked for while one runs joins it,
   so its Cancel stops all of it; an apply asked for meanwhile plays on the screen shown then, once it is in. Guard:
-  probe-libops `browse:dlTwice`, `browse:dlThenApply`, `browse:dlThenLink`.
+  probe-libops `browse:dlTwice`, `browse:dlThenApply`, `browse:dlThenLink`, `browse:redownload`.
 - An item that can't play (`unplayableReasonOf`: a preset's `presetReason`, and every scene and preset while
   `scenesBlocked`) is greyed with the reason, and `applyItem` plays nothing and says why. Guard: probe-sidebar
   `lib:preset:needsBase`, `lib:scenesBlocked`.

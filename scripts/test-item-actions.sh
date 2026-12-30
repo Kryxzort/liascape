@@ -40,7 +40,8 @@
 #         POST /library/redownload: refused for a whole item and outside the library; with no Steam client and no sign-in → the
 #         item's page in the Steam app (the order's last step); the library's own copy → the one-off's route, which has no
 #         page (409, its files left alone); then through a FAKE steamclient.so (scripts/test-fixtures/fake_steamclient.c, built
-#         here when a C compiler is there) its DownloadItem mends Steam's folder in place: whole in /library, every page told.
+#         here when a C compiler is there) its DownloadItem mends Steam's folder in place: whole in /library, every page told;
+#         the request ended first (a card's Cancel): Steam's helper stops, no page opens, the item stays as it was.
 #         LibraryService.DownloadIncomplete, PlayerHelper.UnplayableReason, Web/RedownloadOps.cs.
 #  files changed: Steam rewrites a linked Workshop item's folder in place (its play path unchanged). An empty one made whole
 #         lists as whole and every open page hears `library-item-changed {downloadIncomplete: false, filesVersion}` without a
@@ -571,6 +572,18 @@ if [ -n "${LIASCAPE_STEAM_CLIENT_LIB:-}" ]; then
   rm -f "$WE/fail-init"; : > "$WE/refetch-940000001"
   mkdir -p "$WE/template-940000001"; printf '{"type":"scene","file":"scene.json","title":"empty scene"}' > "$WE/template-940000001/project.json"
   head -c 16 /dev/zero > "$WE/template-940000001/scene.pkg"; cp "$LIB/imported/g1/g1.gif" "$WE/template-940000001/preview.gif"
+  # a card's Cancel ends the request while Steam downloads (held at 50 %)
+  dones() { jq -c 'select(.type == "download-progress" and .payload.id == "https://steamcommunity.com/sharedfiles/filedetails/?id=940000001" and .payload.done == true)' "$T/events.jsonl" 2>/dev/null | wc -l; }
+  : > "$WE/hold-install"; : > "$OPENED"; rm -f "$WE/downloads"; d0=$(dones)
+  curl -s -m 60 -o /dev/null -H "X-Liascape-Token: $TOKEN" -H 'Content-Type: application/json' -X POST "$U/library/redownload" -d "$(jq -nc --arg p "$ES" '{path: $p}')" & RP=$!
+  for _ in $(seq 1 100); do [ -s "$WE/downloads" ] && break; sleep 0.1; done
+  check "redownload under way: Steam's DownloadItem took it" "$(tr '\n' ' ' < "$WE/downloads" 2>/dev/null)" "940000001 "
+  kill "$RP" 2>/dev/null; wait "$RP" 2>/dev/null
+  for _ in $(seq 1 80); do [ "$(dones)" -gt "$d0" ] && break; sleep 0.1; done
+  check "…its request ended (Cancel): the redownload ends too" "$([ "$(dones)" -gt "$d0" ] && echo yes || echo no)" yes
+  check "…no Steam page opened, the item still incomplete, its files as they were" \
+    "$(tr '\n' '|' < "$OPENED") $(item "empty scene" | jq -c .downloadIncomplete) $(wc -c < "$WE/940000001/project.json")" " true 0"
+  rm -f "$WE/hold-install" "$WE/downloads"
   check "redownload through the Steam app → Steam's DownloadItem, whole again" \
     "$(postc /library/redownload "$(jq -nc --arg p "$ES" '{path: $p}')") $(jq -c '[.done, .openedInSteam]' "$T/body") $(cat "$WE/downloads" 2>/dev/null | tr '\n' ' ')" \
     "200 [true,false] 940000001 "

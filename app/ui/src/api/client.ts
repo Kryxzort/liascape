@@ -476,7 +476,7 @@ export const api = {
   // API: every crash mark at once (Settings → Housekeeping; AppOps.ClearAllCrashes: library-item-changed per item, as above)
   libraryClearCrashAll: () => jpost<{ cleared: number }>("/library/clear-crash-all", {}),
   // API: Web/RedownloadOps.cs — the download mode's order: done = whole again; openedInSteam = its page waits in the Steam app
-  libraryRedownload: (path: string) => jpost<{ done: boolean; openedInSteam: boolean; message: string }>("/library/redownload", { path } satisfies B.ServerHostPathReq),
+  libraryRedownload: (path: string, signal?: AbortSignal) => jpost<{ done: boolean; openedInSteam: boolean; message: string }>("/library/redownload", { path } satisfies B.ServerHostPathReq, signal),
   // API: a scene's user properties (project.json general.properties) — list, set (saved per item + live),
   // reset (name: one, none: all), and the drag twin (live, nothing saved)
   // `place`: as libraryVolume's

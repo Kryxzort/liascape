@@ -50,6 +50,10 @@
 //                    applied by its own request alone
 //   browse:dlThenLink  a card downloading and its link imported from the Library: no request of its own, the card's Cancel ends
 //                    both; the link importing first and its card double-clicked: no /download, applied once it is in
+//   browse:redownload  a library item Steam left empty, downloaded again from its Browse sidebar: its card's Cancel stops the
+//                    request with no error; a double-click meanwhile applies nothing until it is whole, then once.
+//                    Each ask says "Plays once it's downloaded: X": the notice on Browse, the line for a click on the Library
+//                    card; cancelled, the notice goes
 //   notice:browseFailLow  the same on a 16:9 thumbnail's low card: the reason, Retry and the dismiss all clear of the card's title
 //                    and of each other, each button the one under the pointer; Retry works. Then on every card size, square and
 //                    16:9: the words of a short reason all seen, uncut, clear of the title and the buttons, neither button smaller
@@ -237,7 +241,7 @@ async function sweep(q, pics) {
 // stays out until __b.go[page's id](answer, status) or its abort (__b.aborted), and an /apply is recorded, never sent on
 const FAKE_BROWSE = `(() => {
   if (!new URLSearchParams(location.search).has("fakeBrowse")) return;
-  const b = window.__b = { calls: [], dl: null, sub: null, undo: null, browse: null, more: null, own: new URLSearchParams(location.search).get("own"),
+  const b = window.__b = { calls: [], dl: null, sub: null, undo: null, browse: null, more: null, own: new URLSearchParams(location.search).get("own"), empty: false,
     go: {}, aborted: [], ...JSON.parse(new URLSearchParams(location.search).get("says") ?? "{}") };
   const wait = (id, signal) => new Promise((ok, no) => { b.go[id] = (x, s = 200) => ok(res(x, s));
     signal?.addEventListener("abort", () => { b.aborted.push(id); no(new DOMException("Aborted", "AbortError")); }); });
@@ -249,10 +253,11 @@ const FAKE_BROWSE = `(() => {
   const say = (w, ok) => (w === "hold" ? new Promise(() => {}) : w ? res({ error: w }, 500) : res(ok));
   window.fetch = (u, o = {}) => {
     const p = String(u).replace(/^https?:\\/\\/[^/]+/, "").split("?")[0], m = (o.method || "GET").toUpperCase(), body = m === "POST" && o.body ? JSON.parse(o.body) : null;
-    if (m !== "POST") return p === "/library" && b.own ? f(u, o).then(async (r) => { const j = await r.json(); j[0] = { ...j[0], workshopId: b.own, subscribed: false }; return res(j); }) : f(u, o);
+    if (m !== "POST") return p === "/library" && b.own ? f(u, o).then(async (r) => { const j = await r.json(); j[0] = { ...j[0], workshopId: b.own, subscribed: false, ...(b.empty ? { downloadIncomplete: true } : {}) }; return res(j); }) : f(u, o);
     if (p === "/browse" && body.filter) { b.calls.push({ p, body }); return body.page > 1 ? say(b.more, page(body.page)) : say(b.browse, page(1)); }
     if (b.dl === "wait" && p === "/download") { b.calls.push({ p, body }); return wait(body.result.workshopId, o.signal); }
     if (b.dl === "wait" && p === "/library/import-link") { b.calls.push({ p, body }); return wait(body.url.split("?id=")[1], o.signal); }
+    if (b.dl === "wait" && p === "/library/redownload") { b.calls.push({ p, body }); return wait("redownload", o.signal); }
     if (b.dl === "wait" && p === "/library/link") return res({ kind: "workshop", id: body.url, title: "fb-link", source: "Steam Workshop", media: "video", inLibrary: false });
     if (b.dl === "wait" && p === "/apply") { b.calls.push({ p, body }); return res({}); }
     if (p === "/download") { b.calls.push({ p, body }); return say(b.dl, {}); }
@@ -1255,6 +1260,50 @@ app.whenReady().then(async () => {
       await land(B);
       await waitFor(async () => (await applied()).length, 5000);
       if (J(await applied()) !== J([{ path: `/nowhere/fb-${B}.mp4`, screen: "all" }])) v.push(`the imported link was applied as ${J(await applied())} (want once, on all)`);
+      await loadLibrary();
+      return v;
+    });
+
+    await cell("browse:redownload — an empty download fetched again: its Browse card's Cancel stops it, a double-click meanwhile applies it once it is whole", async () => {
+      const v = [], A = "940010";
+      await browsePage({ dl: "wait", empty: true }, `&own=${A}`);
+      if (!(await waitFor(() => js(`return !!${cardOf(A)}`), 5000))) return ["the fake Workshop's cards never came — proved nothing"];
+      await rightClick(A);
+      const BTN = `document.querySelector(".side-panel [data-redownload]:not([aria-disabled=true]):not(:disabled)")`;
+      const again = async () => { if (!(await waitFor(() => js(`return !!${BTN}`), 4000))) throw new Error("no Redownload to press in the sidebar — proved nothing");
+        await js(`${BTN}.click(); return true`); await sleep(500); };
+      const sent = () => bCalls("/library/redownload");
+      await again();
+      if ((await sent()).length !== 1 || !(await running(A))) return [`the redownload isn't running on its card (${(await sent()).length} sent) — proved nothing`];
+      const it = (await js(`return (await (await fetch(${J(withToken(U + "/library"))})).json())[0]`)), words = `Plays once it's downloaded: ${it.title}`;
+      await dbl(A); await says(v, words, "a double-click on the card being downloaded again");
+      if (!(await cancelCard(A))) v.push("no Cancel on the card being downloaded again");
+      await says(v, null, "cancelled"); await sleep(200);
+      if (J(await js(`return window.__b.aborted`)) !== J(["redownload"])) v.push(`Cancel stopped ${J(await js(`return window.__b.aborted`))} (want the redownload)`);
+      if (await running(A)) v.push("cancelled, its card still shows a download");
+      const l = await failLook(A);
+      if (l.modal || l.card) v.push(`cancelled, it says an error: ${J(l)}`);
+      if ((await applied()).length) v.push(`cancelled, it was applied: ${J(await applied())}`);
+      await again();
+      await dbl(A); await dbl(A); await says(v, words, "asked for again");
+      // the same item clicked on the Library: its line says it
+      await js(`[...document.querySelectorAll(".tab")].find((x) => x.textContent.trim() === "Library").click(); return true`); await sleep(700);
+      const LIB = `document.querySelector('[data-morph-id=${JSON.stringify("lib-" + it.videoPath)}]')`;
+      if (!(await waitFor(() => js(`return !!${LIB}`), 4000))) v.push("the item's Library card never showed — its line proved nothing");
+      else {
+        await sleep(5000); // the asks on Browse said it on this line too
+        await js(`${LIB}.click(); return true`); await sleep(900);
+        const line = await js(`return document.querySelector(".playlist-bar-head .status .st-layer:not(.out)")?.textContent ?? null`);
+        if (line !== words) v.push(`clicked on the Library, its line says ${J(line)} (want ${J(words)})`);
+      }
+      if ((await sent()).length !== 2 || (await bCalls("/download")).length) v.push(`${(await sent()).length} redownloads and ${(await bCalls("/download")).length} downloads sent (want 2 and none)`);
+      if ((await applied()).length) v.push("applied before it was whole");
+      await js(`window.__b.empty = false; window.__b.go.redownload({ done: true, openedInSteam: false, message: "Downloaded again" }); return true`);
+      await waitFor(async () => (await applied()).length, 5000);
+      await sleep(300);
+      const want = [{ path: (await sent())[1].body.path, screen: "all" }];
+      if (J(await applied()) !== J(want)) v.push(`whole again, it was applied as ${J(await applied())} (want ${J(want)})`);
+      if (await js(`return !!document.querySelector(".err-modal")`)) v.push("an error modal is up");
       await loadLibrary();
       return v;
     });

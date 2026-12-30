@@ -554,13 +554,11 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       (`SettingsService.KeepDamaged`): `playlist_state.json` reads as an empty bar, and the next change to it writes over the
       list; `screens.json` refuses every change to a screen, and an apply on one, until it is deleted by hand, with a JSON error
       that doesn't name the file. Set both aside the same way and name them in the feature health.
-- [ ] A Workshop item being downloaded again (the sidebar's Redownload) shows a running download with a Cancel on its Browse
-      card, and that Cancel does nothing: `redownload` in `app/ui/src/store/index.ts` has nothing to abort. Stop it, or show
-      no Cancel there. Found reading the code, not reproduced.
 - [ ] A preset asked to play (Enter, a double-click) while its plain download runs isn't played when its base scene is still on
       its way as the preset lands: its card says it needs the base, with a Retry. "Download and apply" waits for the base
       (`ServerHost.DownloadResultAsync`); the apply joined to a running download (`dlRuns` in `app/ui/src/store/index.ts`)
-      should too.
+      should too. The page can't tell by itself when the base has failed (its events miss some ends, and one may come before
+      the preset's answer): let `/apply` wait on `PresetDownloads.Pending` when asked to.
 - [ ] The web API's plain `{error}` refusals under the UI's compile-time check (`scripts/test-backend-api-shapes.sh`): they
       are still anonymous objects (`ErrorAnswer`, `src/backend/Web/ErrorAnswer.cs`, covers only the ones that say more), so a
       renamed `error` in one would show the path and status instead of the words.

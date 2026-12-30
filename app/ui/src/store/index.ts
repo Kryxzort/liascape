@@ -532,8 +532,9 @@ let todoWords: string | null = null; // the message setTodoStatus said last
 let settingsSavePending = false;
 let resyncing: Promise<boolean> | null = null;
 let resyncAgain = false;
-// each page's running download or link import, one at a time: what its Cancel stops, the screen its own request plays it on, the
-// screens an apply was asked for since it started (last ask last) and what those asks were told, and how it ended (in the library, why it failed, or null: cancelled or skipped)
+// each page's running download, redownload or link import, one at a time: what its Cancel stops, the screen its own request
+// plays it on, the screens an apply was asked for since it started (last ask last) and what those asks were told, and how it
+// ended (in the library, why it failed, or null: cancelled or skipped)
 type DlEnd = { path: string; title: string } | { why: string } | null;
 interface DlRun { ctrl: AbortController; on?: string; applyTo: string[]; said?: string; ended: Promise<DlEnd>; end(e: DlEnd): void }
 const dlRuns: Record<string, DlRun> = {};
@@ -543,7 +544,7 @@ const newRun = (): DlRun => {
   return { ctrl: new AbortController(), applyTo: [], ended, end };
 };
 // an apply asked for while it runs: on the screen it names, once it is in, and said so on every tab (a card shows its progress,
-// not that it will play). Guard: probe-libops browse:dlThenApply
+// not that it will play). Guard: probe-libops browse:dlThenApply, browse:redownload
 function applyAfter(get: () => State, run: DlRun, on: string, title: string) {
   if (run.applyTo.length || run.on !== on) run.applyTo = [...run.applyTo.filter((x) => x !== on), on];
   run.said = `Plays once it's downloaded: ${title}`;
@@ -1439,18 +1440,16 @@ export const useStore = create<State>((set, get) => ({
     const page = steamPageUrl(item.workshopId);
     if (page in get().downloads) return;
     get().dismissFailed(failKeyOf(item));
+    const run = dlRuns[page] = newRun(); // its Browse card's Cancel stops it. Guard: probe-libops browse:redownload
+    let end: DlEnd = null;
     set({ downloads: { ...get().downloads, [page]: 0 } });
     try {
-      const r = await api.libraryRedownload(item.videoPath);
-      if (r.done) { get().itemChangedByBackend(item.videoPath, { downloadIncomplete: false }); get().setStatus(`Downloaded again: ${item.title}`); }
+      const r = await api.libraryRedownload(item.videoPath, run.ctrl.signal);
+      if (r.done) { end = { path: item.videoPath, title: item.title }; get().itemChangedByBackend(item.videoPath, { downloadIncomplete: false }); get().setStatus(`Downloaded again: ${item.title}`); }
       else refused(r.message);
     } catch (e) {
-      get().setError(`Redownload failed: ${(e as Error).message}`);
-    } finally {
-      const d = { ...get().downloads }; delete d[page];
-      const st = { ...get().downloadStatus }; delete st[page];
-      set({ downloads: d, downloadStatus: st });
-    }
+      if (!run.ctrl.signal.aborted) { end = { why: (e as Error).message }; get().setError(`Redownload failed: ${(e as Error).message}`); }
+    } finally { await endRun(get, set, page, run, end); }
   },
   // cancel an in-flight download, and the applies waiting for it (it may have landed already, its library read still out)
   cancelDownload(id) { const run = dlRuns[id]; if (run) { run.applyTo = []; unsayApply(get, run); run.ctrl.abort(); } },
@@ -1564,6 +1563,13 @@ export const useStore = create<State>((set, get) => ({
     // the status line says why (the card, Enter and the sidebar's picture alike). Guard: probe-sidebar lib:preset:needsBase,
     // lib:scenesBlocked
     const it = get().libraryItems.find((i) => i.videoPath === path);
+    // an empty download being fetched again plays once it is whole, as a Browse card under way does. Guard: probe-libops
+    // browse:redownload
+    const again = it?.downloadIncomplete && it.workshopId ? dlRuns[steamPageUrl(it.workshopId)] : undefined;
+    if (it && again) {
+      applyAfter(get, again, on ?? get().selected, it.title);
+      return;
+    }
     const why = it ? unplayableReasonOf(it, get().scenesBlocked) : null;
     if (it) get().dismissFailed(failKeyOf(it)); // asked again: the last try's failure goes, as with its Retry
     if (it && why) {
