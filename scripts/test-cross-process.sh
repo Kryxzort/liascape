@@ -6,7 +6,8 @@
 # expects every step to land. Temp HOME + every XDG dir; never touches the real settings, a backend or a
 # player (no serve.port → nothing to forward to; no player socket → the live push is a no-op).
 # Then a settings.json that can't be read: the CLI's save and a backend's /settings set it aside whole, never over it.
-# And `liascape apply` with the app closed: on every screen, as the app's own.
+# And `liascape apply` with the app closed: on every screen, as the app's own; a wallpaper that isn't there: refused before
+# anything changes, by the CLI, /apply and a restore.
 #
 # Usage: scripts/test-cross-process.sh [--no-build]
 #   LIASCAPE_KEEP_TMP=1 keeps the temp folder; a failed run keeps only its logs / screenshots and prints where (last line).
@@ -161,13 +162,54 @@ same "one screen has its own wallpaper before it" "$(screens)" '[["s1",false,["/
 "$DOTNET" "$DLL" apply "$T/a b ü.mp4" >>"$T/cli.log" 2>&1; rc=$?
 same "liascape apply with the app closed: every screen follows All again, its settings kept" "$rc $(screens)" '0 [["s1",true,null,20],["s2",true,null,null]]'
 same "…and it is the session a restore plays" "$(jq -c .LastSession "$SJ")" "$(jq -nc --arg p "$T/a b ü.mp4" '{Paths: [$p], Playlist: false}')"
-own
+own; mkdir -p "$T/scene"
 "$DOTNET" "$DLL" apply "$T/scene" >"$T/refused.log" 2>&1; rc=$?
 same "a refused apply leaves the screen its own wallpaper" "$rc $(grep -c 'Play scenes' "$T/refused.log") $(screens)" '1 1 [["s1",false,["/own.mp4"],20],["s2",null,null,null]]'
 printf '{bad' > "$CF/screens.json"
 "$DOTNET" "$DLL" apply "$T/a b ü.mp4" >>"$T/cli.log" 2>&1; rc=$?
 same "a screens file that can't be read refuses no apply on every screen, and stays as it is" "$rc $(cat "$CF/screens.json")" '0 {bad'
 rm -f "$CF/screens.json"
+
+# nothing there: a path that leads to no wallpaper (a typo, a drive that isn't connected, a library item whose link is dead, a
+# scene's folder, a relative path) is refused with why and a non-zero exit, the bar, the session and the screens as they were
+own; printf '{"VideoPaths":["/p1.mp4","/p2.mp4"],"Name":"Mine"}' > "$CF/playlist_state.json"
+printf '{"NoAudio":true,"ShowTrayIcon":false,"AllowScenes":true,"AutoAddWeWallpapersToLibrary":false,"LastSession":{"Paths":["/p1.mp4","/p2.mp4"],"Playlist":true}}' > "$SJ"
+LI=$XDG_DATA_HOME/liascape/library/imported; mkdir -p "$LI/dead" "$LI/round"
+ln -s "$T/drive/gone.mp4" "$LI/dead/gone.mp4"; ln -s round.mp4 "$LI/round/round.mp4"; ln -s "$T/drive/scene" "$T/scenelink"
+state() { cat "$CF/playlist_state.json" "$CF/screens.json" "$XDG_DATA_HOME/liascape/recent.json" 2>/dev/null; jq -c .LastSession "$SJ"; }
+S0=$(state)
+WHY='isn'"'"'t there: it was moved or deleted, or the drive it is on isn'"'"'t connected.'
+refused() { # $1 = the app closed / open, then what isn't there: its path
+  local how=$1 p; shift
+  for p; do
+    "$DOTNET" "$DLL" apply "$p" >"$T/refused.log" 2>&1; rc=$?
+    same "$how: liascape apply of ${p#"$T"/} is refused with why" "$rc $(grep -cF "\"$(basename "$p")\" $WHY" "$T/refused.log")" "1 1"
+  done
+  same "$how: …the bar, the session, the screens and Recent as they were" "$(state)" "$S0"
+}
+GONE=("$T/typo ü.mp4" "$LI/dead/gone.mp4" "$LI/round/round.mp4" "$T/drive/scene" "$T/scenelink" "$T/scene-typo/")
+refused "the app closed" "${GONE[@]}"
+(cd "$T" && "$DOTNET" "$DLL" apply "a b ü.mp4") >"$T/refused.log" 2>&1; rc=$?
+same "a relative path is refused, whatever folder it is typed in" "$rc $(grep -c "absolute path" "$T/refused.log") $(state)" "2 1 $S0"
+start_serve
+refused "the app open" "${GONE[@]}"
+posta() { api /apply -o "$T/body" -w '%{http_code}' -d "$(jq -nc --arg p "$1" '{path: $p}')" | cut -c1; }
+same "/apply of one that isn't there" "$(posta "$T/typo.mp4") $(jq -r .error "$T/body") $(state)" "5 \"typo.mp4\" $WHY $S0"
+same "/apply of a relative path, and of none" "$(posta "a b ü.mp4") $(posta "") $(jq -r .error "$T/body") $(state)" "5 5 Give the wallpaper's absolute path. $S0"
+stop_serve
+# a single wallpaper on a drive that isn't connected yet at login: the restore says so and keeps the session, for the next one
+printf '{"NoAudio":true,"ShowTrayIcon":false,"LastSession":{"Paths":["%s"],"Playlist":false}}' "$T/drive/last.mp4" > "$SJ"
+S0=$(state)
+"$DOTNET" "$DLL" restore >"$T/refused.log" 2>&1; rc=$?
+same "a restore keeps the session of a wallpaper that isn't there" "$rc $(state)" "1 $S0"
+# next and random pass over what isn't there: they land on the one item that is, never on a dead link
+mkdir -p "$LI/live"; : > "$LI/live/live.mp4"
+for v in next next random random; do "$DOTNET" "$DLL" $v >>"$T/cli.log" 2>&1; jq -r '.LastSession.Paths[0]' "$SJ"; done > "$T/steps.txt"
+same "next and random pass over what isn't there" "$(sort -u "$T/steps.txt")" "$LI/live/live.mp4"
+rm "$LI/live/live.mp4"; S0=$(state)
+"$DOTNET" "$DLL" next >"$T/refused.log" 2>&1; rc=$?
+same "…and say so when nothing is, the session kept" "$rc $(grep -c "No wallpaper in the library is there" "$T/refused.log") $(state)" "1 1 $S0"
+rm -rf "$LI" "$T/scenelink"; rm -f "$CF/screens.json" "$CF/playlist_state.json"
 
 echo "RESULT pass=$pass fail=$fail"
 [ $fail = 0 ]

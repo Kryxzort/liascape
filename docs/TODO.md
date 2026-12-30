@@ -546,10 +546,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       the Library: their `local/<id>` links lead nowhere, and the auto-import makes no new link where an old one is
       (`LibraryService.SyncWallpaperEngine`). Point them at Steam's folder of today, as a restored one already is
       (`LibraryTrash.Repoint`). Read in the code, not reproduced.
-- [ ] `liascape apply` with a path that isn't there (a typo, a wallpaper on a drive that isn't connected) says nothing and exits 0: it
-      ends the playlist that plays, and the missing file becomes the session the next login restores. `/apply` too. Refuse it
-      with the reason before anything changes, as the quick switcher does (`SwitcherOps.Pick`), in
-      `PlayerHelper.CheckApplicable`, so a restore names it as well.
 - [ ] A damaged playlist bar or screens file (a power cut, a hand edit's typo), once `settings.json` is set aside whole
       (`SettingsService.KeepDamaged`): `playlist_state.json` reads as an empty bar, and the next change to it writes over the
       list; `screens.json` refuses every change to a screen, and an apply on one, until it is deleted by hand, with a JSON error

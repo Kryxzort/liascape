@@ -1277,11 +1277,11 @@ post /library/whitelist "{\"path\":\"$S3\",\"value\":false}" >/dev/null
 stop_now
 kill "$WSP" 2>/dev/null; WSP=""
 
-# a scene folder that's gone (deleted, Steam still downloading): the switch fails cleanly, no crash mark
+# a scene folder that's gone (deleted, Steam still downloading): refused before the player hears of it, no crash mark
 mv "$S4" "$T/removed-s4"
-ns=$(nsch); post /apply "{\"path\":\"$S4\"}" >/dev/null
-s4_failed() { sc=$(corr_to "$S4" "$ns" now); [ -n "$sc" ] && [ "$(corr_has "$sc" failed)" -ge 1 ]; }
-waitfor $WAIT s4_failed && ok "a missing scene folder → transition.failed ($sc)" || bad "missing folder: corr ${sc:-none}, cur $(basename "$(cur path)")"
+ns=$(nsch); c4=$(curl -s -m 10 -o "$T/gone.json" -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d "{\"path\":\"$S4\"}" "$U/apply"); sleep 1
+[ "$c4" = 500 ] && jq -e '.error | contains("isn\u0027t there")' "$T/gone.json" >/dev/null && [ "$(nsch)" = "$ns" ] \
+  && ok "a missing scene folder → /apply refused, no switch sent: $(jq -r .error "$T/gone.json")" || bad "missing folder: $c4 $(head -c 200 "$T/gone.json"), switches $ns → $(nsch)"
 jq -e '."900000004".crashed // false | not' "$IDX" >/dev/null && [ -z "$(ctl logs '{"kind_prefix":"source.broken","limit":1000}' | jq -r --arg p "$S4" '.events[] | select(.path==$p) | .id')" ] \
   && ok "…not marked crashed (no source.broken)" || bad "a missing folder was marked crashed: $(jq -c '."900000004"' "$IDX")"
 stop_now

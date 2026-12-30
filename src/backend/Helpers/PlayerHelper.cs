@@ -64,8 +64,11 @@ public static class PlayerHelper
     public static void Apply(string videoPath) => Apply(videoPath, keepPause: false);
 
     // Why a user's apply of `videoPath` can't happen (throws with the reason). The same gates for All and a screen.
+    // A restore of a saved wallpaper goes through it too: it says why and leaves the session as saved, for the next login with
+    // the drive connected.
     public static void CheckApplicable(string videoPath)
     {
+        if (MissingReason(videoPath) is string gone) throw new InvalidOperationException(gone);
         // a preset that can't play: its reason, never its plain base scene; a Workshop download Steam left empty: why, never
         // sent to the player (it can't load an empty scene.pkg or a 0-byte video)
         if (UnplayableReason(videoPath) is string unplayable) throw new InvalidOperationException(unplayable);
@@ -76,6 +79,19 @@ public static class PlayerHelper
         // mark keeps it out of rotations (SkipScene). Guard: matrix crash:scene (the click after the mark)
         if (IsScenePath(videoPath) && PlayerStatus.SceneUnavailableReason(SettingsService.Load()) is string why)
             throw new InvalidOperationException(why);
+    }
+
+    // Why `path` names no wallpaper that is there (a typo, one moved or deleted, a drive that isn't connected), null when it does:
+    // sent to the player it would end what plays, and be the session the next login restores. A library item that links to its
+    // file is there while the file is (File.Exists says yes to a dead link). A relative path would name a file in the backend's
+    // own folder. Guard: scripts/test-cross-process.sh § nothing there
+    public static string? MissingReason(string? path)
+    {
+        if (string.IsNullOrEmpty(path) || !Path.IsPathRooted(path)) return "Give the wallpaper's absolute path.";
+        bool there = Directory.Exists(path);
+        try { there = there || (File.Exists(path) && new FileInfo(path).ResolveLinkTarget(returnFinalTarget: true) is not { Exists: false }); }
+        catch (IOException) { } // links that lead round in a circle
+        return there ? null : $"\"{Path.GetFileName(path.TrimEnd('/'))}\" isn't there: it was moved or deleted, or the drive it is on isn't connected.";
     }
 
     // A screen's own wallpaper (Web/ScreenOps.ApplyOn saved the screen as own first): the same gates as Apply, then one
@@ -204,7 +220,7 @@ public static class PlayerHelper
 
     // A single wallpaper's next / previous: the library's next / previous item in /library's order (the grid's), round
     // from the last to the first, passing over what can't play (IsSkippedPath: a scene while scenes can't play, a crashed
-    // one, a preset without its base). No last session, or a playlist's whose program isn't running: nothing to step from,
+    // one, a preset without its base) and what isn't there (MissingReason). No last session, or a playlist's whose program isn't running: nothing to step from,
     // nothing happens. A library where nothing can play throws why (a 409, never an Apply that fails).
     private static void StepLibrary(bool forward, bool keepPause)
     {
@@ -228,9 +244,9 @@ public static class PlayerHelper
         for (int n = 0; n < library.Count; n++)
         {
             var path = library[((start + step * n) % library.Count + library.Count) % library.Count];
-            if (!IsSkippedPath(path, scenesOk)) return path;
+            if (!IsSkippedPath(path, scenesOk) && MissingReason(path) == null) return path;
         }
-        throw new InvalidOperationException(NoPlayableMessage);
+        throw NothingPlayable(library);
     }
 
     // next / previous / random on a screen of its own: its program's verb, else its single wallpaper's library step
@@ -407,9 +423,8 @@ public static class PlayerHelper
         var library = LibraryService.LoadAll();
         if (library.Count == 0) return null;
         bool scenesOk = ScenesPlayableOn(target, settings);
-        var pool = library.Select(i => i.VideoPath).Where(p => !IsSkippedPath(p, scenesOk)).ToList();
-        if (pool.Count == 0)
-            throw new InvalidOperationException(NoPlayableMessage);
+        var pool = library.Select(i => i.VideoPath).Where(p => !IsSkippedPath(p, scenesOk) && MissingReason(p) == null).ToList();
+        if (pool.Count == 0) throw NothingPlayable(library.Select(i => i.VideoPath));
         return AnyOtherThan(pool, other);
     }
 
@@ -678,6 +693,10 @@ public static class PlayerHelper
 
     private const string NoPlayableMessage =
         "No playable wallpaper in the library — every item is a scene that can't play: scenes need \"Play scenes\" + Wallpaper Engine's assets (liascape-player), and a crashed scene plays only when whitelisted";
+
+    private static InvalidOperationException NothingPlayable(IEnumerable<string> library) =>
+        new(library.All(p => MissingReason(p) != null)
+            ? "No wallpaper in the library is there: they were moved or deleted, or the drive they are on isn't connected" : NoPlayableMessage);
 
     // Same rule for a whole-library scan: resolve ScenesPlayable once (a settings load + the player's capability)
     // instead of once per scene item; the crash mark is one index read per scene.

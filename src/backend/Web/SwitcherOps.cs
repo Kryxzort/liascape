@@ -213,9 +213,7 @@ public static class SwitcherOps
     // Guard: the same § "pick: the screen it opened on"
     public static string? Pick(string? path, string? playlist = null, OpenedOn? openedOn = null)
     {
-        if (string.IsNullOrEmpty(path) || !Path.IsPathRooted(path)) return "Give the wallpaper's absolute path.";
-        if (!File.Exists(path) && !Directory.Exists(path))
-            return $"\"{Path.GetFileName(path.TrimEnd('/'))}\" isn't there any more: it was moved or deleted.";
+        if (path == null || PlayerHelper.MissingReason(path) != null) return PlayerHelper.MissingReason(path);
         if (ScreenTarget.ForEnter(openedOn) is var target && target != "all") return PickOn(target, path, playlist);
         var bar = PlaylistService.LoadCurrentState();
         // a playlist renamed since the list was read: its new name (PlaylistService.Resolve). Guard: scripts/test-saved-playlists.sh § switcher
