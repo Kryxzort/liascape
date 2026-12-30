@@ -38,6 +38,9 @@
 #     base scene"); signed in the base is subscribed after the preset, a one-off's base is a one-off too; a download & apply
 #     waits for the base, then applies (or says why not); a base in the library is reused; a web base is never asked for; a
 #     Subscribe of a preset subscribes its base; unsubscribing the preset leaves the base alone.
+#  2b. (scripts/test-fixtures/drive-unsub.mjs, its own backend) An unsubscribe or a subscribe Steam refuses with a number
+#     starting with 1 (success 15) isn't taken for done: the unsubscribe stays queued, the user is told, the next drain sends
+#     it again.
 #  3. "Use the Steam app" (Helpers/SteamClientUgc.cs) against a FAKE steamclient.so
 #     (scripts/test-fixtures/fake_steamclient.c, built here; driver drive-steam-client.mjs): a real percent between 0 and 1,
 #     "Steam is downloading it…", imported from the folder Steam reported, nothing opened in the Steam app, the helper
@@ -82,6 +85,7 @@
 #
 # Usage: scripts/test-steam-signin.sh [--no-build]     Needs: dotnet (or DOTNET=…), node (≥ 22: WebSocket), ffmpeg, curl, jq.
 #   LIASCAPE_KEEP_TMP=1 keeps the temp folder; a failed run keeps only its logs / screenshots and prints where (last line).
+#   LIASCAPE_SS_ONLY=unsub: § 2b alone.
 #   FAKE_UGC_OPEN_DELAY_MS=<ms>: every § 3 Steam-client helper takes that long to connect — a loaded or freshly booted machine,
 #   where starting one takes seconds, made repeatable (§ 3 waits on events, never on a time; 5500 outlasts the Undo window).
 # Last line `RESULT pass=N fail=M`, exit 0 = pass.
@@ -139,6 +143,7 @@ privhome() {   # $1 = dir: a fresh private HOME + XDG dirs
   export HOME=$1 XDG_CONFIG_HOME=$1/.config XDG_CACHE_HOME=$1/.cache XDG_DATA_HOME=$1/.local/share XDG_RUNTIME_DIR=$1/rt XDG_STATE_HOME=$1/st
 }
 
+if [ "${LIASCAPE_SS_ONLY:-}" != unsub ]; then
 echo "== 1. steam-selftest (scripted sign-in, stub xdg-open)"
 # it refuses to run with a folder of the user's in reach. The folder stood in for one is under /proc, where nothing can be
 # made even if it did run; a run that started would leave its files in the empty private home
@@ -155,6 +160,7 @@ privhome "$T/h1"
 grep -E "^(ok|FAIL)" "$T/selftest.log" | sed 's/^/      /'
 [ $rc = 0 ] && grep -q "STEAM-SELFTEST PASS" "$T/selftest.log" && ok "steam-selftest" || { bad "steam-selftest (rc $rc)"; tail -5 "$T/selftest.log"; }
 
+fi
 echo "== 2. Workshop downloads by the fallback order (private backend, stub xdg-open, no Steam client)"
 privhome "$T/h2"
 mkdir -p "$T/bin" "$T/ws/431960"
@@ -201,6 +207,7 @@ node "$ROOT/scripts/test-fixtures/fake-steam-community.mjs" "$T/fake.port" "$FAK
 for _ in $(seq 1 50); do [ -s "$T/fake.port" ] && break; sleep 0.1; done
 [ -s "$T/fake.port" ] || { bad "the fake community server didn't start"; cat "$T/fake.log"; exit 1; }
 FAKE=http://127.0.0.1:$(cat "$T/fake.port")
+if [ "${LIASCAPE_SS_ONLY:-}" != unsub ]; then
 # LIASCAPE_WORKSHOP_WAIT_MS: a preset's base that never arrives is given up after 10 s, not 10 min
 (cd /tmp && LIASCAPE_TEST_TRASH_SLOW="$(printf 'k%.0s' $(seq 1 250))=8000" LIASCAPE_TEST_NO_NETWORK=1 LIASCAPE_WORKSHOP_POLL_MS=300 LIASCAPE_WORKSHOP_WAIT_MS=10000 LIASCAPE_STEAM_CM_FIXTURE=$T/cm.json LIASCAPE_STEAM_COMMUNITY=$FAKE exec "$DOTNET" "$DLL" serve > "$T/backend.log" 2>&1) & BP=$!
 for _ in $(seq 1 300); do [ -s "$XDG_CONFIG_HOME/liascape/serve.port" ] && break; kill -0 $BP 2>/dev/null || break; sleep 0.1; done
@@ -844,8 +851,34 @@ PASS=$((PASS + p)); FAIL=$((FAIL + f))
 grep -q "steamcommunity.com/sharedfiles/subscribe\|finalizelogin" "$T/backend.log" && bad "the backend log mentions a subscribe / finalizelogin request"
 echo "== backend log (workshop lines)"; grep -E "workshop:|steam:|error:" "$T/backend.log" | sed 's/^/      /' | tail -12
 
-echo "== 3. Workshop download through the Steam client (a FAKE steamclient.so — no Steam)"
 stopbe "$BP"; BP=""
+fi
+
+echo "== 2b. unsubscribes Steam refuses"
+privhome "$T/h2b"
+mkdir -p "$T/ws2/431960"; : > "$T/xdg-open.urls"
+printf '{"WorkshopDownloadMode":"subscribe","WorkshopFolder":"%s","AutoAddWeWallpapersToLibrary":true,"NoAudio":true}\n' \
+  "$T/ws2/431960" > "$XDG_CONFIG_HOME/liascape/settings.json"
+(umask 077; printf '{"steam-login-secure":"%s||%s"}' "$FAKE_ME" "$FAKE_TOKEN" > "$XDG_CONFIG_HOME/liascape/steam-auth.json")
+for phase in first; do
+  if [ $phase != down ]; then
+    rm -f "$XDG_CONFIG_HOME/liascape/serve.port"
+    (cd /tmp && LIASCAPE_TEST_NO_NETWORK=1 LIASCAPE_WORKSHOP_POLL_MS=300 LIASCAPE_STEAM_CM_FIXTURE=$T/cm.json LIASCAPE_STEAM_COMMUNITY=$FAKE \
+      exec "$DOTNET" "$DLL" serve >> "$T/backend2b.log" 2>&1) & BP=$!
+    for _ in $(seq 1 300); do [ -s "$XDG_CONFIG_HOME/liascape/serve.port" ] && break; kill -0 $BP 2>/dev/null || break; sleep 0.1; done
+    U2=http://127.0.0.1:$(cat "$XDG_CONFIG_HOME/liascape/serve.port" 2>/dev/null)
+    for _ in $(seq 1 50); do curl -sf -m 2 "$U2/health" >/dev/null && break; sleep 0.1; done
+  fi
+  (cd "$T" && U=${U2:-} T=$T FAKE=$FAKE timeout 200 node "$ROOT/scripts/test-fixtures/drive-unsub.mjs" $phase) > "$T/unsub-$phase.log" 2>&1; rc=$?
+  sed 's/^/      /' "$T/unsub-$phase.log"
+  PASS=$((PASS + $(grep -c '^PASS' "$T/unsub-$phase.log"))); FAIL=$((FAIL + $(grep -c '^FAIL' "$T/unsub-$phase.log")))
+  [ $rc = 0 ] || bad "drive-unsub.mjs $phase exited $rc"
+  if [ $phase != down ]; then stopbe "$BP"; BP=""; fi
+done
+echo "== backend 2b log (workshop lines)"; grep -E "workshop:|error:" "$T/backend2b.log" | sed 's/^/      /' | tail -12
+if [ "${LIASCAPE_SS_ONLY:-}" = unsub ]; then echo "RESULT pass=$PASS fail=$FAIL"; [ $FAIL = 0 ]; exit; fi
+
+echo "== 3. Workshop download through the Steam client (a FAKE steamclient.so — no Steam)"
 CC=${CC:-$(command -v cc || command -v gcc || true)}
 if [ -z "$CC" ]; then bad "no C compiler for the fake steamclient.so"; else
 "$CC" -shared -fPIC -O1 -o "$T/steamclient.so" "$ROOT/scripts/test-fixtures/fake_steamclient.c" || bad "the fake steamclient.so didn't build"

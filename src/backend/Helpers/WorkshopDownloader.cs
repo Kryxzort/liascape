@@ -503,13 +503,25 @@ public static class WorkshopDownloader
 
         // Steam returns {"success":1} on success (1 also = already in that state). Anything else
         // (non-2xx, or a success code that isn't 1) means the request didn't take.
-        bool ok = resp.IsSuccessStatusCode
-            && (body.Contains("\"success\":1") || body.Length == 0);
+        bool ok = resp.IsSuccessStatusCode && (body.Length == 0 || SaysSuccess(body));
         if (!ok)
             throw new InvalidOperationException(
                 "Steam rejected the subscribe request — your login may be expired. " +
                 "Sign in again under Settings → Getting Workshop wallpapers." +
                 $" [{(int)resp.StatusCode} {(body.Length > 120 ? body[..120] : body)}]");
+    }
+
+    // `success` is one of Steam's result numbers, read whole: 10, 15 (no permission) and 16 (timed out) start with a 1 too.
+    // Guard: test-steam-signin.sh § 2b "an unsubscribe Steam refuses stays queued"
+    static bool SaysSuccess(string body)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            return doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("success", out var r)
+                && r.ValueKind == JsonValueKind.Number && r.TryGetInt32(out var n) && n == 1;
+        }
+        catch (JsonException) { return false; }
     }
 
     // Thrown when Steam rate-limits a subscribe/unsubscribe; signals the drain to back off.
@@ -694,7 +706,7 @@ public static class WorkshopDownloader
         }
         if (!SteamAuthService.HasUsableSignIn(settings))
             return UnsubscribeInSteamApp(settings, pending, settings.SteamSignInRejected ? "Steam turned the sign-in down" : because);
-        int total = pending.Count, done = 0;
+        int total = pending.Count, done = 0, failed = 0;
         for (int i = 0; i < pending.Count; i++)
         {
             var id = pending[i];
@@ -720,15 +732,22 @@ public static class WorkshopDownloader
                 WorkshopUnsubQueue.Release([id]);
                 return new DrainResult(0, "Steam is limiting requests from this connection. Liascape tries the rest again with your next unsubscribe.");
             }
-            catch
+            catch (Exception e)
             {
-                // Leave queued — retry on a later drain (e.g. after sign-in / next launch).
+                // left queued for a later drain, and the user told below: the item is still subscribed
                 WorkshopUnsubQueue.Release([id]);
+                if (ct.IsCancellationRequested) break;
+                failed++;
+                Console.WriteLine($"workshop: {id}: the sign-in couldn't unsubscribe it ({e.Message})");
             }
             done++;
             Report(done, total, id);
             try { await Task.Delay(300, ct); } catch { break; } // throttle
         }
+        // Guard: test-steam-signin.sh § 2b "…and the user is told"
+        if (failed > 0)
+            return new DrainResult(0, (total == 1 ? "Steam didn't take the unsubscribe, so it's still subscribed." : $"Steam didn't take {failed} of {total} unsubscribes.")
+                + " Liascape tries again with your next unsubscribe.");
         return new DrainResult();
         }
     }

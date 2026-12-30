@@ -16,6 +16,7 @@
 //                                                   page, to S's own sign-in cookie only (any account's "<S>||<token>")
 //   POST /ISteamRemoteStorage/GetPublishedFileDetails/v1/  the keyless details, current AND lifetime counts
 //   GET  /__log  the requests so far     POST /__ratelimit[?after=S]  the next request answers 429 (Retry-After S, default 120)
+//   GET  /__subanswer?code=N  the next signed-in subscribe / unsubscribe answers {"success":N}, nothing done
 //   /__fav?id=N  favourited on "Steam"
 //   POST /__myfavs {ids: string[], steamid?, hold?}  an account's favourites page list, in its order (default: the signed-in
 //        account's, three ids); hold = a page number whose next request waits for POST /__release (a test acts in between)
@@ -35,7 +36,7 @@ const OWNER = "76561198000000007";        // the creator of the items with comme
 const ITEM = "3000000001";
 const log = [];
 const favs = new Set();                   // `${steamid}:${id}`
-let rateLimitNext = false, retryAfter = "120";
+let rateLimitNext = false, retryAfter = "120", subAnswer = 1;
 const favLists = { [ME]: ["3100000001", "3100000002", "3100000003"] };
 let holdPage = 0, release = () => { };
 const oddPages = {};                      // page number → "login" | "blank", served once
@@ -108,6 +109,7 @@ const server = http.createServer(async (req, res) => {
   const send = (status, b, type = "application/json") => { res.writeHead(status, { "Content-Type": type }); res.end(typeof b === "string" ? b : JSON.stringify(b)); };
   if (u.pathname === "/__log") return send(200, log);
   if (u.pathname === "/__ratelimit") { rateLimitNext = true; retryAfter = u.searchParams.get("after") || "120"; return send(200, {}); }
+  if (u.pathname === "/__subanswer") { subAnswer = +u.searchParams.get("code"); return send(200, {}); }
   if (u.pathname === "/__fav") { favs.add(`${ME}:${u.searchParams.get("id")}`); return send(200, {}); }
   if (u.pathname === "/__myfavs" && req.method === "POST") {
     try { const b = JSON.parse(raw); favLists[b.steamid ?? ME] = (b.ids ?? []).map(String); holdPage = +b.hold || 0; }
@@ -137,7 +139,8 @@ const server = http.createServer(async (req, res) => {
   }
   if (req.method === "POST" && /^\/sharedfiles\/(subscribe|unsubscribe)$/.test(u.pathname)) {
     if (!signedIn(ck) || !entry.sessionPair) return send(200, { success: 2 });
-    return send(200, { success: 1 });
+    const success = subAnswer; subAnswer = 1;
+    return send(200, { success });
   }
   if (req.method === "POST" && (m = u.pathname.match(/^\/comment\/PublishedFile_Public\/render\/(\d+)\/(\d+)\/$/))) {
     if (m[1] !== OWNER) return send(200, { success: false, error: "wrong owner" });

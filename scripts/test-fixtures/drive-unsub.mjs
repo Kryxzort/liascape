@@ -1,0 +1,52 @@
+// scripts/test-steam-signin.sh § 2b: what becomes of an unsubscribe Steam refuses. The
+// sign-in's calls go to fake-steam-community.mjs; the test plays Steam's part on disk.
+import fs from "node:fs";
+const { U, T, FAKE, FAKE_ME, FAKE_TOKEN, XDG_CONFIG_HOME: CFG, XDG_DATA_HOME: DATA } = process.env;
+const phase = process.argv[2];
+const WS = `${T}/ws2/431960`, LOCAL = `${DATA}/liascape/library/local`, queueFile = `${CFG}/liascape/workshop_unsub.json`, auth = `${CFG}/liascape/steam-auth.json`;
+const REFUSED = "710000001", NO = "710000010";
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (pred, ms) => { for (let i = 0; i < ms / 100; i++) { if (await pred()) return true; await sleep(100); } return !!(await pred()); };
+const out = (ok, name, extra = "") => console.log(`${ok ? "PASS" : "FAIL"}  ${name}${extra ? " — " + extra : ""}`);
+const queue = () => { try { const q = JSON.parse(fs.readFileSync(queueFile, "utf8")); return { pending: q.Pending ?? [], blocked: q.Blocked ?? [] }; } catch { return { pending: [], blocked: [] }; } };
+const TOKEN = fs.readFileSync(`${CFG}/liascape/serve.token`, "utf8").trim();
+const call = async (path, body) => {
+  const r = await fetch(U + path, { method: body === undefined ? "GET" : "POST", headers: { "Content-Type": "application/json", "X-Liascape-Token": TOKEN }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const t = await r.text(); let b = null; try { b = JSON.parse(t); } catch { /* no body */ }
+  return { status: r.status, body: b };
+};
+const ends = []; // the drains' finishing events
+const ws = new WebSocket(U.replace("http", "ws") + "/events?token=" + encodeURIComponent(TOKEN));
+ws.onmessage = (m) => { const e = JSON.parse(m.data); if (e.type === "unsub-progress" && e.payload.finished) ends.push(e.payload); };
+await new Promise((r) => { ws.onopen = r; });
+const sent = async (id) => (await (await fetch(FAKE + "/__log")).json()).filter((e) => /^\/sharedfiles\/(un)?subscribe$/.test(e.path) && e.form.id === id).map((e) => e.path.slice(13)).join(" ");
+const refuseNext = (code) => fetch(`${FAKE}/__subanswer?code=${code}`);
+const urls = () => (fs.existsSync(`${T}/xdg-open.urls`) ? fs.readFileSync(`${T}/xdg-open.urls`, "utf8").split("\n").filter(Boolean) : []);
+const steamHas = (id) => { fs.mkdirSync(`${WS}/${id}`, { recursive: true }); fs.copyFileSync(`${T}/clip.mp4`, `${WS}/${id}/v.mp4`);
+  fs.writeFileSync(`${WS}/${id}/project.json`, JSON.stringify({ type: "video", file: "v.mp4", title: `item ${id}` })); };
+const steamRemoves = (id) => fs.rmSync(`${WS}/${id}`, { recursive: true, force: true });
+const sync = () => call("/library/sync", {});
+const inLib = async (id) => (await call("/library")).body.some((i) => i.workshopId === id);
+const state = async (id) => (await call("/workshop/state", { ids: [id] })).body[id];
+const unsubscribe = (id) => call("/workshop/unsubscribe", { workshopId: id, title: `item ${id}` });
+const done = (id) => until(() => { const q = queue(); return !q.pending.includes(id) && q.blocked.includes(id); }, 12000);
+const show = async (id) => JSON.stringify({ sent: await sent(id), queue: queue(), state: await state(id), inLib: await inLib(id) });
+
+if (phase === "first") {
+  // Steam's refusals whose number starts with a 1 (15: no permission)
+  await refuseNext(15);
+  const r = await call("/workshop/subscribe", { workshopId: NO, title: "no permission" });
+  out((await sent(NO)) === "subscribe" && r.body?.subscribed === false && r.body?.inSteamTodo === true,
+    "a subscribe Steam refuses (success 15) isn't called subscribed: its page in the Steam to-do", JSON.stringify(r.body));
+  await call("/steam-todo/stop", {});
+  steamHas(REFUSED); await sync();
+  const had = await inLib(REFUSED);
+  await refuseNext(15); ends.length = 0;
+  await unsubscribe(REFUSED);
+  await until(() => ends.length > 0, 12000); await sleep(300);
+  out(had && (await sent(REFUSED)) === "unsubscribe" && queue().pending.includes(REFUSED), "an unsubscribe Steam refuses stays queued, never taken for done", await show(REFUSED));
+  out(/didn't take the unsubscribe/.test(ends.at(-1)?.message ?? ""), "…and the user is told", JSON.stringify(ends.at(-1) ?? null));
+  await call("/workshop/drain", {});
+  out((await done(REFUSED)) && (await sent(REFUSED)) === "unsubscribe unsubscribe", "…the next drain sends it again", await show(REFUSED));
+}
+ws.close();

@@ -178,6 +178,8 @@ themselves. How the Steam side works (sessions, the one-off and preset-base rout
 - Every Steam page the user must click goes through ONE app-wide queue, one page at a time: the Steam to-do (`Web/SteamTodo.cs`). Never open several pages at once or the subscriptions list.
 - A to-do subscribe entry ends by itself only when its item was absent at its turn and its files then appear (`ItemOnDisk`, `WatchDisk`); otherwise it waits for the user's Next. Unsubscribe entries always wait for Next.
 - A queued unsubscribe stays `pending` until Next → `MarkBlocked`; Skip/Stop → `Unblock` (kept subscribed).
+- An unsubscribe that didn't reach Steam stays `pending` and is told (`DrainResult.Message`). Guard: `test-steam-signin.sh` § 2b "…and the user is told".
+- Read Steam's `success` as a whole number (`SaysSuccess`), never as text: 15 and 16 are refusals. Guard: `test-steam-signin.sh` § 2b "an unsubscribe Steam refuses …".
 - The page's unsubscribe (`UnsubscribeInSteamApp`) opens a page only for ids with a folder in a Steam Workshop root; the rest are blocked at once, no page (an owned `workshop/<id>` copy was never a subscription). It claims the ids while they go in (`WorkshopUnsubQueue.Claim`), so one an Undo took back since the drain's snapshot gets neither. Guard: steam-selftest "unsub, an id withdrawn since the drain's snapshot".
 - Poll every Workshop root for the media file, tracking stability PER PATH (Steam's folder may be reachable through a symlink); report phases, not a percent. Compare folders as real paths (`RealPath`).
 - Dedup on both `SourceId == PageUrl` and `WorkshopId`.
