@@ -60,9 +60,14 @@ probe recipes: `docs/player/debugging.md`.
   Guard: `src/player/tests/api.rs` `only_a_hole_at_a_cycle_the_profiler_names_is_excused`.
 - Recording tests need the private PipeWire with `module-rt` (`src/player/tests/common/pw.rs`): a non-RT data thread
   skips cycles on its own. rtkit refuses bursts the suite itself makes, so a refused daemon, player or scene worker is
-  started again (`common::pw::RT_WAIT`; a scene: `tests/api.rs` `scene_sound_refused_rt`) and a recording test calls
-  `require_rt_graph` before it records. `pw-record` handles its cycles on its main thread, which `module-rt` leaves
-  SCHED_OTHER: at quantum 64 it loses cycles under load (`src/player/tests/api.rs` `record_sink_rt` asks rtkit for it, again within `RT_WAIT` when the burst budget is spent;
+  started again (`common::pw::rt_wait`; a scene: `tests/api.rs` `scene_sound_refused_rt`) and a recording test returns
+  unless `rt_graph_or_skip` says the graph is real-time. rtkit also gives a user only 15 processes and 25 threads at a
+  time, which a desktop session can hold for good: a test that can't get one is skipped by name (`PLAYER INCOMPLETE`)
+  only through `common::pw::skip_for_full_rtkit`, after every check that needs no grant. That takes rtkit's own busy
+  answer to a proper request of the process under test, kept by a stand-in handing on: one that never asked, asked
+  wrongly or was refused for anything else fails (`only_a_proper_request_answered_busy_is_excused`). A test that judges no recording uses `private_pw_without_rt`, whose daemons take no place. Guard: `a_full_rtkit_skips_by_name`.
+  `pw-record` handles its cycles on its main thread, which `module-rt` leaves
+  SCHED_OTHER: at quantum 64 it loses cycles under load (`src/player/tests/api.rs` `record_sink_rt` asks rtkit for it, again within `rt_wait` when the burst budget is spent;
   `lost_cycles` reads each node's count, taken before the recorder stops). A recording test's verdict stays on its
   runs of exact silence; one whose sound plays before the recorder is real-time scores only the runs after that point,
   all of them when it never got there (`promoted_runs`, guard
@@ -71,7 +76,7 @@ probe recipes: `docs/player/debugging.md`.
   Tests never touch the owner's PipeWire.
 
 ## Real-time graph threads (`src/player/src/audio/rt.rs`)
-- `module-rt` is `nofail` and rtkit refuses a user's requests past 25 in 20 s, so `RtWatch` (thread `lia-rt`, started by
+- `module-rt` is `nofail` and rtkit refuses a user's requests past 25 in 20 s, or past 15 processes raised at a time, so `RtWatch` (thread `lia-rt`, started by
   `Audio::start` whenever sources play through PipeWire, and by a scene worker's audio thread once its sound streams to
   PipeWire) re-asks rtkit for every `data-loop.*` thread of its process still SCHED_OTHER after `SETTLE`, on the
   `BACKOFF` ladder (first past the 20 s window, then every 5 min), one request per thread per step — never faster, or

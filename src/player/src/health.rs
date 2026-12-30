@@ -23,7 +23,7 @@
 //! - `realtime` — the player's PipeWire graph threads run real-time (`audio::rt`), and so does every scene's
 //!   sound (the worker's own watcher reports it, `FromWorker::Realtime`; `scenes` lists the ones off; a paused
 //!   or muted scene isn't counted): off =
-//!   rtkit refused them (a request burst at login, a playlist's switches), so audio can drop out under CPU
+//!   rtkit refused them (a request burst at login, a session already holding every place), so audio can drop out under CPU
 //!   load; the player keeps asking, and the line goes once it is granted. `ok: null` before any graph thread
 //!   exists, without PipeWire playback, and in `liascape-player health`.
 //!
@@ -227,8 +227,8 @@ pub fn realtime_json(own: Option<&RtInfo>, scenes: &[(String, RtInfo)]) -> Value
             "id": id, "off": i.off, "threads": i.threads, "attempts": i.attempts,
             "off_for_ms": i.off_for_ms, "next_attempt_ms": i.next_attempt_ms })).collect::<Vec<_>>(),
         "reason": format!(
-            "running without real-time scheduling: {} (rtkit refused it, e.g. during a burst of \
-             requests at login or a playlist's switches) — audio can drop out while the CPU is busy; \
+            "running without real-time scheduling: {} (rtkit refused it: too many requests at once, \
+             e.g. at login, or too many of your programs already real-time) — audio can drop out while the CPU is busy; \
              {next}{}",
             who.join(" and "),
             last.map(|r| format!(" (last: {r})")).unwrap_or_default()) })

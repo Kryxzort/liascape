@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The player's tests (`cargo nextest run`, in the dev shell, under the machine's test lock) with what nextest can't say: a
-# timing test that found the machine busy (scripts/when-quiet.sh) is SKIPPED FOR LOAD, named at the end, and the run is
+# timing test that found the machine busy (scripts/when-quiet.sh), or one that needs real-time when rtkit has no place free
+# (tests/common/pw.rs rtkit_full), is SKIPPED FOR LOAD, named at the end, and the run is
 # INCOMPLETE, never a pass.
 #   bash scripts/test-player.sh [--nightly] [nextest arguments…]      e.g. --test api, -E 'test(=name)'
 #     --nightly: the tests that failed and passed on their retry go into the flake log (scripts/flake-log.sh)
@@ -72,7 +73,7 @@ fi
 if [ "$nightly" = 1 ]; then bash "$ROOT/scripts/flake-log.sh" nextest nightly "$(git -C "$ROOT" rev-parse --short=12 HEAD)@$(date +%FT%T)-$$" "$T/nextest.out"; fi
 if [ -s "$T/skips" ]; then
   n=$(wc -l < "$T/skips")
-  echo "SKIPPED FOR LOAD: $n timing test(s) never ran (nextest counts them as passed); run them on a quiet machine:"
+  echo "SKIPPED FOR LOAD: $n timing test(s) the machine left unproven (nextest counts them as passed); run them once it is quiet or has what each names:"
   while IFS=$'\t' read -r t why; do echo "    $t — $why: bash scripts/test-player.sh -E 'test(=${t##* })'"; done < "$T/skips"
   if [ "$rc" = 0 ]; then echo "PLAYER INCOMPLETE skipped-for-load=$n"; exit 75; fi
   echo "PLAYER FAILED (exit $rc) skipped-for-load=$n"; exit "$rc"

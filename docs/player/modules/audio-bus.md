@@ -135,7 +135,8 @@ missed whole cycles whenever a switch loaded the machine (245 of 301 on-machine 
 
 Each PipeWire context in the process (the bus's, each mpv AO's) has its own `data-loop.*` thread, made real-time
 by libpipewire's `module-rt` through rtkit once, as it starts. rtkit grants a user 25 requests per 20 s, and a
-login or a burst of graph clients uses that up; `module-rt` is `nofail`, so a thread refused then would run
+login or a burst of graph clients uses that up; it also keeps at most 15 of a user's processes (25 threads) raised at
+a time, so in a session that holds them all a refusal lasts until one ends. `module-rt` is `nofail`, so a thread refused then would run
 SCHED_OTHER for its whole life and lose cycles under load. `audio/rt.rs` polls the threads' policies once a
 second and asks rtkit (`MakeThreadRealtimeWithPID`, priority capped by `MaxRealtimePriority`, after lowering
 `RLIMIT_RTTIME` to `RTTimeUSecMax`) for each thread still SCHED_OTHER: 21 s after it was seen (past the window

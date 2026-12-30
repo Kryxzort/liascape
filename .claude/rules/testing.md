@@ -132,6 +132,9 @@ Hermetic setup (own HOME, backend, player, audio): `CLAUDE.md` § Hard rules.
   back with a fence, never a waiting `glReadPixels` beside its tick loop. Example:
   `tests/scene.rs::transport_meets_the_spike_budget`.
 
+- A test that needs real-time scheduling is skipped for load too when rtkit has no place free for the user, proven by
+  `common::pw::skip_for_full_rtkit` (`.claude/rules/player/audio-bus.md`), never on a refusal alone.
+
 ## liascape-player tests (`src/player/tests/`)
 - Set `RLIMIT_CORE` 1 on every process a test spawns (0 still runs systemd-coredump and pops crash dialogs), and put
   its sockets under `std::env::temp_dir()`, never `target/` (a Unix socket path must be < 108 bytes).

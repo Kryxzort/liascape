@@ -16,8 +16,9 @@
 //! cycles" in the recording tests (`tests/api.rs::*_never_skips_bus_cycles`) that aren't the
 //! player's (measured: `mpv_source_teardown_never_skips_bus_cycles` failed 5 of 26 runs quiet
 //! and every run under CPU load without RT; 0 of 20 quiet, 0–1 loaded with it). rtkit can refuse
-//! (a burst limit the suite's own streams reach, [`RT_WAIT`]): a refused daemon is started again,
-//! and the recording tests fail rather than record on a graph that isn't real-time.
+//! (a burst limit the suite's own streams reach, [`rt_wait`]; every place a user has already held, [`rtkit_full`]): a
+//! refused daemon is started again, and the recording tests never record on a graph that isn't real-time: skipped by
+//! name when no place is free, failed otherwise.
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
@@ -29,6 +30,8 @@ use std::time::{Duration, Instant};
 pub struct PrivatePw {
     dir: PathBuf,
     procs: Vec<Child>,
+    /// Whether its processes ask rtkit for real-time ([`PrivatePw::without_rt`]).
+    rt: bool,
 }
 
 fn die_with_parent(c: &mut Command) {
@@ -103,7 +106,15 @@ context.objects = [
         PrivatePw {
             dir,
             procs: Vec::new(),
+            rt: true,
         }
+    }
+
+    /// Its daemon and session manager never ask the system's rtkit, for a test that judges no recording: they leave
+    /// their two of the user's places ([`rtkit_full`]) to the threads it is about.
+    pub fn without_rt(mut self) -> PrivatePw {
+        self.rt = false;
+        self
     }
 
     pub fn run_dir(&self) -> PathBuf {
@@ -132,6 +143,12 @@ context.objects = [
             .env("XDG_CONFIG_HOME", self.dir.join("cfg"))
             .env("XDG_STATE_HOME", self.dir.join("state"))
             .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent");
+        if !self.rt {
+            c.env("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent");
+        } else if let Some(bus) = std::env::var_os("DBUS_SYSTEM_BUS_ADDRESS") {
+            // a test run whose "system" rtkit is a stand-in (`tests/api.rs::a_full_rtkit_skips_by_name`)
+            c.env("DBUS_SYSTEM_BUS_ADDRESS", bus);
+        }
         c
     }
 
@@ -142,7 +159,7 @@ context.objects = [
 
     /// Only the `pipewire` daemon, no session manager: clients connect, but nothing links
     /// a stream to a sink (a boot where WirePlumber isn't up yet). Its graph thread is
-    /// real-time when this returns, unless rtkit kept refusing for [`RT_WAIT`] (printed;
+    /// real-time when this returns, unless rtkit kept refusing for [`rt_wait`] (printed;
     /// tests that need it check [`PrivatePw::graph_policy`]): a refused daemon is started
     /// again, before any client connects (see [`rt_refused_retry`]).
     pub fn start_daemon(&mut self) {
@@ -160,6 +177,9 @@ context.objects = [
                 std::thread::sleep(Duration::from_millis(5));
             }
             self.procs.push(pw);
+            if !self.rt {
+                return;
+            }
             let policy = settled_policy(|| self.graph_policy());
             if !rt_refused_retry("the private pipewire's graph thread", policy, t) {
                 return;
@@ -211,7 +231,114 @@ context.objects = [
 /// a user past 25 in 20 s (`actions-per-burst-max` / `actions-burst-sec`), and the suite itself
 /// makes that many: every graph client (each mpv AO, each scene worker's stream, `pw-record`)
 /// asks once, so a test that switches 20 times leaves the next one's daemon and player refused.
-pub const RT_WAIT: Duration = Duration::from_secs(45);
+/// `LIASCAPE_TEST_RT_WAIT_S` shortens it, and [`rtkit_full`]'s window, for the test of what a full rtkit does.
+pub fn rt_wait() -> Duration {
+    short_wait().unwrap_or(Duration::from_secs(45))
+}
+
+fn short_wait() -> Option<Duration> {
+    Some(Duration::from_secs(std::env::var("LIASCAPE_TEST_RT_WAIT_S").ok()?.parse().ok()?))
+}
+
+/// Proof that the system's rtkit has no place left for this user, in words, else `None`. Beside its burst limit rtkit
+/// lets a user have 15 processes and 25 threads raised at a time (`processes-per-user-max`, `threads-per-user-max`),
+/// and a desktop session can hold most of them for good, so a new process is refused until one ends, whatever the
+/// player does. A process of ours that holds no place is refused as busy at every ask for longer than the burst window:
+/// a burst is over by then, and any other answer means a place was free. It never takes one itself: rtkit raises only a
+/// process with a bounded `RLIMIT_RTTIME`, which it hasn't, and says so (EPERM) only past the limits.
+pub fn rtkit_full() -> Option<String> {
+    rtkit_full_at(&zbus::blocking::Connection::system().ok()?, short_wait().unwrap_or(Duration::from_secs(21)))
+}
+
+fn rtkit_full_at(bus: &zbus::blocking::Connection, window: Duration) -> Option<String> {
+    let mut idle = Command::new("sleep");
+    idle.arg("120");
+    die_with_parent(&mut idle);
+    let mut idle = idle.spawn().ok()?;
+    let pid = u64::from(idle.id());
+    let t = Instant::now();
+    let mut asks = 0;
+    let full = loop {
+        let m = "MakeThreadRealtimeWithPID";
+        let busy = match bus.call_method(Some(RTKIT_NAME), RTKIT_PATH, Some(RTKIT_NAME), m, &(pid, pid, 1u32)) {
+            Err(e) => is_busy(&e),
+            Ok(_) => false,
+        };
+        asks += 1;
+        if !busy {
+            break false;
+        }
+        if t.elapsed() > window {
+            break true;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    };
+    let _ = idle.kill();
+    let _ = idle.wait();
+    let why = format!(
+        "the system's rtkit has no real-time place free for this user: a process holding none was refused {asks} times \
+         over {:.0} s, past its burst window ({} of the user's processes hold one)",
+        t.elapsed().as_secs_f64(),
+        raised_processes()
+    );
+    full.then_some(why)
+}
+
+/// This user's processes with a thread real-time or at a negative nice level: what rtkit's limits count.
+fn raised_processes() -> usize {
+    use std::os::unix::fs::MetadataExt;
+    let me = unsafe { libc::getuid() };
+    let raised = |task: &Path| {
+        let nice = std::fs::read_to_string(task.join("stat"))
+            .ok()
+            .and_then(|s| s.rsplit_once(')')?.1.split_whitespace().nth(16)?.parse::<i32>().ok());
+        matches!(stat_policy(task), Some("rr" | "fifo")) || nice.is_some_and(|n| n < 0)
+    };
+    std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|p| p.file_name().to_string_lossy().parse::<u32>().is_ok())
+        .filter(|p| p.metadata().is_ok_and(|m| m.uid() == me))
+        .filter(|p| {
+            std::fs::read_dir(p.path().join("task")).into_iter().flatten().flatten().any(|t| raised(&t.path()))
+        })
+        .count()
+}
+
+/// `what` can't get real-time: skip the calling test by name (`common::skip_for_load`: the run is INCOMPLETE, never a
+/// pass) when rtkit's own answers prove the machine has none to give: process `pid` asked for its graph threads as it
+/// should and was answered busy ([`FakeRtkit::busy_for`], through `rtkit` handing on), and [`rtkit_full`]. `Err` = the
+/// test goes on and judges, with what was found: `pid` never asked, asked wrongly or was refused for something else, a
+/// place was free, or a skip can't be recorded (a retry, a bare `cargo nextest run`).
+pub fn skip_for_full_rtkit(what: &str, rtkit: &FakeRtkit, pid: u32) -> Result<(), String> {
+    rtkit.busy_for(pid)?;
+    let why = rtkit_full().ok_or("rtkit had a place free: its limits don't explain it")?;
+    let test = std::thread::current().name().unwrap_or("?").to_string();
+    if super::skip_for_load(&test, &format!("{what}: {why}")) { Ok(()) } else { Err(why) }
+}
+
+/// Whether the last request for each of `pid`'s graph threads `off` (still SCHED_OTHER) was one rtkit would grant with a
+/// place free, answered busy by the system's rtkit; else what was wrong.
+pub fn refused_as_busy(requests: &[RtRequest], pid: u32, off: &[u32]) -> Result<(), String> {
+    if off.is_empty() {
+        return Err(format!("no graph thread of {pid} is without real-time"));
+    }
+    for tid in off {
+        let last = requests.iter().rfind(|r| {
+            r.method == "MakeThreadRealtimeWithPID" && r.pid == u64::from(pid) && r.tid == u64::from(*tid)
+        });
+        match last {
+            None => return Err(format!("{pid} never asked rtkit for its graph thread {tid}")),
+            Some(r) if !r.proper => return Err(format!("{pid} asked rtkit wrongly for its graph thread {tid}: {r:?}")),
+            Some(r) if !r.system_busy => {
+                return Err(format!("the system's rtkit didn't refuse {pid}'s graph thread {tid} as busy: {r:?}"));
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(())
+}
 
 /// A graph thread's policy once it has one: `module-rt` sets it through rtkit (a D-Bus round
 /// trip) just after the thread starts, so `other` is only final after a moment.
@@ -227,14 +354,14 @@ pub fn settled_policy(mut read: impl FnMut() -> Option<&'static str>) -> Option<
 }
 
 /// Whether to start `what` again for a real-time thread: it runs `other` (rtkit refused it), rtkit
-/// runs on this machine (without it nothing would ever change), and `since` is under [`RT_WAIT`]
+/// runs on this machine (without it nothing would ever change), and `since` is under [`rt_wait`]
 /// ago. Waits a moment first (the burst window frees up by itself). Prints each refusal.
 pub fn rt_refused_retry(what: &str, policy: Option<&'static str>, since: Instant) -> bool {
     if policy != Some("other") || !rtkit_running() {
         return false;
     }
-    if since.elapsed() >= RT_WAIT {
-        println!("{what} is still not real-time after {RT_WAIT:?} (rtkit refusing): going on without");
+    if since.elapsed() >= rt_wait() {
+        println!("{what} is still not real-time after {:?} (rtkit refusing): going on without", rt_wait());
         return false;
     }
     println!(
@@ -280,7 +407,7 @@ pub fn data_loop_policies(pid: u32) -> Vec<(u32, &'static str)> {
 /// player does when rtkit refuses (`tests/api.rs` `*_refused_real_time_asks_rtkit_again`). A child
 /// spawned with [`FakeRtkit::env`] (the player, and so its scene workers) asks it instead of the
 /// system's rtkit, through `module-rt` and the player's own watcher alike. While
-/// [`FakeRtkit::refuse`] is on it refuses every request, as rtkit does past its burst limit;
+/// [`FakeRtkit::refuse`] is on it refuses every request, as rtkit does past any of its limits;
 /// otherwise it hands the request on to the system's rtkit (one request, as any graph client
 /// makes), so a grant is a real SCHED_RR read off `/proc`: this user can't set one itself
 /// (`RLIMIT_RTPRIO` 0). A refusal here never spends the system's rtkit budget — flooding the real
@@ -333,11 +460,41 @@ pub struct RtRequest {
     pub tid: u64,
     /// The system's rtkit granted it (never while refusing).
     pub granted: bool,
+    /// Handed on, and the system's rtkit answered busy: one of its limits.
+    pub system_busy: bool,
+    /// Nothing else for rtkit to refuse it for (it checks its limits first, so busy alone doesn't say): the priority
+    /// within its maximum, the process's `RLIMIT_RTTIME` within its own.
+    pub proper: bool,
 }
 
 struct RtkitState {
-    refusing: bool,
+    answer: Answer,
     requests: Vec<RtRequest>,
+}
+
+/// What the stand-in says to a request.
+#[derive(Clone, Copy, PartialEq)]
+enum Answer {
+    /// The system's rtkit's own answer.
+    HandOn,
+    /// Refused, in rtkit's words past any of its limits.
+    Busy,
+    /// Refused, in its words for a process whose `RLIMIT_RTTIME` isn't bounded (a place was free).
+    Unbounded,
+}
+
+/// `strerror(EBUSY)`, rtkit's answer past its burst, process and thread limits alike.
+const RTKIT_BUSY: &str = "Device or resource busy";
+
+fn is_busy(e: &zbus::Error) -> bool {
+    matches!(e, zbus::Error::MethodError(_, Some(why), _) if why.contains(RTKIT_BUSY))
+}
+
+/// Process `pid`'s hard `RLIMIT_RTTIME` (us), `None` when unlimited or unreadable.
+fn rttime_max(pid: u64) -> Option<u64> {
+    let limits = std::fs::read_to_string(format!("/proc/{pid}/limits")).ok()?;
+    let line = limits.lines().find(|l| l.starts_with("Max realtime timeout"))?;
+    line.split_whitespace().nth(4)?.parse().ok()
 }
 
 struct RtkitStandIn {
@@ -359,19 +516,23 @@ impl RtkitStandIn {
         method: &'static str,
         pid: u64,
         tid: u64,
+        prio_ok: bool,
         forward: impl FnOnce(&zbus::blocking::Connection) -> zbus::Result<zbus::message::Message>,
     ) -> zbus::fdo::Result<()> {
         // taken on arrival: a slow grant must not push the recorded time past the retry's real gap
         let at = Instant::now();
-        let refusing = self.state.lock().unwrap_or_else(|e| e.into_inner()).refusing;
-        let res = if refusing {
-            Err(zbus::fdo::Error::AccessDenied(
-                "burst limit reached (the tests' stand-in rtkit)".into(),
-            ))
-        } else {
-            forward(&self.real)
+        let answer = self.state.lock().unwrap_or_else(|e| e.into_inner()).answer;
+        let proper = prio_ok && rttime_max(pid).is_some_and(|us| us <= self.rttime as u64);
+        let mut system_busy = false;
+        let res = match answer {
+            Answer::Busy => Err(zbus::fdo::Error::AccessDenied(RTKIT_BUSY.into())),
+            Answer::Unbounded => Err(zbus::fdo::Error::AccessDenied("Operation not permitted".into())),
+            Answer::HandOn => forward(&self.real)
                 .map(|_| ())
-                .map_err(|e| zbus::fdo::Error::AccessDenied(format!("the system's rtkit: {e}")))
+                .map_err(|e| {
+                    system_busy = is_busy(&e);
+                    zbus::fdo::Error::AccessDenied(format!("the system's rtkit: {e}"))
+                }),
         };
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.requests.push(RtRequest {
@@ -380,6 +541,8 @@ impl RtkitStandIn {
             pid,
             tid,
             granted: res.is_ok(),
+            system_busy,
+            proper,
         });
         res
     }
@@ -394,7 +557,8 @@ impl RtkitStandIn {
         thread: u64,
         priority: u32,
     ) -> zbus::fdo::Result<()> {
-        self.ask("MakeThreadRealtimeWithPID", process, thread, |c| {
+        let prio_ok = (1..=self.max_prio).contains(&i32::try_from(priority).unwrap_or(0));
+        self.ask("MakeThreadRealtimeWithPID", process, thread, prio_ok, |c| {
             let m = "MakeThreadRealtimeWithPID";
             c.call_method(Some(RTKIT_NAME), RTKIT_PATH, Some(RTKIT_NAME), m, &(process, thread, priority))
         })
@@ -407,7 +571,7 @@ impl RtkitStandIn {
         thread: u64,
         priority: i32,
     ) -> zbus::fdo::Result<()> {
-        self.ask("MakeThreadHighPriorityWithPID", process, thread, |c| {
+        self.ask("MakeThreadHighPriorityWithPID", process, thread, priority >= self.min_nice, |c| {
             let m = "MakeThreadHighPriorityWithPID";
             c.call_method(Some(RTKIT_NAME), RTKIT_PATH, Some(RTKIT_NAME), m, &(process, thread, priority))
         })
@@ -494,7 +658,7 @@ impl FakeRtkit {
             }
         };
         let state = Arc::new(Mutex::new(RtkitState {
-            refusing: false,
+            answer: Answer::HandOn,
             requests: Vec::new(),
         }));
         let iface = RtkitStandIn {
@@ -529,7 +693,24 @@ impl FakeRtkit {
 
     /// Refuse every request from now on (`true`), or hand each on to the system's rtkit.
     pub fn refuse(&self, on: bool) {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).refusing = on;
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).answer = if on { Answer::Busy } else { Answer::HandOn };
+    }
+
+    /// The system's rtkit answered `pid`'s request for each graph thread still SCHED_OTHER busy ([`refused_as_busy`]).
+    pub fn busy_for(&self, pid: u32) -> Result<(), String> {
+        let off: Vec<u32> =
+            data_loop_policies(pid).into_iter().filter(|(_, p)| *p == "other").map(|(tid, _)| tid).collect();
+        refused_as_busy(&self.requests(), pid, &off)
+    }
+
+    /// Has a place free from now on, but grants nothing: the answer [`rtkit_full`]'s process gets then.
+    pub fn have_place(&self) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).answer = Answer::Unbounded;
+    }
+
+    /// [`rtkit_full`] of this stand-in instead of the system's rtkit.
+    pub fn full(&self, window: Duration) -> Option<String> {
+        rtkit_full_at(&self._conn, window)
     }
 
     pub fn requests(&self) -> Vec<RtRequest> {

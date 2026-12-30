@@ -395,9 +395,14 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       the per-frame work is within budget, but the compositor-update check beside it has no such branch, so a busy
       machine fails it. Give it the same judgement (the compositor's per-frame work within budget → skipped for load by
       name), keeping the failure for real work over budget.
+- [ ] A nightly player run on a desktop session that already holds nearly all of the 15 real-time processes rtkit gives a
+      user ends `PLAYER INCOMPLETE`: the recording tests are skipped by name (`tests/common/pw.rs` `rtkit_full`), and main
+      waits for them. They need up to six places (the private PipeWire, its WirePlumber, the player, two scene workers,
+      `pw-record`). See whether WirePlumber can do without its own in every test (`PrivatePw::without_rt` leaves both
+      daemons' out; it doesn't drive the graph), and check the free places before the run instead of after 45 s a test.
 - [ ] The other scene-sound tests that judge timing or level (the 400 ms of
       `a_radio_turned_on_right_after_the_scene_is_applied_is_heard_at_once`, the scene recording tests) don't check that the worker's sound thread got real-time: when the suite has
-      spent rtkit's budget they judge a SCHED_OTHER stream under load, as the radio test did. Start a refused scene again
+      spent rtkit's budget, or the session holds every place it gives, they judge a SCHED_OTHER stream under load, as the radio test did. Start a refused scene again
       the way it does (`tests/api.rs` `scene_sound_refused_rt`).
 - [ ] Rename the rotation's code identifiers to the UI's labels (`IntervalSeconds` in `Models/CustomPlaylist.cs` and
       the settings → switch-every / minimum play time, …).
