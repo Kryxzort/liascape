@@ -6409,11 +6409,12 @@ app.whenReady().then(async () => {
         for (let n = await nBrowse(), quiet = 0, t = 0; quiet < 600 && t < 6000; t += 100) {
           await sleep(100); const m = await nBrowse(); if (m === n) quiet += 100; else { n = m; quiet = 0; } }
         await p2(`window.__asked = []; return true;`);
-        const row = await wait2(`const r = document.querySelector(".wf-row[data-wf-tag='@favorites']"); if (r) return { off: r.hasAttribute("data-wf-off") };
-          const t = document.querySelector("[data-sortsplit] [data-wf-toggle]"); if (t?.getAttribute("aria-expanded") !== "true") t?.click(); return null;`, 3000);
+        // Browse's own column: the Library's stays mounted, and an earlier cell's open sidebar has closed (and remembered closed) this one
+        const row = await wait2(`const r = document.querySelector("[data-wf-page=browse] .wf-row[data-wf-tag='@favorites']"); if (r) return { off: r.hasAttribute("data-wf-off") };
+          const t = document.querySelector("[data-sortsplit=browse] [data-wf-toggle]"); if (t?.getAttribute("aria-expanded") !== "true") t?.click(); return null;`, 3000);
         if (!row || row.off) return [`the Favourites row ${row ? "reads signed out" : "never showed"} with the stack signed in — proved nothing`];
         await sleep(450);
-        await p2(`document.querySelector('.wf-col:not(.closing) .wf-row[data-wf-tag="@favorites"] [data-seg="inc"]').click(); return true;`);
+        await p2(`document.querySelector('.wf-col[data-wf-page="browse"]:not(.closing) .wf-row[data-wf-tag="@favorites"] [data-seg="inc"]').click(); return true;`);
         const want = J([...FAVS].sort());
         await wait2(`const t = [...document.querySelectorAll(".scroll:not(.lib-scroll) .card:not(.skel-card):not([data-leaving]) [data-title]")].map((e) => e.dataset.title).sort(); return JSON.stringify(t) === ${J(want)};`, 8000);
         await sleep(400);
