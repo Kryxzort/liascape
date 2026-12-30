@@ -755,7 +755,7 @@ public static class ServerHost
         });
         app.MapPost("/library/whitelist", (WhitelistReq r) =>
         {
-            LibraryService.SetWhitelisted(r.Path, r.Value);
+            if (!LibraryService.SetWhitelisted(r.Path, r.Value)) return IndexUnreadable(r.Path);
             Liascape.Player.LiascapePlayerProgram.PushItem(r.Path); // a rotation's skip flag follows
             return Results.Ok();
         });

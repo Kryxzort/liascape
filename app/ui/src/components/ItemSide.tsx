@@ -250,7 +250,8 @@ export function ItemSide({ tab, w, lib, libTargets, hide, clearSel, onRemoved, o
     if (i?.screens && (i.screens[to]?.props ?? false) !== any) patchItem(p, propsAt(i, to, any));
   };
   const showChoice = !!lib && !multi && (each || usedScreens(view).length > 1);
-  const toggleWl = (b: boolean) => { setWl(b); if (lib) api.libraryWhitelist(p, b); };
+  // into the store too: the tick follows its copy (any change of the item, a return to it). Guard: probe-sidebar lib:whitelist
+  const toggleWl = (b: boolean) => { setWl(b); if (!lib) return; patchItem(p, { isWhitelisted: b }, true); track(saveItem(p, api.libraryWhitelist(p, b))); };
 
   // ---- the library copy's notices ----
   // "Clear" on the crash notice: playable again (POST /library/clear-crash; its library-item-changed tells every other page,

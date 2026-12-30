@@ -56,6 +56,8 @@
 //   lib:clearCrash:on|off  s2 marked crashed: a notice block (the section cards' material, a danger stripe, a .mini Clear) in the
 //                        body's 12 px rhythm; Clear → the notice and the whitelist row fade out, what follows glides into their room
 //                        (off: fade only, at once), the index mark and the card's go, s2 plays. Screenshots side-crash-*.png
+//   lib:whitelist        s2 marked crashed, "Keep in playlist despite crash" ticked: still ticked after its volume moves and
+//                        after another item was shown; a tick the backend refuses is said and goes back
 //   lib:clearCrash:multi  s1 and s2 marked crashed, Ctrl-selected with k1: s2's notice reads "2 selected scenes crashed the
 //                        player"; Clear in s2's sidebar lifts both marks (index and cards), the selection stays. Screenshots
 //                        side-crash-multi.png, side-crash-cleared-multi.png
@@ -1806,6 +1808,32 @@ app.whenReady().then(async () => {
         await mv(5, 5); if (mode === "off") await setMotion(true);
         await loadUi();
       }
+      return v;
+    });
+
+    await cell("lib:whitelist", async () => {
+      const v = [], scIdx = path.join(path.dirname(SC[1]), "index.json"), key = path.basename(SC[1]), idx0 = fs.readFileSync(scIdx, "utf8");
+      const writeIdx = (s) => { fs.writeFileSync(scIdx + ".pb", s); fs.renameSync(scIdx + ".pb", scIdx); };
+      const ticked = () => page(`return m.side()?.querySelector(".side-wl input")?.checked ?? null;`);
+      const tick = () => page(`m.side().querySelector(".side-wl input").click(); await m.sleep(500);`);
+      try {
+        const j = JSON.parse(idx0); j[key] = { ...(j[key] || {}), crashed: true, whitelist: false }; writeIdx(JSON.stringify(j));
+        await setSettings({ allowScenes: true });
+        await loadUi(); await page(`await m.closeAll(); await m.openSide("s2"); await m.sleep(400);`);
+        if (await ticked() !== false) return [`s2 marked crashed: its whitelist tick reads ${await ticked()}: proved nothing`];
+        await tick();
+        if (!JSON.parse(fs.readFileSync(scIdx, "utf8"))[key]?.whitelist) return ["the tick wasn't saved: proved nothing"];
+        await page(`m.setValue(m.sideRow("volume").querySelector("input[type=range]"), 41); await m.sleep(700);`);
+        if (await ticked() !== true) v.push("ticked, then the volume moved: the tick is gone");
+        await page(`await m.openSide("k3"); await m.sleep(400); await m.openSide("s2"); await m.sleep(400);`);
+        if (await ticked() !== true) v.push("ticked, then another item and back: the tick is gone");
+        await page(`const f = window.fetch; window.fetch = (u, o) => String(u).split("?")[0].endsWith("/library/whitelist")
+          ? Promise.resolve(new Response('{"error":"Not saved: a test"}', { status: 409, headers: { "Content-Type": "application/json" } })) : f(u, o);`);
+        await tick(); await sleep(700);
+        const said = await js(`document.querySelector(".err-modal .err-text")?.textContent ?? null`);
+        if (said !== "Not saved: a test") v.push(`a refused tick: the error modal says ${JSON.stringify(said)}`);
+        if (await ticked() !== true) v.push("a refused untick stays unticked");
+      } finally { writeIdx(idx0); await setSettings({ allowScenes: false }); await loadUi(); }
       return v;
     });
 

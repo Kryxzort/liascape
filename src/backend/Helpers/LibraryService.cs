@@ -236,7 +236,8 @@ public static class LibraryService
         return null;
     }
 
-    public static void SetWhitelisted(string mediaPath, bool whitelisted) =>
+    // false: not saved, the index can't be read
+    public static bool SetWhitelisted(string mediaPath, bool whitelisted) =>
         LibraryStore.SetMeta(mediaPath, m => m.Whitelist = whitelisted);
 
     // false: the mark isn't saved (the index couldn't be read or written, or the library is away); it holds for this run.
