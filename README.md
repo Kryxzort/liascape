@@ -174,8 +174,9 @@ inputs.liascape.url = "github:Kryxzort/liascape";
 environment.systemPackages = [ inputs.liascape.packages.${pkgs.system}.default ];
 ```
 
-To build it by hand instead, `nix develop` in the cloned repo gives you a shell with every build dependency, and
-`bash scripts/install.sh` builds from there.
+To install from a clone instead (your own changes, say), run `nix profile install .` in it; `git add` new files first, or
+Nix doesn't see them. `scripts/install.sh` isn't for NixOS. To work on the code, `nix develop` gives you a shell with every
+build dependency.
 
 </details>
 
@@ -208,7 +209,7 @@ sudo apt install build-essential pkg-config cargo rustc libclang-dev libwayland-
   libxkbcommon-dev pulseaudio-utils dotnet-sdk-10.0 nodejs npm
 ```
 
-Liascape needs Rust 1.88 and Node.js 22.12, or newer. If your release's `rustc` is older, install Rust with [rustup](https://rustup.rs) instead; if its `nodejs` is, get Node.js from [nodejs.org](https://nodejs.org/en/download).
+Liascape needs Rust 1.89 and Node.js 22.12, or newer. If your release's `rustc` is older, install Rust with [rustup](https://rustup.rs) instead; if its `nodejs` is, get Node.js from [nodejs.org](https://nodejs.org/en/download).
 
 There's no Electron package here, so the install script brings Liascape's own copy of Electron 45 (about 300 MB), the
 way Discord and VS Code bring theirs. If you already have an `electron45` binary on your `PATH`, it uses that instead.
@@ -246,8 +247,8 @@ bash scripts/install.sh
 ```
 
 This installs the `liascape` command to `~/.local/bin` with a desktop entry, so make sure `~/.local/bin` is on your
-`PATH`. If a build package is missing, the script stops and prints the exact line to install it (it doesn't check for
-.NET and Node.js, so install those first). Run it again to update.
+`PATH`. If a build package is missing, the script stops and prints the exact line to install it, and it says so if your
+Rust or Node.js is too old (it doesn't check for .NET, so install that first). Run it again to update.
 
 [contribution, issues and license section not written yet]
 

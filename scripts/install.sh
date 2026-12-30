@@ -98,6 +98,35 @@ MSG
   exit 1
 fi
 
+# Too old a toolchain fails minutes in, with an error about the code: refuse it here. Each number has one home: Rust's
+# `rust-version` in the crates' Cargo.toml, Node's what the locked Electron's npm package asks for (it covers the UI's
+# tools too). Guard: scripts/test-electron-bundle.sh
+at_least() { [ "$(printf '%s\n' "$1" "$2" | sort -V | head -n1)" = "$1" ]; }  # at_least <wanted> <found>
+want_rust="$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' "$ROOT/src/player/Cargo.toml" "$ROOT/src/tray/Cargo.toml" | sort -V | tail -n1)"
+have_rust="$(rustc --version 2>/dev/null | cut -d' ' -f2 || true)"
+if ! at_least "$want_rust" "${have_rust:-0}"; then
+  cat >&2 <<MSG
+ERROR: Rust ${have_rust:-(rustc --version failed)} found, Liascape needs $want_rust or newer
+  Get a newer one with rustup (https://rustup.rs; already on it: 'rustup update') and re-run.
+MSG
+  exit 1
+fi
+
+echo "==> checking Node.js (node/npm — build the UI)"
+want_node="$(sed -n '/^    "node_modules\/electron": {$/,/^    }/s/^ *"node": ">= *\([0-9.]*\)"$/\1/p' "$ROOT/app/shell/package-lock.json")"
+[ -n "$want_node" ] || { echo "ERROR: app/shell/package-lock.json doesn't say which Node.js its Electron needs" >&2; exit 1; }
+have_node="$(node --version 2>/dev/null || true)"; have_node="${have_node#v}"
+if ! at_least "$want_node" "${have_node:-0}" || ! command -v npm >/dev/null 2>&1; then
+  if [ -z "$have_node" ]; then found="no Node.js"
+  elif command -v npm >/dev/null 2>&1; then found="Node.js $have_node"
+  else found="Node.js $have_node without npm"; fi
+  cat >&2 <<MSG
+ERROR: $found found, Liascape needs Node.js $want_node or newer, with npm
+  Install your distro's nodejs and npm; if they are older, get Node.js from https://nodejs.org/en/download and re-run.
+MSG
+  exit 1
+fi
+
 # liascape-player (Rust) links libmpv, wayland-client/-egl, EGL and PipeWire (its crates find them with pkg-config), links
 # through cc and runs bindgen (needs libclang); its quick switcher (liascape-switcher) adds xkbcommon and fontconfig.
 # Preflight exactly that and fail loudly with a fix, before any build/publish side effect below.

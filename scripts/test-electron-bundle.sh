@@ -5,13 +5,16 @@
 #             stub when one is there, LIASCAPE_ELECTRON when set, nothing with LIASCAPE_BUNDLE_ELECTRON=0; a stub plain
 #             `electron` counts only when it reports the lockfile's major (another major, or one that exits non-zero,
 #             bundles, and the dry-run says why).
+#  versions:  install.sh refuses a Rust or Node.js older than it needs before anything is built, saying what it found, what
+#             it needs and where to get it; the oldest ones that will do pass on to the next check (stub rustc / node /
+#             pkg-config: no build can start). The numbers README.md names are the ones it checks.
 #  bundled:   PATH stripped of every electron / electron45, LIASCAPE_ELECTRON unset: the install step puts the lockfile's
 #             Electron in <prefix>/lib/liascape/electron/ (a stale file planted there first is gone), and the installed
 #             launcher starts that binary (ELECTRON_RUN_AS_NODE on a stub shell: it prints its version and path, no window),
 #             also with a stub plain `electron` (another major, installed later) on PATH.
 #  system:    a stub `electron45` on PATH: the install step bundles nothing and removes the copy a previous install left,
 #             and the launcher runs the stub.
-# Only the Electron step of install.sh runs (scripts/electron-bundle.sh, the one install.sh calls), not the full build.
+# Only the checks and the Electron step of install.sh run (scripts/electron-bundle.sh, the one install.sh calls), not the build.
 # npm ci runs in a temp copy of app/shell's package.json + lockfile, with the user's npm and Electron download caches
 # (a cached zip: no download). On NixOS the npm prebuilt can't find its libs, so the test alone runs it through nix-ld
 # with nixpkgs' libs; a NixOS install never takes this path (the flake brings its own Electron).
@@ -88,6 +91,40 @@ out=$(run "$STRIPPED" env LIASCAPE_ELECTRON=/opt/e/electron bash "$ROOT/scripts/
 check "LIASCAPE_ELECTRON set → that one, nothing bundled" grep -q "Electron: LIASCAPE_ELECTRON=/opt/e/electron, not bundled" <<< "$out"
 out=$(run "$STRIPPED" env LIASCAPE_BUNDLE_ELECTRON=0 bash "$ROOT/scripts/install.sh" --dry-run 2>&1)
 check "LIASCAPE_BUNDLE_ELECTRON=0 → nothing bundled" grep -q "Electron: not bundled (LIASCAPE_BUNDLE_ELECTRON=0)" <<< "$out"
+
+echo "== Rust and Node.js versions"
+RUST=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' "$ROOT/src/player/Cargo.toml")
+NODE=$(node -p 'require(process.argv[1]).packages["node_modules/electron"].engines.node.replace(/^>= */, "")' "$ROOT/app/shell/package-lock.json")
+check "both crates name one Rust version ($RUST)" [ -n "$RUST" -a "$RUST" = "$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' "$ROOT/src/tray/Cargo.toml")" ]
+check "README.md names the versions install.sh checks" grep -qF "Liascape needs Rust $RUST and Node.js ${NODE%.0}, or newer." "$ROOT/README.md"
+# the build tools as stubs: any that runs leaves a line in $T/built; pkg-config finds nothing, so an install that passes
+# the version checks stops at the next one
+V="$T/versions"; mkdir -p "$V"
+for t in cargo npm dotnet; do printf '#!/bin/sh\necho "%s $*" >> "%s"\nexit 1\n' "$t" "$T/built" > "$V/$t"; done
+printf '#!/bin/sh\nexit 1\n' > "$V/pkg-config"
+printf '#!/bin/sh\necho "rustc $STUB_RUST (0000000 2025-01-01)"\n' > "$V/rustc"
+printf '#!/bin/sh\n[ "$1" = --version ] && { echo "v$STUB_NODE"; exit; }\nexec "%s" "$@"\n' "$(command -v node)" > "$V/node"
+chmod 755 "$V"/*
+versions() {  # versions <rust> <node>: install.sh with those; its output in $out, its exit code in $rc
+  out=$(run "$V:$STRIPPED" env -u DESTDIR -u LIBEXECDIR PREFIX="$T/never" STUB_RUST="$1" STUB_NODE="$2" bash "$ROOT/scripts/install.sh" 2>&1); rc=$?
+  echo "$out" > "$T/versions-$1-$2.txt"
+}
+untouched() { [ "$rc" = 1 ] && [ ! -e "$T/built" ] && [ ! -e "$T/never" ]; }
+said() { grep -qF "$1" <<< "$out"; }
+NEXT="ERROR: missing native build dependencies:"
+versions 1.87.0 "$NODE"
+check "Rust 1.87.0 → refused, nothing built" untouched
+check "… saying what it found and needs" said "ERROR: Rust 1.87.0 found, Liascape needs $RUST or newer"
+check "… and where to get it" said "https://rustup.rs"
+versions "$RUST.0" 20.19.2
+check "Node.js 20.19.2 → refused, nothing built" untouched
+check "… saying what it found and needs" said "ERROR: Node.js 20.19.2 found, Liascape needs Node.js $NODE or newer"
+check "… and where to get it" said "https://nodejs.org"
+versions "$RUST.0" "$NODE"
+check "Rust $RUST.0 and Node.js $NODE → on to the next check" said "$NEXT"
+versions 1.100.0-nightly 100.0.0
+check "Rust 1.100.0-nightly and Node.js 100.0.0 → on to the next check" said "$NEXT"
+check "no build tool ran" [ ! -e "$T/built" ]
 
 # a prefix with the installed launcher and a stub shell (main.js prints which Electron runs it)
 P="$T/prefix"; LIB="$P/lib/liascape"

@@ -2,6 +2,9 @@
 name = "liascape-tray"
 version = "0.1.0"
 edition = "2024"
+# the oldest Rust that builds it (the locked uuid asks for it): scripts/install.sh checks it first, and README.md names it.
+# Both crates say the same. Guard: scripts/test-electron-bundle.sh
+rust-version = "1.89"
 license = "GPL-3.0-or-later"
 description = "liascape-tray — Liascape's tray icon: a StatusNotifierItem with a dbusmenu, driving the backend's API"
 
