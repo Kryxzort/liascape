@@ -153,6 +153,7 @@ cleanup() {
   for p in $PWP; do kill -9 "$p" 2>/dev/null; done   # the auto-mute section's private audio daemons
   [ -n "${FMP:-}" ] && kill "$FMP" 2>/dev/null
   [ -n "${DBP:-}" ] && kill "$DBP" 2>/dev/null
+  [ -n "${TAP:-}" ] && kill "$TAP" 2>/dev/null
   for p in ${FH1:-} ${FH2:-}; do kill "$p" 2>/dev/null; done   # the stand-in compositors
   lp_tmp_done "$T" liascape-it- "$rc"
 }
@@ -336,6 +337,7 @@ PE=$(curl -sf -m 5 "$U/player-engine"); echo "player-engine: $PE"
 [ "$(echo "$PE" | jq -r .available)" = true ] || { echo "ABORT: the backend's liascape-player isn't available"; exit 1; }
 
 # Helpers more than one section uses (here, so `LIASCAPE_IT_ONLY` can skip the sections that once defined them)
+sf_raw() { jq "$1" "$XDG_CONFIG_HOME/liascape/settings.json" > "$T/sf0.json" && mv "$T/sf0.json" "$XDG_CONFIG_HOME/liascape/settings.json"; }
 LIB=$XDG_DATA_HOME/liascape/library
 # Synthetic scene items the way liascape-player's tests write them (tests/common::synthetic_scene): a workshop item
 # folder with project.json type scene + scene.pkg + preview.png + liascape-synthetic.json (the worker's synthetic
@@ -483,7 +485,6 @@ echo "== normalization: a target of 0 plays at its fixed gain; one below −70 i
 # A target of 0 (the Settings control's top end) is valid for that gain; loudnorm refused it and
 # mpv then played the video with no audio at all. The player survives any af mpv can't build (falls back to its chain
 # without it, re-selects the audio track, reports `source.rejected`).
-sf_raw() { jq "$1" "$XDG_CONFIG_HOME/liascape/settings.json" > "$T/sf0.json" && mv "$T/sf0.json" "$XDG_CONFIG_HOME/liascape/settings.json"; }
 src_probe() { ctl probe '{"name":"sources"}' | jq -c --arg id "$1" '.sources[] | select(.id==$id) | {ao: .mpv_current_ao, refused: .af_refused}'; }
 refused_seen() { ctl logs '{"kind_prefix":"source.rejected","limit":1000}' | jq -e --arg id "$1" '[.events[] | select(.id==$id and .prop=="af")] | length >= 1' >/dev/null; }
 ao_up() { src_probe "$1" | jq -e '.ao == "null"' >/dev/null; }
@@ -3992,6 +3993,111 @@ backend_down; backend_up backend-screens10.log; waitfor $WAIT eval '[ -n "$(scr_
 w="timer 430000 1000000 false 90000 resume rotate false fade 500 frozen"
 glob '.GlobalIntervalSeconds = 430' "$o" "$w" "the app restarted, then \"Switch every\" → $S2's, All's on its own"
 [ "$(still)" = "$st0" ] && ok "…still no switch, the same sources" || bad "switches, commits, sources [$st0] → [$(still)]"
+echo "== screens: playlist settings saved while the player restarts"
+# The player is away (as in an upgrade, for as long as the saves take), they are saved, it comes back with the rotations its
+# snapshot has, on the old values: each gets what is saved now (Player/PlayerProgram.cs Reapply, Reconcile), as a live
+# edit: no switch, the countdown goes on. The programs are first ones this backend didn't load, then its own.
+compared() { tail -n +"$((mark + 1))" "$ALOG" | grep -o 'program: prog:.* compared with what is saved .*'; }   # the line names the process: the log drops a repeat within 10 s
+is_compared() { [ "$(compared | grep -c .)" -ge 2 ]; }
+clock_of() { ctl state | jq -r --arg id "$1" '[.programs[]? | select(.id==$id) | "\(.played_ms | floor) \(.remaining_ms | floor)"][0] // "-1 -1"'; }
+away() { sleep 1; quit_player; [ -z "$(comp_pid)" ] || bad "precondition: a player still answers"; }
+back() {   # $1 = its log, $2, $3 = what All's and $S2's programs then run, $4 = what
+  [ -z "$(comp_pid)" ] || bad "$4: a player answered while they were saved: proved nothing"
+  serve_player "$1" -- --headless --outputs "$MONITORS" --clock real --ao null --restore
+  waitfor 20000 rots_are "$2" "$3" && ok "$4" || bad "$4: All's [$(rot prog:main)] (want [$2]), $S2's [$(rot "$P2")] (want [$3])"
+  waitfor $WAIT v_are "$A" "$Bc" && [ "$(nsch)" = 0 ] && ok "…no switch, a and b still" || bad "$4: $(vs), $(nsch) switches"
+}
+# $1 = program, $2 = its clock before, $3, $4 = its interval before and now (ms): the play time went on, the countdown's share too
+counts_on() {
+  local p0 r0 p1 r1; read -r p0 r0 <<< "$2"; read -r p1 r1 <<< "$(clock_of "$1")"
+  [ "$p0" -gt 0 ] && [ "$p1" -ge "$p0" ] && [ "$r1" -gt 0 ] && [ $(( r1 * ($3 / 1000) )) -le $(( r0 * ($4 / 1000) + $4 )) ] \
+    && ok "…$1's countdown goes on (played $p0 → $p1 ms, left $r0 of $3 → $r1 of $4)" || bad "$1's clock: played $p0 → $p1 ms, left $r0 of $3 → $r1 of $4"
+}
+mark=$(wc -l < "$ALOG"); away; ca=$(clock_of prog:main)
+[ "$ca" = "-1 -1" ] || bad "precondition: the player is away, its clock [$ca]"
+back serve-gap1.log "$o" "$w" "nothing saved meanwhile → both as they were"
+waitfor $WAIT is_compared && ! compared | grep -qv 'nothing differs$' && ok "…compared with what is saved, nothing sent" || bad "nothing saved, yet: $(compared | tr '\n' ';')"
+ca=$(clock_of prog:main); cb=$(clock_of "$P2"); away
+v0=$(curl -sf -m 5 "$U/settings" | jq .volume); setting '.GlobalIntervalSeconds = 300'; setting '.GlobalIntervalSeconds = 420 | .Volume = 37'
+post /playlist/state "$(curl -sf -m 5 "$U/playlist/state" | jq -c --arg d "$D" '{videoPaths: (.videoPaths + [$d]), settings: {intervalSeconds: 690}}')" >/dev/null
+post /mute '{"value":true,"user":true}' >/dev/null
+o="timer 690000 0 false 80000 start_over rotate true circle 350 frozen"; w="timer 420000 1000000 false 90000 resume rotate false fade 500 frozen"
+back serve-gap2.log "$o" "$w" "the app restarted since the Play; \"Switch every\" saved twice, All's own once → the last ones"
+g37=$(dB 37)
+gains() { near "$(ctl get '{"path":"prog:main.defaults"}' | jq '.value["gain.user"]')" "$g37" 0.01 && [ "$(ctl get '{"path":"prog:main.items"}' | jq -r '.value[-1].path')" = "$D" ]; }
+mutes_are() { near "$(ctl get '{"path":"prog:main.defaults"}' | jq '.value["gain.mute"]')" "$1" && near "$(ctl get "{\"path\":\"$P2.defaults\"}" | jq '.value["gain.mute"]')" "$1"; }
+waitfor 5000 mutes_are -96 && ok "…muted meanwhile → both rotations' next wallpapers start muted" || bad "muted meanwhile: a next wallpaper would be heard"
+waitfor 5000 gains && ok "…All's list and the volume its next wallpapers start with too" \
+  || bad "All's items $(ctl get '{"path":"prog:main.items"}' | jq -c '[.value[]?.path]'), defaults $(ctl get '{"path":"prog:main.defaults"}' | jq -c .value) (want d last, gain.user $g37)"
+counts_on prog:main "$ca" 700000 690000; counts_on "$P2" "$cb" 430000 420000
+setting ".Volume = $v0"
+away; post /mute '{"value":false,"user":true}' >/dev/null
+back serve-gap2b.log "$o" "$w" "the same, unmuted meanwhile"
+waitfor 5000 mutes_are 0 && ok "…both rotations' next wallpapers are heard again" || bad "unmuted meanwhile: a next wallpaper would be silent"
+# an app opened while the last one's playlists play: the first player it meets gets what was saved before (LiascapePlayerProgram
+# FirstMet), what plays as well as the next. Its requests go through a tap that writes each down.
+cat > "$T/tap.py" <<'PY'
+import os, socket, sys, threading
+real, tap, log = sys.argv[1:]
+out = open(log, "ab", buffering=0)
+if os.path.exists(tap): os.remove(tap)
+srv = socket.socket(socket.AF_UNIX); srv.bind(tap); srv.listen(32)
+def pump(src, dst, keep):
+    line = b""
+    try:
+        while data := src.recv(65536):
+            if keep:
+                *done, line = (line + data).split(b"\n")
+                for d in done: out.write(d + b"\n")
+            dst.sendall(data)
+    except OSError: pass
+    for s in (src, dst):
+        try: s.shutdown(socket.SHUT_RDWR)
+        except OSError: pass
+while True:
+    c, _ = srv.accept(); r = socket.socket(socket.AF_UNIX)
+    try: r.connect(real)
+    except OSError: c.close(); continue
+    threading.Thread(target=pump, args=(c, r, True), daemon=True).start(); threading.Thread(target=pump, args=(r, c, False), daemon=True).start()
+PY
+# the paths of the volumes, playlist values and player-wide settings the app set since it opened; not the scenes' VRAM cap,
+# which every app sets once more as it learns the card's total (PlayerStatus.NoteVramTotal)
+app_sent() { jq -rR 'fromjson? | select(.cmd == "set" or .cmd == "animate") | .args.path' "$T/tap.log" | grep -E '\.gain\.|^prog:|^player\.(pause_when_covered|scene_|vram_)' | grep -v '^player\.scene_vram_limit_mib$' | sort -u | tr '\n' ' '; }
+open_tapped() {   # $1 = its log, $2 = what is saved before it opens
+  backend_down; sf_raw "$2"; : > "$T/tap.log"; mark=$(wc -l < "$ALOG")
+  LIASCAPE_PLAYER_SOCKET=$T/tap.sock backend_up "$1"
+  waitfor $WAIT is_compared || bad "$1: the app opened, its playlists never compared: $(compared | tr '\n' ';')"
+  sleep 1   # the window: nothing more may follow
+  [ "$(jq -rR 'fromjson? | .cmd' "$T/tap.log" | grep -c '^hello$')" -gt 0 ] || bad "$1: nothing went through the tap: proved nothing"
+}
+vol_on() { near "$(oget "$(src_on VIRTUAL-1).gain.user")" "$1" && near "$(ctl get '{"path":"prog:main.defaults"}' | jq '.value["gain.user"]')" "$1"; }
+python3 "$T/tap.py" "$XDG_RUNTIME_DIR/liascape/liascape-player.sock" "$T/tap.sock" "$T/tap.log" & TAP=$!
+waitfor 5000 test -S "$T/tap.sock" || bad "precondition: no tap"
+st0=$(still); open_tapped backend-screens11.log .
+[ -z "$(app_sent)" ] && [ "$(still)" = "$st0" ] && ok "the app opened again, nothing differs → no volume, playlist value or player setting sent" || bad "nothing differs, yet: sent $(app_sent), [$st0] → [$(still)]"
+vol_on "$(dB 41)" && bad "precondition: the volume is 41 already: proves nothing"
+cov0=$(oget player.pause_when_covered); cov=fullscreen; [ "$cov0" = fullscreen ] && cov=maximized
+open_tapped backend-screens12.log ".Volume = 41 | .GlobalIntervalSeconds = 425 | .PauseWhenCovered = \"$cov\""; w="timer 425000 1000000 false 90000 resume rotate false fade 500 frozen"
+waitfor 5000 vol_on "$(dB 41)" && ok "a volume saved before the app met the player → what plays and the next wallpapers" \
+  || bad "the volume saved before: plays $(oget "$(src_on VIRTUAL-1).gain.user"), next $(ctl get '{"path":"prog:main.defaults"}' | jq '.value["gain.user"]') (want $(dB 41))"
+waitfor 5000 rots_are "$o" "$w" && ok "…and \"Switch every\" → $S2's, All's on its own" || bad "\"Switch every\" saved before: All's [$(rot prog:main)] (want [$o]), $S2's [$(rot "$P2")] (want [$w])"
+waitfor 5000 eval '[ "$(oget player.pause_when_covered)" = "$cov" ]' && ok "…and \"Pause behind windows\"" || bad "\"Pause behind windows\" saved before: $(oget player.pause_when_covered) (want $cov)"
+[ "$(still)" = "$st0" ] && ok "…no switch, the same sources" || bad "switches, commits, sources [$st0] → [$(still)]"
+backend_down; kill "$TAP"; wait "$TAP" 2>/dev/null; TAP=""; backend_up backend-screens13.log; waitfor $WAIT eval '[ -n "$(scr_on VIRTUAL-2)" ]' || bad "precondition: the app opened without the tap, no VIRTUAL-2"
+setting ".Volume = $v0 | .PauseWhenCovered = \"$cov0\""
+# this backend's own programs, paused; $S2's list and order too
+post /playlist/play "{\"paths\":[\"$A\",\"$C\"],\"settings\":{\"overrideGlobalSettings\":false}}" >/dev/null; waitfor $WAIT v_are "$A" "$A" || bad "precondition: [a, c] on All → $(vs)"
+post /playlist/play "{\"paths\":[\"$Bc\",\"$C\"],\"settings\":{\"overrideGlobalSettings\":false},\"screen\":\"$S2\"}" >/dev/null; waitfor $WAIT v_are "$A" "$Bc" || bad "precondition: [b, c] on $S2 → $(vs)"
+post /pause '{}' >/dev/null; is_paused() { [ "$(oget player.paused)" = true ]; }; waitfor $WAIT is_paused || bad "precondition: paused"
+away; setting '.GlobalIntervalSeconds = 410 | .GlobalPlaylistStart = "start_over"'
+post "/playlist/state?screen=$S2" "{\"videoPaths\":[\"$Bc\",\"$C\",\"$A\"],\"settings\":{\"order\":1}}" >/dev/null
+w="timer 410000 1000000 false 90000 start_over rotate false fade 500 frozen"
+back serve-gap3.log "$w" "$w" "a Play of this app, paused → both take them"
+is_paused && ok "…and stay paused" || bad "after the restart: paused $(oget player.paused)"
+list_of() { echo "$(oget "$P2.order") $(ctl get "{\"path\":\"$P2.items\"}" 2>/dev/null | jq '.value | length')"; }
+waitfor 3000 eval '[ "$(list_of)" = "shuffle 3" ]' && ok "…$S2's list and order as they were edited meanwhile" \
+  || bad "$S2's order and number of items: $(list_of) (want shuffle 3)"
+post /pause '{}' >/dev/null; post "/playlist/state?screen=$S2" '{"settings":{"order":0}}' >/dev/null
 post /playlist/state '{"settings":{"overrideGlobalSettings":false}}' >/dev/null
 stop_now; post /settings "$kept" >/dev/null
 echo "== screens: a scene that breaks in a screen's own playlist"

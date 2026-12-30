@@ -73,7 +73,9 @@ The semantics are the rule's; the player's `recipes/program/` runs them (`docs/p
   `name:<saved name>` | `bar` (a screen's own: `bar:<id>`), `while_parked` from `RotateWhileParked`. `PlayerProgram` holds one
   program's mirror and model (`All`, `For(id)`); its `outputs` go only into `create` (fixed there).
 - **Live edits** are coalescible sets diffed prev → now (`ApplyChange`: a settings save on every running program, a bar's
-  save on its own). Every resolver pass feeds the next B (`PushDefaults`, `PushItems`; nothing sent when nothing changed).
+  save on its own); what no diff shows (saved while the player was away, two saves at once) is the player's props compared
+  with what is saved (`Reconcile`, `Reapply`, `FirstMet`). A missed edit of the list is sent only to a program holding the
+  bar's items from before it, under the bar's key: a replayed session or another playlist keeps its own. Every resolver pass feeds the next B (`PushDefaults`, `PushItems`; nothing sent when nothing changed).
 - **Mirror:** `program.` events → `IsActive`, `CurrentPath`; seeded by `Sync` at serve start and after a restart,
   or on the queue's worker before a one-shot CLI process's first push (`Unseeded`).
 

@@ -80,6 +80,7 @@ public static class LiascapePlayerSelfTest
             ScreenLayoutAssertions(fails);
             StopScopeAssertions(fails);
             VramHelloRaceAssertions(fails);
+            RestartedSettingsAssertions(fails);
             PlaylistMoveAssertions(fails);
             if (fails.Count == 0) QueueDepthAssertions(fails);
             if (fails.Count == 0) VramCapRaceAssertions(fails);
@@ -3084,7 +3085,7 @@ public static class LiascapePlayerSelfTest
         public void Dispose() { try { _l.Dispose(); } catch { } try { File.Delete(Path); } catch { } }
     }
 
-    // A player stand-in for the program's commands: it keeps one program (its key and items), records every request, and
+    // A player stand-in for the program's commands: it keeps one program (its key, items and other props), records every request, and
     // refuses (`Refuse`) or answers late (`DelayMs`), by "<cmd>", or "set:<path>" / "get:<path>", the ones a check names.
     private sealed class ProgramPlayer : IDisposable
     {
@@ -3102,9 +3103,20 @@ public static class LiascapePlayerSelfTest
         public string Graph { get; set; } = "{}"; // `state.graph`
         public string SpanWith { get; set; } = ""; // the waiting switch that takes an `outputs.span` ("" = set now)
         private readonly string _id; // its program's
-        public ProgramPlayer(string path, string id = "prog:main")
+        private readonly int _pid;
+        private readonly Dictionary<string, string> _props = new(); // its program's other props, as JSON
+        private readonly List<Socket> _conns = new();
+        // `before`: the process it is a restart of (gone by now, `Gone`), restored exactly, or as `snapshot` had it
+        public ProgramPlayer(string path, string id = "prog:main", ProgramPlayer? before = null, ProgramPlayer? snapshot = null)
         {
-            Path = path; _id = id;
+            Path = path; _id = id; _pid = 1;
+            if (before != null)
+            {
+                _pid = before._pid == 1 ? Environment.ProcessId : 1; // both exist and neither is a liascape-player
+                var had = snapshot ?? before;
+                lock (had._gate) { _exists = had._exists; _key = had._key; _items = had._items; foreach (var (k, v) in had._props) _props[k] = v; }
+                File.Delete(path);
+            }
             _l = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
             _l.Bind(new UnixDomainSocketEndPoint(path));
             _l.Listen(16);
@@ -3114,11 +3126,21 @@ public static class LiascapePlayerSelfTest
                 {
                     Socket c;
                     try { c = _l.Accept(); } catch { return; }
+                    lock (_gate) _conns.Add(c);
                     new Thread(() => Serve(c)) { IsBackground = true }.Start();
                 }
             }) { IsBackground = true }.Start();
         }
         public void Clear() { lock (_gate) _log.Clear(); }
+        // the process is gone: nothing answers, its connections end; a crash leaves its socket file behind
+        public void Gone(bool crash)
+        {
+            Dispose();
+            lock (_gate) foreach (var c in _conns) try { c.Shutdown(SocketShutdown.Both); } catch { }
+            if (crash) File.WriteAllText(Path, "");
+        }
+        // a prop of its program, as JSON
+        public string Prop(string name) { lock (_gate) return name == "items" ? _items : name == "key" ? JsonSerializer.Serialize(_key) : _props.GetValueOrDefault(name, "null"); }
         // a switch it takes waits for its source, listed as the player lists it, until the check says otherwise
         // (a corr of its own: the adapter remembers which have ended)
         private static int _switches;
@@ -3163,20 +3185,23 @@ public static class LiascapePlayerSelfTest
                         {
                             result = cmd switch
                             {
-                                "hello" => "{\"pid\":1,\"capabilities\":[]}",
+                                "hello" => $"{{\"pid\":{_pid},\"capabilities\":[]}}",
                                 "state" => $"{{\"programs\":[{(_exists ? $"{{\"id\":\"{_id}\"}}" : "")}],\"outputs\":{Outputs},\"transitions\":{Transitions},\"graph\":{Graph}}}",
                                 "transition" => Switching(),
                                 "outputs.span" when SpanWith.Length > 0 => $"{{\"targets\":[],\"waiting\":[],\"with\":\"{SpanWith}\"}}",
                                 "create" => Created(args.GetProperty("props")),
                                 "destroy" => Destroyed(),
                                 "program.rekey" when Arg("key") is { Length: > 0 } k => SetKey(k),
+                                "program.rekey" => Moved(args.GetProperty("moves")),
                                 "program.play" => "{\"corr\":\"tr-1\",\"path\":\"/a.mp4\"}",
-                                "get" when path.StartsWith(_id + ".", StringComparison.Ordinal) && !_exists => null,
+                                "get" when path.StartsWith("prog:", StringComparison.Ordinal) && !(_exists && path.StartsWith(_id + ".", StringComparison.Ordinal)) => null,
                                 "get" when path == _id + ".key" => $"{{\"value\":{JsonSerializer.Serialize(_key)}}}",
                                 "get" when path == _id + ".items" => $"{{\"value\":{_items}}}",
+                                "get" when path.StartsWith(_id + ".", StringComparison.Ordinal) && _props.TryGetValue(path[(_id.Length + 1)..], out var had) => $"{{\"value\":{had}}}",
                                 "get" => "{\"value\":null}",
                                 "set" when path == _id + ".key" => SetKey(Arg("value")),
                                 "set" when path == _id + ".items" => SetItems(Arg("value")),
+                                "set" when path.StartsWith(_id + ".", StringComparison.Ordinal) => SetOther(path[(_id.Length + 1)..], args.GetProperty("value").GetRawText()),
                                 _ => "{}",
                             };
                         }
@@ -3190,9 +3215,21 @@ public static class LiascapePlayerSelfTest
             }
             catch { }
         }
-        private string Created(JsonElement props) { _exists = true; _key = props.GetProperty("key").GetString() ?? ""; return SetItems(props.GetProperty("items").GetRawText()); }
+        private string SetOther(string prop, string json) { _props[prop] = json; return "{}"; }
+        private string Created(JsonElement props)
+        {
+            _exists = true;
+            foreach (var p in props.EnumerateObject()) if (p.Name is not ("key" or "items")) _props[p.Name] = p.Value.GetRawText();
+            _key = props.GetProperty("key").GetString() ?? "";
+            return SetItems(props.GetProperty("items").GetRawText());
+        }
         private string Destroyed() { _exists = false; return "{}"; }
         private string SetKey(string k) { _key = k; return "{}"; }
+        private string Moved(JsonElement moves)
+        {
+            foreach (var m in moves.EnumerateArray()) if (m.GetProperty("from").GetString() == _key) _key = m.GetProperty("to").GetString() ?? "";
+            return "{}";
+        }
         private string SetItems(string json) { _items = json; return "{}"; }
         public void Dispose() { try { _l.Dispose(); } catch { } try { File.Delete(Path); } catch { } }
     }
@@ -3682,6 +3719,296 @@ public static class LiascapePlayerSelfTest
         finally
         {
             LiascapePlayerClient.ResetShared();
+            try { Directory.Delete(tmp, true); } catch { }
+        }
+    }
+
+    // ---- playlist settings, lists and wallpaper settings saved while the player restarts (PlayerProgram.Reapply, Reconcile)
+    // The saves are the app's own (AppOps); the player goes, they are saved, and a new process comes back with the rotation as
+    // the old one had it. What it is sent is what those saves changed and nothing else: no switch, no verb.
+    private enum App { Here, Reopened, Opening }
+    private static void RestartedSettingsAssertions(List<string> fails)
+    {
+        var tmp = Path.Combine("/tmp", $"lsp-restarted-{Environment.ProcessId}");
+        Directory.CreateDirectory(tmp);
+        string a = Path.Combine(tmp, "a.mp4"), b = Path.Combine(tmp, "b.mp4"), c = Path.Combine(tmp, "c.mp4");
+        var settingsWere = File.Exists(SettingsService.FilePath) ? File.ReadAllBytes(SettingsService.FilePath) : null;
+        string[] order = ["key", "items", "defaults", "order", "mode", "interval_ms", "max_ms", "separate_scenes", "scenes_after_ms", "transition", "start_mode", "while_parked"];
+        int n = 0;
+        void Globals(Action<AppSettings> edit)
+        {
+            var was = SettingsService.Load();
+            Liascape.Web.AppOps.ApplySettingsToRotations(was, SettingsService.Update(edit));
+        }
+        void Bar(string target, Action<CustomPlaylist> edit) => Liascape.Web.AppOps.EditPlaylistState(target, _ =>
+        {
+            var p = PlaylistService.LoadState(target)!;
+            edit(p);
+            return p;
+        });
+        // the props of `defaults` that differ between two players
+        string Differ(ProgramPlayer was, ProgramPlayer now)
+        {
+            using var x = JsonDocument.Parse(was.Prop("defaults")); using var y = JsonDocument.Parse(now.Prop("defaults"));
+            var names = x.RootElement.EnumerateObject().Concat(y.RootElement.EnumerateObject()).Select(p => p.Name).Distinct().Order(StringComparer.Ordinal);
+            return string.Join(",", names.Where(k => !(x.RootElement.TryGetProperty(k, out var u) && y.RootElement.TryGetProperty(k, out var v) && LiascapePlayerMedia.JsonSame(u, v))));
+        }
+        string Items(params string[] paths) => "items=" + string.Join("+", paths.Select(Path.GetFileName));
+        // the rotation of `target` loaded from its bar (`own`: with its own values, 45 s; `plays` / `key`: another list or
+        // playlist than the bar's; `muted`: by the user, `screenMuted`: s2 in its own settings), by this backend (Here), by an
+        // app before it that this one saw play (Reopened), or before this one opened while the player was away (Opening). `restart`: null = the player stays, else whether it crashed (its
+        // socket file stays). `want`: the props sent after `save`, in `order`, each with its value
+        // `taken`: edits the player takes before it goes (handed what waits for them)
+        // `name`: the bar's saved playlist. `late`: the new player is up before the save, not asked anything yet. `twice`: it took
+        // the save, then crashed before it wrote it down. `wide`: what is sent of the player-wide settings (null: not judged)
+        void Case(string what, string target, bool own, App app, bool? restart, Action save, string want, string[]? plays = null, string? key = null, bool muted = false, bool screenMuted = false,
+            string name = "", bool late = false, bool twice = false, string? wide = null, Action<Action>? taken = null)
+        {
+            SettingsService.Update(s =>
+            {
+                s.GlobalIntervalSeconds = 30; s.GlobalSwitchWhenVideoEnds = false; s.GlobalMaxPlaySeconds = 0; s.GlobalSeparateSceneTiming = true;
+                s.GlobalSwitchScenesAfterSeconds = 1800; s.GlobalPlaylistStart = "start_over"; s.RotateWhileParked = true;
+                s.GlobalTransitionEnabled = true; s.GlobalTransitionEffectIds = ["fade"]; s.GlobalTransitionDurationMs = 300; s.TransitionMethod = "reveal";
+                s.Volume = 80; s.LastSession = null; s.PauseWhenCovered = "maximized"; s.AutoThrottleScenes = true;
+            });
+            // the player's own settings as they are now, in its `state`
+            var wideHeld = LiascapePlayerMedia.GpuProps(SettingsService.Load()).ToDictionary(p => p.prop, p => p.value);
+            wideHeld["pause_when_covered"] = "maximized";
+            var graph = JsonSerializer.Serialize(new Dictionary<string, object> { ["player"] = wideHeld });
+            ScreensService.Update(f =>
+            {
+                f.NextId = 3;
+                f.Screens = [new() { Id = "s1", Name = "Left", Connector = "VIRTUAL-1" }, new() { Id = "s2", Name = "Right", Connector = "VIRTUAL-2", Follow = false, Volume = 20, Muted = screenMuted }];
+            });
+            PlaylistService.UpdateState(target, _ => new CustomPlaylist
+            {
+                VideoPaths = [a, b], Name = name,
+                Settings = own ? new() { OverrideGlobalSettings = true, IntervalSeconds = 45, SwitchWhenVideoEnds = false } : new(),
+            });
+            var prog = PlayerProgram.For(target);
+            LiascapePlayerMedia.ForgetIntent(); LiascapePlayerMedia.ForgetScreenIntent(null); // an earlier check's wallpaper isn't put back on this player
+            var sock = Path.Combine(tmp, $"{++n}.sock");
+            const string outputs = """[{"name":"VIRTUAL-1","group":"all","enabled":true},{"name":"VIRTUAL-2","group":"s2","enabled":true}]""";
+            using var player = new ProgramPlayer(sock, prog.Id) { Outputs = outputs };
+            ProgramPlayer? next = null;
+            void Settle() { for (int i = 0; i < 4; i++) if (!LiascapePlayerMedia.Drain().Wait(8000)) fails.Add($"saved in a restart: {what}: the queue never drained"); }
+            void NewApp()
+            {
+                LiascapePlayerClient.ResetShared();
+                prog.Forget();
+                LiascapePlayerClient.Shared = new LiascapePlayerClient(sock) { AutoSpawn = false };
+                LiascapePlayerMedia.Hook();
+            }
+            bool Met(int gen)
+            {
+                for (int i = 0; i < 3 && LiascapePlayerClient.Shared.Generation == gen; i++)
+                    LiascapePlayerClient.Shared.TryCall("hello", null, 2000); // any request meets it
+                if (LiascapePlayerClient.Shared.Generation != gen) return true;
+                fails.Add($"saved in a restart: {what}: the new player was never met, proved nothing");
+                return false;
+            }
+            try
+            {
+                NewApp();
+                LiascapePlayerScreens.Sync().Wait(8000); // the screens first: their own values are in what it loads
+                if (!LiascapePlayerScreens.Connected.ContainsKey("s2")) { fails.Add($"saved in a restart: {what}: the screens weren't seen, proved nothing"); return; }
+                if (muted) PlayerHelper.SetUserMute(true); // before the Play
+                var spec = LiascapePlayerProgram.BuildSpec(plays ?? [a, b], SettingsService.Load(), PlaylistService.LoadState(target)!.Settings, shuffle: false,
+                    intervalSeconds: own ? 45 : 30, advance: false, key: key ?? LiascapePlayerProgram.KeyOf(name, target), target: target);
+                var load = prog.Load(spec, "start", 0, keepPause: true);
+                if (!load.Wait(15_000) || load.Result != null) { fails.Add($"saved in a restart: {what}: the rotation didn't load"); return; }
+                Settle();
+                if (app == App.Reopened)
+                {
+                    NewApp();
+                    if (!prog.IsActive) { fails.Add($"saved in a restart: {what}: the new backend doesn't see the rotation, proved nothing"); return; }
+                }
+                Settle();
+                if (taken != null)
+                {
+                    var had = player.Prop("items");
+                    taken(Settle);
+                    if (player.Prop("items") == had) { fails.Add($"saved in a restart: {what}: the player never took the first edits, proved nothing"); return; }
+                }
+                player.Clear();
+                if (restart is bool crash)
+                {
+                    player.Gone(crash);
+                    if (app == App.Opening) { NewApp(); LiascapePlayerProgram.Startup(); } // as `serve` does; nobody answers
+                    int gen = LiascapePlayerClient.Shared.Generation;
+                    if (late) next = new ProgramPlayer(sock, prog.Id, player) { Outputs = outputs, Graph = graph };
+                    save();
+                    Settle();
+                    if (player.Log().Any(x => x.Cmd == "set" && x.Path.StartsWith(prog.Id + ".", StringComparison.Ordinal))) fails.Add($"saved in a restart: {what}: the old player still took it, proved nothing");
+                    next ??= new ProgramPlayer(sock, prog.Id, player) { Outputs = outputs, Graph = graph };
+                    if (!Met(gen)) return;
+                    if (twice)
+                    {
+                        Settle();
+                        if (next.Prop("items") == player.Prop("items")) { fails.Add($"saved in a restart: {what}: the first new player never took it, proved nothing"); return; }
+                        gen = LiascapePlayerClient.Shared.Generation;
+                        next.Gone(crash: true);
+                        next = new ProgramPlayer(sock, prog.Id, next, snapshot: player) { Outputs = outputs, Graph = graph };
+                        if (!Met(gen)) return;
+                    }
+                }
+                else save();
+                Settle();
+                var log = (next ?? player).Log();
+                var sent = log.Where(x => x.Cmd == "set" && x.Path.StartsWith(prog.Id + ".", StringComparison.Ordinal)).Select(x => x.Path[(prog.Id.Length + 1)..]).ToHashSet();
+                string Value(string p)
+                {
+                    if (p == "defaults") return next == null ? "defaults" : $"defaults({Differ(player, next)})";
+                    if (p != "items") return $"{p}={(next ?? player).Prop(p).Replace("\"", "")}";
+                    using var d = JsonDocument.Parse((next ?? player).Prop(p));
+                    return Items(d.RootElement.EnumerateArray().Select(i => i.GetProperty("path").GetString()!).ToArray());
+                }
+                var got = string.Join(" ", sent.OrderBy(p => Array.IndexOf(order, p)).Select(Value));
+                if (got != want) fails.Add($"saved in a restart: {what}: the player was sent `{got}`, want `{want}`");
+                var verbs = log.Where(x => x.Cmd is "create" or "destroy" or "transition" or "stop" || (x.Cmd.StartsWith("program.", StringComparison.Ordinal)
+                    && !x.Value.Contains("\"moves\""))).Select(x => x.Cmd).ToList(); // the log of moves only renames
+                var wideSent = string.Join(" ", log.Where(x => x.Cmd == "set" && x.Path.StartsWith("player.", StringComparison.Ordinal) && wideHeld.ContainsKey(x.Path["player.".Length..]))
+                    .Select(x => x.Path["player.".Length..] + "=" + x.Value).Order(StringComparer.Ordinal));
+                if (wide != null && wideSent != wide) fails.Add($"saved in a restart: {what}: of the player's settings `{wideSent}` sent, want `{wide}`");
+                if (log.Any(x => x.Cmd == "set" && x.Path == "player.paused")) verbs.Add("player.paused set");
+                if (verbs.Count > 0) fails.Add($"saved in a restart: {what}: the rotation was disturbed ({string.Join(", ", verbs)})");
+            }
+            finally
+            {
+                LiascapePlayerProgram.Serving = false;
+                if (PlayerHelper.IsMuted) { PlayerHelper.SetUserMute(false); PlayerHelper.SetMute(false); Settle(); }
+                LiascapePlayerClient.ResetShared();
+                prog.Forget();
+                next?.Dispose();
+                File.Delete(PlaylistMoves.FilePath);
+            }
+        }
+        try
+        {
+            foreach (var app in Enum.GetValues<App>())
+                foreach (var crash in new[] { false, true })
+                {
+                    string how = $"{(crash ? "a crash" : "an upgrade")} × {app}";
+                    Case($"nothing × {how}", "all", false, app, crash, () => { }, "");
+                    Case($"\"Switch every\" twice × {how}", "all", false, app, crash, () =>
+                    {
+                        Globals(s => s.GlobalIntervalSeconds = 40);
+                        Globals(s => s.GlobalIntervalSeconds = 50);
+                    }, "interval_ms=50000");
+                    Case($"changed and changed back × {how}", "all", false, app, crash, () =>
+                    {
+                        Globals(s => s.GlobalIntervalSeconds = 40);
+                        Globals(s => s.GlobalIntervalSeconds = 30);
+                    }, "");
+                    Case($"every global × {how}", "all", false, app, crash, () => Globals(s =>
+                    {
+                        s.GlobalSwitchWhenVideoEnds = true; s.GlobalIntervalSeconds = 40; s.GlobalMaxPlaySeconds = 600; s.GlobalSeparateSceneTiming = false;
+                        s.GlobalSwitchScenesAfterSeconds = 90; s.GlobalPlaylistStart = "resume"; s.RotateWhileParked = false; s.GlobalTransitionEnabled = false;
+                    }), "mode=on_end interval_ms=40000 max_ms=600000 separate_scenes=false scenes_after_ms=90000 "
+                        + "transition={enabled:false,effects:[fade],shuffle:" + (new AppSettings().GlobalTransitionShuffle ? "true" : "false")
+                        + ",duration_ms:300,duration_max_ms:" + new AppSettings().GlobalTransitionDurationMaxMs + ",method:reveal} start_mode=resume while_parked=hold");
+                    // a screen's own playlist with its own values: its own save, never the globals'
+                    Case($"a screen's own values × {how}", "s2", true, app, crash, () =>
+                    {
+                        Globals(s => s.GlobalIntervalSeconds = 99);
+                        Bar("s2", p => { p.Settings.IntervalSeconds = 70; p.Settings.Order = PlaylistOrder.Shuffle; });
+                    }, "order=shuffle interval_ms=70000");
+                    // the list, twice; and there and back
+                    Case($"the list × {how}", "all", false, app, crash, () =>
+                    {
+                        Bar("all", p => p.VideoPaths = [c]);
+                        Bar("all", p => p.VideoPaths = [b, c]);
+                    }, Items(b, c));
+                    Case($"the list and back × {how}", "all", false, app, crash, () =>
+                    {
+                        Bar("all", p => p.VideoPaths = [c]);
+                        Bar("all", p => p.VideoPaths = [a, b]);
+                    }, "");
+                    Case($"the list emptied × {how}", "all", false, app, crash, () => Bar("all", p => p.VideoPaths = []), "");
+                    // what the next wallpapers start with: the volume; a screen with its own keeps it
+                    void Volume() { SettingsService.Update(s => s.Volume = 40); LiascapePlayerMedia.ApplyEffective(); }
+                    Case($"the volume × {how}", "all", false, app, crash, Volume, "defaults(gain.user)");
+                    Case($"the volume, a screen with its own × {how}", "s2", true, app, crash, Volume, "");
+                    // …and the user's mute, both ways; a screen's own mute stays in its own slot (gain.screen)
+                    void Mute() => PlayerHelper.SetUserMute(true);
+                    void Unmute() => PlayerHelper.SetUserMute(false);
+                    Case($"a mute × {how}", "all", false, app, crash, Mute, "defaults(gain.mute)");
+                    Case($"an unmute × {how}", "all", false, app, crash, Unmute, "defaults(gain.mute)", muted: true);
+                    Case($"a mute and back × {how}", "all", false, app, crash, () => { Mute(); Unmute(); }, "");
+                    Case($"nothing, muted × {how}", "all", false, app, crash, () => { }, "", muted: true);
+                    Case($"a mute, a screen muted by itself × {how}", "s2", true, app, crash, Mute, "defaults(gain.mute)", screenMuted: true);
+                    Case($"an unmute, a screen muted by itself × {how}", "s2", true, app, crash, Unmute, "defaults(gain.mute)", muted: true, screenMuted: true);
+                    if (app == App.Here) continue; // its own Play's rotation takes the auto-mute with the rest (ReapplyNow)
+                    // the app's own auto-mute meanwhile is never sent as the user's, nor lifted by an unmute
+                    void Auto() => PlayerHelper.SetMute(true);
+                    Case($"an auto-mute × {how}", "all", false, app, crash, Auto, "");
+                    Case($"an auto-mute and a mute × {how}", "all", false, app, crash, () => { Auto(); Mute(); }, "defaults(gain.mute)");
+                    Case($"an auto-mute and an unmute × {how}", "all", false, app, crash, () => { Auto(); Unmute(); }, "", muted: true);
+                }
+            // a rotation that isn't the bar's as it was edited from: another list under its key (a session replayed), its list as
+            // another playlist's. Its items are its own; what every playlist takes it takes
+            foreach (var app in new[] { App.Reopened, App.Opening })
+                foreach (var (what, plays, key) in new (string, string[], string?)[] { ("another list", [a, c], null), ("another playlist", [a, b], "name:Other") })
+                    Case($"the bar edited, {what} plays × {app}", "all", false, app, false, () =>
+                    {
+                        Bar("all", p => p.VideoPaths = [b, c]);
+                        Globals(s => s.GlobalIntervalSeconds = 40);
+                    }, "interval_ms=40000", plays, key);
+            // the new player is up, nobody asked it anything yet: the edit is still its
+            Case("the list, just before the player is met", "all", false, App.Opening, false, () => Bar("all", p => p.VideoPaths = [b, c]), Items(b, c), late: true);
+            foreach (var app in new[] { App.Reopened, App.Opening })
+                Case($"the list, the player crashed again before it wrote it down × {app}", "all", false, app, false, () => Bar("all", p => p.VideoPaths = [b, c]), Items(b, c), twice: true);
+            // edits the player took, then more while it is away than are remembered: it comes back with the last one it took
+            foreach (var took in new[] { 1, 20 })
+                foreach (var crash in new[] { false, true })
+                    Case($"the list, {took} edit(s) taken, then 20 × {(crash ? "a crash" : "an upgrade")}", "all", false, App.Reopened, crash, () =>
+                    {
+                        for (int i = 0; i < 20; i++) Bar("all", p => p.VideoPaths = [a, Path.Combine(tmp, $"away{i}.mp4")]);
+                        Bar("all", p => p.VideoPaths = [b, c]);
+                    }, Items(b, c), taken: settle =>
+                    {
+                        for (int i = 0; i < took; i++) { Bar("all", p => p.VideoPaths = [b, Path.Combine(tmp, $"took{i}.mp4")]); settle(); }
+                    });
+            // the list edited and its saved playlist deleted: the rotation's key left the name, it is still this bar's
+            foreach (var app in Enum.GetValues<App>())
+                Case($"the list edited, its playlist deleted × {app}", "all", false, app, false, () =>
+                {
+                    PlaylistService.Save("P", new CustomPlaylist { VideoPaths = [a, b], Name = "P" });
+                    Bar("all", p => p.VideoPaths = [b, c]);
+                    if (Liascape.Web.AppOps.DeletePlaylist("P") == null) fails.Add($"saved in a restart: its playlist deleted × {app}: nothing deleted, proved nothing");
+                }, "key=bar " + Items(b, c), name: "P");
+            // the player-wide settings, at the first player an app meets: only what differs
+            Case("nothing, the player's own settings", "all", false, App.Opening, false, () => { }, "", wide: "");
+            Case("the player's own settings", "all", false, App.Opening, false, () =>
+                SettingsService.Update(s => { s.PauseWhenCovered = "fullscreen"; s.AutoThrottleScenes = false; }), "", wide: "pause_when_covered=fullscreen scene_throttle=false");
+            // a Play that is refused leaves the bar, and so the rotation that plays on, as they were
+            foreach (var target in new[] { "all", "s2" })
+                foreach (var app in Enum.GetValues<App>())
+                    Case($"a refused Play on {target} × {app}", target, true, app, false, () =>
+                    {
+                        var bar = JsonSerializer.Serialize(PlaylistService.LoadState(target));
+                        var why = Liascape.Web.AppOps.PlayPlaylist([b, c], new() { OverrideGlobalSettings = true, IntervalSeconds = 0, SwitchWhenVideoEnds = false, Order = PlaylistOrder.Shuffle }, target: target);
+                        if (!why.Contains("interval greater than 0")) fails.Add($"saved in a restart: a refused Play on {target} × {app}: answered `{why}`, proved nothing");
+                        var now = JsonSerializer.Serialize(PlaylistService.LoadState(target));
+                        if (now != bar) fails.Add($"saved in a restart: a refused Play on {target} × {app}: the bar became {now}, want it as it was set: {bar}");
+                    }, "");
+            // no restart: the globals and the bar's own value saved before either reaches the player, the same in both
+            foreach (var app in new[] { App.Here, App.Reopened })
+                Case($"the same interval saved for all and as the playlist's own at once × {app}", "all", false, app, null, () =>
+                {
+                    var was = SettingsService.Load();
+                    var now = SettingsService.Update(s => s.GlobalIntervalSeconds = 60);
+                    Bar("all", p => { p.Settings.OverrideGlobalSettings = true; p.Settings.IntervalSeconds = 60; p.Settings.SwitchWhenVideoEnds = false;
+                        p.Settings.TransitionEnabled = true; p.Settings.TransitionEffectIds = ["fade"]; p.Settings.TransitionDurationMs = 300; }); // as the globals
+                    Liascape.Web.AppOps.ApplySettingsToRotations(was, now);
+                }, "interval_ms=60000");
+        }
+        finally
+        {
+            LiascapePlayerClient.ResetShared();
+            foreach (var target in new[] { "all", "s2" }) File.Delete(PlaylistService.StatePath(target));
+            File.Delete(ScreensService.FilePath);
+            if (settingsWere != null) File.WriteAllBytes(SettingsService.FilePath, settingsWere); else File.Delete(SettingsService.FilePath);
             try { Directory.Delete(tmp, true); } catch { }
         }
     }

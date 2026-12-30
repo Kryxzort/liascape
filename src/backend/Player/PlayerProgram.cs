@@ -68,10 +68,17 @@ public sealed class PlayerProgram
     private string? _path;          // what it plays (its last `program.current`)
     private int _index = -1;
     private string? _key;           // its `key`, as last set / read
-    private Spec? _model;           // what this backend last loaded (null: nothing of ours — Reapply leaves it alone)
+    private Spec? _model;           // what this backend last loaded (null: nothing of ours — Reapply compares it with what is saved)
     private int _epoch;             // bumped by each Load / End / Forget (a live edit only updates _model): ReapplyNow's check
     private List<string>? _paths;   // its items, as this backend knows them (the model's, or read by Sync)
     private string? _wantKey;       // a key to set before the next items push (another playlist into the bar)
+    // the bar as it was (its key and items) before each edit the player may not have, while this backend has no model to keep
+    // the edits in: what a rotation must still hold to take the bar as it is (TakeMissed). `_barWasUntil`: when they lapse
+    // (Environment.TickCount64; MaxValue while the last edit isn't on the player)
+    private sealed record Before(string Key, List<string> Paths);
+    private readonly List<Before> _barWas = [];
+    private long _barWasUntil;
+    private int _barWasTaken; // how many of them came before the last edit the player took: the next one is the list it holds
     private JsonElement? _sentItems, _sentDefaults; // the last items / defaults sent (a push that changes nothing sends nothing)
 
     private LiascapePlayerClient C => LiascapePlayerClient.Shared;
@@ -89,6 +96,10 @@ public sealed class PlayerProgram
 
     // No I/O: the program owns what shows (ReconcileShown must not put a backend switch back over it).
     internal bool Owns { get { lock (_lock) return _exists || _model != null; } }
+
+    // A save is this rotation's: it runs, or this backend loaded it and no player answers just now (its restart). The model
+    // takes the edit then, and the new player gets it (Reapply). Guard: player-selftest RestartedSettingsAssertions
+    internal bool TakesEdits => IsActive || Owns;
 
     public string? CurrentPath { get { EnsureSynced(); lock (_lock) return _exists ? _path : null; } }
     // its items' paths as this backend knows them (null: not known — e.g. nothing loaded since a backend restart)
@@ -109,7 +120,8 @@ public sealed class PlayerProgram
         var client = C;
         if (!client.SocketExists)
         {
-            lock (_lock) { _known = true; _gen = client.Generation; _genOf = client; _exists = false; _path = null; _index = -1; }
+            // nobody was asked: a player that starts now may bring a rotation back, so its first `state` still decides
+            lock (_lock) { _known = false; _exists = false; _path = null; _index = -1; }
             return;
         }
         LiascapePlayerMedia.Hook();
@@ -137,7 +149,8 @@ public sealed class PlayerProgram
         {
             _known = true; _gen = client.Generation; _genOf = client;
             _exists = exists; _path = path; _index = index; _key = key;
-            if (_model == null) _paths = paths; // ours stays ours (the model's paths)
+            // ours stays ours (the model's paths); else the player's, and an edit it hasn't got waits (`_barWas`)
+            if (_model == null) { _paths = paths; _wantKey = null; }
             _sentItems = _sentDefaults = null;   // a new process: compare against what it really holds
         }
     }
@@ -221,7 +234,7 @@ public sealed class PlayerProgram
             _model = spec;
             _epoch++;
             _paths = spec.Items.Select(i => i.Path).ToList();
-            _wantKey = null;
+            _wantKey = null; _barWas.Clear();
             _exists = true; // /current.timed at once; the events confirm (or LoadNow clears it on failure)
             _key = spec.Key;
         }
@@ -350,7 +363,7 @@ public sealed class PlayerProgram
         lock (_lock)
         {
             had = _exists || _model != null || !SeededFor(C);
-            _model = null; _paths = null; _exists = false; _path = null; _index = -1; _wantKey = null; _epoch++;
+            _model = null; _paths = null; _exists = false; _path = null; _index = -1; _wantKey = null; _barWas.Clear(); _epoch++;
         }
         if (!had) return;
         LiascapePlayerMedia.QueueEssential(DestroyNow);
@@ -385,7 +398,7 @@ public sealed class PlayerProgram
     // `stop` (the player destroys every program itself): forget it.
     public void Forget()
     {
-        lock (_lock) { _model = null; _paths = null; _exists = false; _path = null; _index = -1; _wantKey = null; _sentItems = _sentDefaults = null; _epoch++; }
+        lock (_lock) { _model = null; _paths = null; _exists = false; _path = null; _index = -1; _wantKey = null; _barWas.Clear(); _sentItems = _sentDefaults = null; _epoch++; }
     }
 
     // `previous` at the session's first item has nothing before it (the player's `can_prev` false — it counts a switch still on its
@@ -556,12 +569,78 @@ public sealed class PlayerProgram
     {
         lock (_lock)
         {
-            _paths = paths.Where(x => !string.IsNullOrEmpty(x)).Distinct().ToList();
+            _paths = ItemPaths(paths);
             // the newest key asked for, even the one that plays: B's then A's again before the push must leave A's
             if (key != null) _wantKey = key;
         }
         PushItems();
     }
+
+    // The bar goes from `was` to `now` (every save of it, before it is sent): what it was is kept while the player may still
+    // hold it, restarting, not met yet, or crashed before it wrote the edit down. Nothing with a model (it takes the edit) or a
+    // player whose `state` said it has no such rotation. `wasKey`: the key `was` is under now, its name having moved (MovePoint).
+    internal void BarEdited(CustomPlaylist was, CustomPlaylist now, string? wasKey = null)
+    {
+        string key = wasKey ?? KeyOf(was.Name, Target);
+        if (key == KeyOf(now.Name, Target) && was.VideoPaths.SequenceEqual(now.VideoPaths)) return;
+        bool runs = C.SocketExists;
+        lock (_lock)
+        {
+            if (_model != null || (runs && SeededFor(C) && !_exists)) return;
+            if (Environment.TickCount64 > _barWasUntil) _barWas.Clear();
+            _barWasTaken = Math.Min(_barWasTaken, _barWas.Count); // cleared since
+            if (_barWas.Count >= 16)
+            {
+                // a long absence: the list the player holds stays, and those from before it (its snapshot may be behind)
+                if (_barWas.Count > _barWasTaken + 1) _barWas.RemoveAt(_barWasTaken + 1);
+                else { _barWas.RemoveAt(0); _barWasTaken--; }
+            }
+            _barWas.Add(new(key, ItemPaths(was.VideoPaths)));
+            _barWasUntil = long.MaxValue;
+        }
+    }
+
+    // An edit of the bar the player missed becomes the next push, when its rotation is that bar's: it holds exactly the items
+    // the bar had before, under the bar's key then or now (a rename reached it). Any other rotation (a session replayed,
+    // another playlist) keeps its own items.
+    private void TakeMissed(LiascapePlayerClient client)
+    {
+        List<string>? holds;
+        lock (_lock)
+        {
+            if (Environment.TickCount64 > _barWasUntil) _barWas.Clear();
+            holds = _paths;
+            if (_barWas.Count == 0 || _model != null || _wantKey != null || holds == null) return;
+        }
+        if (Get(client, "key") is not { ValueKind: JsonValueKind.String } k) return; // no answer: the next pass
+        var held = k.GetString();
+        var bar = PlaylistService.LoadState(Target);
+        string? now = bar == null ? null : KeyOf(bar.Name, Target);
+        lock (_lock)
+        {
+            if (_model != null || _wantKey != null || !ReferenceEquals(_paths, holds)) return; // edited again: that push has it
+            if (bar?.VideoPaths is not { Count: > 0 } list) { _barWas.Clear(); return; } // emptied: the rotation plays on
+            var paths = ItemPaths(list);
+            if (held == now && holds.SequenceEqual(paths)) { OnPlayer(); return; } // it has the edit already
+            if (_barWas.Any(w => (w.Key == held || held == now) && w.Paths.SequenceEqual(holds)))
+            {
+                _paths = paths; _wantKey = now; _key = held;
+                return;
+            }
+            _barWas.Clear();
+        }
+        LiascapePlayerClient.Log($"program: {Id} isn't the playlist the bar was edited from — it keeps its items");
+    }
+
+    // The bar's last edit is on the player: what it was is kept a little longer, since a crash before the player's snapshot is
+    // written (250 ms after a change, seconds on a busy disk) brings it back. Under `_lock`.
+    private void OnPlayer()
+    {
+        _barWasTaken = _barWas.Count;
+        if (_barWasUntil == long.MaxValue) _barWasUntil = Environment.TickCount64 + 15_000;
+    }
+
+    private static List<string> ItemPaths(IEnumerable<string> paths) => paths.Where(x => !string.IsNullOrEmpty(x)).Distinct().ToList();
 
     // An item's own values changed (an override, a loudness landed, scene props, a crash mark, a whitelist): its
     // props in the items → the next B of it. Coalesced with every other items push (one rebuild covers them all).
@@ -598,6 +677,8 @@ public sealed class PlayerProgram
             paths = cur.EnumerateArray().Select(i => Str(i, "path")).Where(x => x.Length > 0).ToList();
             lock (_lock) _paths ??= paths;
         }
+        TakeMissed(client);
+        lock (_lock) { if (_paths == null) return; paths = _paths; wantKey = _wantKey; }
         // built before the key goes out: the items follow it at once, so no switch comes between the two (its item would be
         // the old playlist's under the new one's key)
         var items = BuildItems(paths, SettingsService.Load(), null, Target);
@@ -615,10 +696,14 @@ public sealed class PlayerProgram
         var json = J(ItemsJson(items));
         JsonElement? sent;
         lock (_lock) sent = _sentItems;
-        if (sent is { } prev && LiascapePlayerMedia.JsonSame(prev, json)) return;
-        if (items.Count == 0) return; // an empty bar: the rotation keeps its items (a playlist emptied plays on, as today)
-        if (SetProp(client, "items", ItemsJson(items)))
+        sent ??= Get(client, "items"); // a player not sent any yet: what it holds
+        if (!(sent is { } prev && LiascapePlayerMedia.JsonSame(prev, json)))
+        {
+            if (items.Count == 0) return; // an empty bar: the rotation keeps its items (a playlist emptied plays on, as today)
+            if (!SetProp(client, "items", ItemsJson(items))) return;
             lock (_lock) { _sentItems = json; if (_model != null) _model = _model with { Items = items }; }
+        }
+        if (wantKey != null) lock (_lock) if (ReferenceEquals(_paths, paths)) OnPlayer();
     }
 
     // A new key for the bar whose list is now `items`. The list the player has already: the same playlist under another name
@@ -662,6 +747,7 @@ public sealed class PlayerProgram
             var json = J(d);
             JsonElement? sent;
             lock (_lock) sent = _sentDefaults;
+            sent ??= Get(client, "defaults");
             if (sent is { } prev && LiascapePlayerMedia.JsonSame(prev, json)) return;
             if (SetProp(client, "defaults", d))
                 lock (_lock) { _sentDefaults = json; if (_model != null) _model = _model with { Defaults = d }; }
@@ -678,6 +764,7 @@ public sealed class PlayerProgram
         lock (_lock) if (!_exists && _model == null) return;
         LiascapePlayerMedia.QueueSet(key, () =>
         {
+            EnsureSynced();
             var client = C;
             lock (_lock) if (!_exists) return;
             if (!client.SocketExists) return;
@@ -685,16 +772,87 @@ public sealed class PlayerProgram
         });
     }
 
+    // ---- the playlist settings as they are saved ------------------------------------------------------------------
+    // What this bar's rotation runs on now: its own values under its override, else the globals (its order is always its own)
+    private static Spec AsSaved(Spec m, AppSettings s, PlaylistSettings? bar)
+    {
+        var rot = PlayerHelper.EffectiveRotation(s, bar);
+        return m with
+        {
+            Order = bar == null ? m.Order : bar.Order == PlaylistOrder.Shuffle ? "shuffle" : "sequential",
+            Mode = rot.Advance ? "on_end" : "timer", IntervalMs = Ms(rot.Interval),
+            MaxMs = Ms(rot.Max), SeparateScenes = rot.SeparateScenes, ScenesAfterMs = Ms(rot.ScenesAfter),
+            Transition = TransitionMap(s, bar),
+            StartMode = AppSettings.PlaylistStartMode(PlayerHelper.EffectiveStart(s, bar)), WhileParked = WhileParkedOf(s),
+        };
+    }
+
+    // What is saved compared with what the player holds, only a difference sent: for a save whose own before and after don't
+    // show it (one the player missed, two at once). On the queue's worker, read when it runs, so the last save wins; every set
+    // is a live edit to the player (no switch, the countdown goes on), and no pause or `keep` is in it. The playlist
+    // settings, and with `whole` what the next wallpapers start with (`defaults`, each item's own values) and an edit of the
+    // bar's list the player missed (TakeMissed). A player without this program, or no answer: nothing.
+    // Guards: player-selftest RestartedSettingsAssertions, adapter IT § "screens: playlist settings saved while the player
+    // restarts"
+    private void Reconcile(bool whole)
+    {
+        var client = C;
+        if (!client.SocketExists) return;
+        if (whole) SendMoves(client); // the program under its playlist's name before its key is compared
+        EnsureSynced();
+        lock (_lock) if (!_exists) { if (SeededFor(client)) _barWas.Clear(); return; }
+        // a screen that isn't connected has no level to read (LevelFor): its values wait for its replug, whose sync pushes them
+        bool values = whole && (Target == "all" ? LiascapePlayerScreens.Connected.Count > 0 : LiascapePlayerScreens.Connected.ContainsKey(Target));
+        var s = SettingsService.Load();
+        var bar = PlaylistService.LoadState(Target)?.Settings;
+        Update(m => AsSaved(m, s, bar));
+        var want = AsSaved(new Spec([], values ? LiascapePlayerMedia.DesiredGlobal(s, Target) : new(), "", "", 0, 0, false, 0, new(), "", "", ""), s, bar);
+        bool mute = false; // the player holds another mute than the user's
+        if (values)
+        {
+            if (Get(client, "defaults") is not { ValueKind: JsonValueKind.Object } held) return; // no answer
+            bool has = held.TryGetProperty("gain.mute", out var was);
+            // the user's mute alone: silent only for this app's own auto-mute (AudioMonitor), it stays as held, and the end of
+            // that auto-mute sends it. The player's auto-mute and a screen's mute are gain slots of their own.
+            if (PlayerHelper.IsMuted && !PlayerHelper.IsUserMuted) { if (has) want.Defaults["gain.mute"] = was; else want.Defaults.Remove("gain.mute"); }
+            else mute = !has || !LiascapePlayerMedia.JsonSame(was, J(want.Defaults["gain.mute"]));
+        }
+        var sent = new List<string>();
+        foreach (var (prop, value) in Props(want))
+        {
+            if (prop is "key" or "items" || (prop == "defaults" && !values) || value is "") continue; // "": no bar saved, its order isn't known
+            if (Get(client, prop) is { } have && !LiascapePlayerMedia.JsonSame(have, J(value)) && SetProp(client, prop, value)) sent.Add(prop);
+        }
+        // a next wallpaper made ready between the reapply of the live ones and this still has the old mute: it would start
+        // audible though the user muted, or stay silent
+        if (mute) LiascapePlayerMedia.SyncMute();
+        if (values && Get(client, "items") is { ValueKind: JsonValueKind.Array } items)
+        {
+            lock (_lock) { _sentItems = items; _sentDefaults = null; } // the next push compares with what it holds then
+            PushItemsNow();
+            lock (_lock) if (_sentItems is { } now && !LiascapePlayerMedia.JsonSame(now, items)) sent.Add("items");
+        }
+        if (whole || sent.Count > 0)
+            LiascapePlayerClient.Log($"program: {Id} compared with what is saved (player process {client.Generation}) — {(sent.Count > 0 ? "sent " + string.Join(", ", sent) : "nothing differs")}");
+    }
+
+    internal void ReconcileSettings() => LiascapePlayerMedia.QueueSet($"{Id}:settings", () => Reconcile(whole: false));
+
+    // On the queue's worker, the first player this backend meets (LiascapePlayerProgram.FirstMet): saves made before went to
+    // nobody. A program it loaded itself has them.
+    internal void ReconcileUnloaded()
+    {
+        lock (_lock) if (_model != null) return;
+        Reconcile(whole: true);
+    }
+
     // ---- reapply after a restart / stall ------------------------------------------------------------------------
     // A new player process or the stall breaker closing: our model back on the player. Absent (a restart without its
     // snapshot — the supervisor's 4th restart in a minute) → loaded again at the item it was on; present → each prop
-    // that differs from the model (with its items + defaults recomputed now) is set. No model (this backend didn't
-    // load the program) → the player's own program stands.
-    public void Reapply()
-    {
-        lock (_lock) if (_model == null) return;
-        LiascapePlayerMedia.QueueSet($"{Id}:reapply", ReapplyNow);
-    }
+    // that differs from the model (with its settings, items + defaults recomputed now) is set. No model (this backend
+    // didn't load the program) → the player's own program stands, on what is saved now (Reconcile): a save made while it
+    // restarted reached nobody.
+    public void Reapply() => LiascapePlayerMedia.QueueSet($"{Id}:reapply", ReapplyNow);
 
     // the self-test's hook between ReapplyNow's read of the model and its rebuild (an End landing in that gap)
     internal static Action<PlayerProgram>? AfterReapplyRead;
@@ -704,7 +862,8 @@ public sealed class PlayerProgram
         var client = C;
         Spec? model; string? path, wantKey; List<string>? paths; int epoch;
         lock (_lock) { model = _model; path = _path; paths = _paths; wantKey = _wantKey; epoch = _epoch; }
-        if (model == null || !client.SocketExists) return;
+        if (model == null) { Reconcile(whole: true); return; }
+        if (!client.SocketExists) return;
         SendMoves(client); // the restored program under its playlist's name before its key is compared
         AfterReapplyRead?.Invoke(this);
         // an End (or a new Play) meanwhile: this pass is over, an ended rotation never comes back. A live edit meanwhile (the
@@ -716,7 +875,11 @@ public sealed class PlayerProgram
             var defaults = LiascapePlayerMedia.DesiredGlobal(s, Target);
             // the key a refused push left waiting goes with its items, never the old playlist's with the new one's items
             // Guard: player-selftest ProgramCommandAssertions
-            model = read with { Key = wantKey ?? read.Key, Defaults = defaults, Items = BuildItems(paths ?? read.Items.Select(i => i.Path).ToList(), s, defaults, Target) };
+            model = AsSaved(read, s, PlaylistService.LoadState(Target)?.Settings) with
+            {
+                Key = wantKey ?? read.Key, Defaults = defaults,
+                Items = BuildItems(paths ?? read.Items.Select(i => i.Path).ToList(), s, defaults, Target),
+            };
             lock (_lock)
             {
                 if (_epoch != epoch || _model == null) return;
@@ -758,6 +921,7 @@ public sealed class PlayerProgram
             if (_model?.Key == from) _model = _model with { Key = to };
             if (_wantKey == from) _wantKey = to;
             if (_key == from) _key = null;
+            for (int i = 0; i < _barWas.Count; i++) if (_barWas[i].Key == from) _barWas[i] = _barWas[i] with { Key = to };
         }
     }
 

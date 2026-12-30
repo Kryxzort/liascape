@@ -41,6 +41,7 @@ public static class LiascapePlayerMedia
                     c.VramHoldChanged += OnVramHold;
                     // every player process met: the playlists renamed while none ran, or that a crash lost
                     c.NewProcess += () => QueueEssential(() => LiascapePlayerProgram.SendMoves(c));
+                    c.NewProcess += () => { if (c.Generation == 1) LiascapePlayerProgram.FirstMet(c); };
                     _hooked = c;
                 }
             }
@@ -282,13 +283,19 @@ public static class LiascapePlayerMedia
 
     // the player-level settings (GPU / VRAM, cover, auto-mute) onto this player process (a fresh player starts at its own
     // defaults); the scene frame rates come with the screen sync that follows
-    private static void AssertPlayerProps(LiascapePlayerClient client, AppSettings s)
+    // `held`: the player's node in its `state`: only what differs from it is set.
+    private static void AssertPlayerProps(LiascapePlayerClient client, AppSettings s, JsonElement? held = null)
     {
+        void Put(string prop, object v)
+        {
+            if (held is { } h && h.TryGetProperty(prop, out var have) && JsonSame(have, JsonSerializer.SerializeToElement(v))) return;
+            SetPlayerProp(client, prop, v);
+        }
         if (PlayerStatus.VramTotalMib == null) // the cap's bound (GpuProps)
             LearnVramTotal(() => client.Health().Health, VramLearnTries, next => _ = Task.Delay(VramLearnEveryMs).ContinueWith(_ => QueueSet("vram-total", next)));
-        foreach (var (prop, v) in GpuProps(s)) SetPlayerProp(client, prop, v);
-        SetPlayerProp(client, "pause_when_covered", AppSettings.CoverMode(s.PauseWhenCovered));
-        if (AudioMonitor.AutoMuteInPlayer) foreach (var (prop, v) in AutoMuteProps(s)) SetPlayerProp(client, prop, v);
+        foreach (var (prop, v) in GpuProps(s)) Put(prop, v);
+        Put("pause_when_covered", AppSettings.CoverMode(s.PauseWhenCovered));
+        if (AudioMonitor.AutoMuteInPlayer) foreach (var (prop, v) in AutoMuteProps(s)) Put(prop, v);
         _propsGen = client.Generation;
     }
 
@@ -1655,6 +1662,22 @@ public static class LiascapePlayerMedia
     private static readonly IReadOnlySet<string> SpeedOnly = new HashSet<string> { "speed" };
     private static readonly IReadOnlySet<string> PerItem = new HashSet<string> { "gain.user", "speed" };
     private static readonly IReadOnlySet<string> MuteOnly = new HashSet<string> { "gain.mute" };
+
+    private const string PlayerNode = "player"; // its id in the graph (a node id, not a field of `state`)
+
+    // On the queue's worker: the player's own settings and every live source onto the values now, only what differs
+    // (LiascapePlayerProgram.FirstMet)
+    internal static void SyncLive()
+    {
+        var client = C;
+        if (client.TryCall("state", null, LiascapePlayerClient.QuickMs) is { } st
+            && st.TryGetProperty("graph", out var g) && g.ValueKind == JsonValueKind.Object && g.TryGetProperty(PlayerNode, out var held)
+            && held.ValueKind == JsonValueKind.Object)
+            AssertPlayerProps(client, SettingsService.Load(), held); // no answer: the next switch brings them (Ready)
+        ResolveNow(new Req { Fresh = true });
+    }
+    // …the live sources' mute alone (PlayerProgram.Reconcile)
+    internal static void SyncMute() => ResolveNow(new Req { Props = MuteOnly, Fresh = true });
     private static readonly IReadOnlySet<string> ScenePropsOnly = new HashSet<string> { "scene_props" };
     private static readonly IReadOnlySet<string> SceneConfig = new HashSet<string> { "scene_props", "loudness_key", "gain.normalize" };
     private static readonly IReadOnlySet<string> SceneLoudnessProps = new HashSet<string> { "loudness_key", "gain.normalize" };

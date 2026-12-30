@@ -24,7 +24,7 @@ namespace Liascape.Player;
 // player restart, the first question in a fresh process) and then follows the events. The MODEL (`_model`) is what
 // this backend last loaded — the reapply (`Reapply`) re-loads it into a player that lost it (a restart without its snapshot)
 // and puts back a prop that differs; a backend that didn't load the program (it restarted) has no model and leaves the
-// player's program as it is.
+// player's program as it is, but for what is saved differently since (`PlayerProgram.Reconcile`).
 public static class LiascapePlayerProgram
 {
     public const string Id = "prog:main";
@@ -151,7 +151,29 @@ public static class LiascapePlayerProgram
     public static string? CurrentPath => A.CurrentPath;
     public static IReadOnlyList<string>? Paths => A.Paths;
     public static int CurrentIndex => A.CurrentIndex;
-    public static void Startup() => A.Startup();
+    public static void Startup()
+    {
+        A.Startup();
+        Serving = true;
+        if (LiascapePlayerMedia.C is { Generation: > 0 } c) FirstMet(c); // met already: a save the last app made may have missed it
+    }
+
+    // `serve` runs in this process: the first player it meets gets what was saved before (a one-shot CLI run saves nothing a
+    // player it meets could miss)
+    internal static bool Serving { get; set; }
+
+    // The first player process this client meets (a later one is a restart: OnRestarted), after its screens are known: whose
+    // values each program takes, and which programs there are (PlayerProgram.Meet).
+    internal static void FirstMet(LiascapePlayerClient client)
+    {
+        if (!Serving) return;
+        LiascapePlayerMedia.QueueEssential(() =>
+        {
+            LiascapePlayerScreens.SyncNow(client);
+            LiascapePlayerMedia.SyncLive(); // the player's own settings and what plays, as a restart's reapply does
+            foreach (var p in PlayerProgram.Known) p.ReconcileUnloaded();
+        });
+    }
     public static Task<string?> Load(Spec spec, string from, int index, bool keepPause) => A.Load(spec, from, index, keepPause);
     public static void End() => A.End();
     internal static void RetryLostDestroy() { foreach (var p in PlayerProgram.Known) p.RetryLostDestroy(); }

@@ -62,11 +62,13 @@ public static class AppOps
         // Persist what's actually playing as the current playlist state. TransitionService.CurrentConfig()
         // (the transition/crossfade gate) reads playlist_state.json — without this, /playlist/play only
         // saved LastSession, so the state stayed stale and scene switches never transitioned/crossfaded.
-        try
+        // Only once it is known to load: a refused list's settings in the bar would go to the rotation that plays on, at the
+        // player's next restart (PlayerProgram.AsSaved). Guard: player-selftest RestartedSettingsAssertions
+        void Persist()
         {
-            SaveSent("all", was => new CustomPlaylist { VideoPaths = persistPaths ?? paths, Settings = ps, Name = was?.Name ?? "" });
+            try { SaveSent("all", was => new CustomPlaylist { VideoPaths = persistPaths ?? paths, Settings = ps, Name = was?.Name ?? "" }); }
+            catch { }
         }
-        catch { }
         var s = SettingsService.Load();
         bool shuffle = ps.Order == PlaylistOrder.Shuffle;
         int interval = EffInterval(s, ps);   // advance-on-end: the minimum play time; else the timer
@@ -83,7 +85,7 @@ public static class AppOps
         // counts from the load on, a scene skipped from the first item. Guard: adapter IT § "screens: what plays across
         // replugs, restarts and screens out of use" ("a Play of [scene, a] on All")
         if (PlayerHelper.LoadProgram(paths, s, ps, shuffle, interval, adv, from: playFrom != null ? "index" : null, index: playFrom ?? 0,
-                key: LiascapePlayerProgram.KeyOf(bar?.Name), beforeLoad: ScreenOps.RejoinAll,
+                key: LiascapePlayerProgram.KeyOf(bar?.Name), beforeLoad: () => { Persist(); ScreenOps.RejoinAll(); },
                 screens: ScreenOps.AfterRejoin(ScreensService.Load())) == null)
             return PlayerHelper.NoPlayableInPlaylist;
         Save(s, new LastSession { Paths = paths, Playlist = true });
@@ -104,10 +106,10 @@ public static class AppOps
         int interval = EffInterval(s, ps);
         bool adv = EffAdvance(s, ps);
         if (!adv && interval == 0 && paths.Count > 1) return "Set an interval greater than 0 to use timed playlists";
-        var bar = SaveSent(id, was => new CustomPlaylist { VideoPaths = persistPaths ?? paths, Settings = ps,
-            Name = (listOf == "all" ? PlaylistService.LoadCurrentState() : was)?.Name ?? "" }).Now;
+        string name = PlaylistService.LoadState(listOf == "all" ? "all" : id)?.Name ?? "";
         void MakeOwn()
         {
+            SaveSent(id, _ => new CustomPlaylist { VideoPaths = persistPaths ?? paths, Settings = ps, Name = name }); // as Persist above
             ScreensService.Update(f =>
             {
                 if (f.Screens.FirstOrDefault(x => x.Id == id) is not { } sc) return;
@@ -118,7 +120,7 @@ public static class AppOps
             _ = LiascapePlayerScreens.Sync(switchFollows: true);
         }
         if (PlayerHelper.LoadProgram(paths, s, ps, ps.Order == PlaylistOrder.Shuffle, interval, adv, from: playFrom != null ? "index" : null,
-                index: playFrom ?? 0, key: LiascapePlayerProgram.KeyOf(bar?.Name, id), target: id, beforeLoad: MakeOwn) == null)
+                index: playFrom ?? 0, key: LiascapePlayerProgram.KeyOf(name, id), target: id, beforeLoad: MakeOwn) == null)
             return PlayerHelper.NoPlayableInPlaylist;
         LiascapePlayerScreens.Announce();
         return "";
@@ -572,18 +574,17 @@ public static class AppOps
     public static string? DeletePlaylist(string name)
     {
         var dir = Path.Combine(LibraryService.TrashPath, "pl-" + Guid.NewGuid().ToString("N")[..8]);
-        string stored;
+        string stored, pointKey = "trash:" + Path.GetFileName(dir);
         List<string> bars;
         lock (_playlistOp)
         {
             if (PlaylistService.Trash(name, dir) is not { } t) return null;
             stored = t.Name;
-            string pointKey = "trash:" + Path.GetFileName(dir);
             LiascapePlayerProgram.MovePoint(LiascapePlayerProgram.KeyOf(stored), pointKey); // before the bars' keys change
             bars = NameBars(AllBars(), was => PlaylistService.SameSaved(was, stored), null);
             lock (_undoLock) { _undo.Add(new UndoBatch(dir, [], [], Playlist: new PlaylistUndo(stored, t.File, bars, pointKey))); _undoVersion++; }
         }
-        BarsNamed(bars, stored);
+        BarsNamed(bars, stored, pointKey);
         EventBus.Broadcast("tray-changed", new { });
         return stored;
     }
@@ -603,7 +604,7 @@ public static class AppOps
             LiascapePlayerProgram.MovePoint(LiascapePlayerProgram.KeyOf(name), LiascapePlayerProgram.KeyOf(now)); // before the bars' keys change
             bars = NameBars(AllBars(), was => PlaylistService.SameSaved(was, name), now);
         }
-        BarsNamed(bars, name);
+        BarsNamed(bars, name, LiascapePlayerProgram.KeyOf(stored));
         EventBus.Broadcast("tray-changed", new { });
         return PlaylistService.RenameOutcome.Renamed;
     }
@@ -623,12 +624,13 @@ public static class AppOps
     private static List<string> NameBars(IEnumerable<string> targets, Func<string?, bool> when, string? name) =>
         targets.Where(target => PlaylistService.NameState(target, when, name)).ToList();
 
-    // bars that had the name `was` got another (NameBars): their running rotations take the key, every page re-reads them
-    private static void BarsNamed(List<string> bars, string? was)
+    // bars that had the name `was` got another (NameBars): their running rotations take the key, every page re-reads them.
+    // `wasKey`: where that name's key went (MovePoint)
+    private static void BarsNamed(List<string> bars, string? was, string? wasKey = null)
     {
         foreach (var target in bars)
         {
-            if (PlaylistService.LoadState(target) is { } bar) ApplyBar(target, new CustomPlaylist { VideoPaths = bar.VideoPaths, Settings = bar.Settings, Name = was });
+            if (PlaylistService.LoadState(target) is { } bar) ApplyBar(target, new CustomPlaylist { VideoPaths = bar.VideoPaths, Settings = bar.Settings, Name = was }, wasKey);
             SayBar(target, null);
         }
     }
@@ -834,12 +836,16 @@ public static class AppOps
 
     // A saved bar to its running rotation, from what it held before. What it holds now is read here, one bar at a time: of two
     // saves at once, the last one to be applied carries the newest, whichever that is.
-    private static void ApplyBar(string target, CustomPlaylist? was)
+    private static void ApplyBar(string target, CustomPlaylist? was, string? wasKey = null)
     {
         var prog = PlayerProgram.For(target);
-        if (!prog.IsActive) return; // may ask the player, so outside the lock: what is under it only queues
+        bool takes = prog.TakesEdits; // may ask the player, so outside the lock: what is under it only queues
         lock (_applying)
-            if (PlaylistService.LoadState(target) is { } now) ApplyToProgram(prog, was, now);
+            if (PlaylistService.LoadState(target) is { } now)
+            {
+                if (was != null) prog.BarEdited(was, now, wasKey); // nobody to take it now, or it doesn't arrive: kept for its return
+                if (takes) ApplyToProgram(prog, was, now);
+            }
     }
 
     // A settings save to every running rotation, All's and each screen's own: what it changes for each, by that one's own bar.
@@ -851,11 +857,14 @@ public static class AppOps
         if (!PlayerProgram.ChangeOf(was, null, now, null).Any) return;
         foreach (var prog in PlayerProgram.Known)
         {
-            if (!prog.IsActive) continue; // outside the lock, as above
+            if (!prog.TakesEdits) continue; // outside the lock, as above
             lock (_applying)
             {
                 var bar = PlaylistService.LoadState(prog.Target)?.Settings;
                 prog.ApplyChange(was, bar, SettingsService.Load(), bar);
+                // a bar given its own values as this was saved: to that save the globals were these already, to this one the
+                // bar had its own already, so with the same value in both neither sees a change
+                if (bar?.OverrideGlobalSettings == true) prog.ReconcileSettings();
             }
         }
     }
@@ -1002,7 +1011,11 @@ public static class AppOps
             var (was, gone) = TakeOut(target, del);
             if (gone.Count > 0) told.Add(target);
             var prog = PlayerProgram.For(target);
-            if (!prog.IsActive) continue;
+            if (!prog.IsActive)
+            {
+                if (gone.Count > 0) ApplyBar(target, was); // for a player that is restarting
+                continue;
+            }
             bool barLeft = PlaylistService.LoadState(target)?.VideoPaths is { Count: > 0 };
             if (gone.Count > 0 && barLeft) { ApplyBar(target, was); continue; }
             // the bar has nothing for it: its own items (an emptied bar's rotation plays on). An empty list is never sent to

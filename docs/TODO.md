@@ -456,6 +456,9 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       suite watches for it; investigate the next sighting from that run's log (what else ran, which frame was held).
 
 ## Backend structure
+- [ ] A playlist's list edited while the player restarts and then the app closed before the player is back: the rotation keeps
+      its old list until the next edit. What the bar held before the edit is known only to the app that took it
+      (`PlayerProgram._missed`), and without it that rotation can't be told from another list under the same playlist.
 - [ ] (owner) The library's trash is never emptied; when should it be? Every deleted wallpaper stays on disk under
       `library/.trash`, with the staging of any copy a crash cut short: nothing calls `AppOps.PurgeTrash`. The Undo stack
       is only in memory, so after a restart the app has no way to bring those items back or to free their space.
