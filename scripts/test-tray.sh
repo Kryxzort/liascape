@@ -108,9 +108,9 @@ ENV=(HOME="$H" XDG_CONFIG_HOME="$C" XDG_CACHE_HOME="$H/.cache" XDG_DATA_HOME="$H
   DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 DBUS_SESSION_BUS_ADDRESS="$ADDR")
 LOG=$T/backend.log
 TLOG=$H/.cache/liascape/liascape-tray.log
-startbe() {
-  rm -f "$C/liascape/serve.port"
-  env -i "${ENV[@]}" "$DOTNET" "$DLL" serve >> "$LOG" 2>&1 & BP=$!
+startbe() { runbe; beup; }
+runbe() { rm -f "$C/liascape/serve.port"; env -i "${ENV[@]}" "$DOTNET" "$DLL" serve >> "$LOG" 2>&1 9>&- & BP=$!; }
+beup() {
   for _ in $(seq 1 300); do [ -s "$C/liascape/serve.port" ] && break; kill -0 $BP 2>/dev/null || break; sleep 0.1; done
   [ -s "$C/liascape/serve.port" ] || { bad "backend didn't start"; tail -15 "$LOG"; exit 1; }
   U=http://127.0.0.1:$(cat "$C/liascape/serve.port"); TOKEN=$(cat "$C/liascape/serve.token")
@@ -173,6 +173,17 @@ check "mute: the user's mute holds with the app closed, and once it runs again" 
 wait_until 5 menu_muted && sleep 0.5 && menu_muted && ok "mute: …the tray's Mute still ticked" || bad "mute: …the tray's Mute is $(toggle Mute)"
 api -o /dev/null -X POST "$U/action" -d '{"name":"toggle-mute"}'
 check "mute: …and one toggle-mute lifts it" "$(api "$U/tray" | jq -c .muted)" "false"
+# a toggle while the backend still starts runs in a process of its own (no port yet): the start is held where it reads what an
+# import left behind, on a FIFO that ends only once the toggle is done
+stopbe
+IM=$H/.local/share/liascape/imports; mkdir -p "$IM"; mkfifo "$IM/hold"; exec 9<>"$IM/hold"
+runbe
+at_hold() { readlink "/proc/$BP/fd/"* 2>/dev/null | grep -qxF "$IM/hold"; }
+wait_until 20 at_hold || bad "mute: the starting backend never read the held import: this proved nothing"
+[ -s "$C/liascape/serve.port" ] && bad "mute: the held backend has its port already: this proved nothing"
+env -i "${ENV[@]}" timeout 30 "$DOTNET" "$DLL" toggle-mute >>"$T/tray-state.log" 2>&1 9>&-
+exec 9>&-; beup
+check "mute: a toggle while the backend starts is the one it goes on with" "$([ -e "$C/liascape/user_mute.state" ] && echo saved) $(api "$U/tray" | jq -c .muted)" "saved true"
 api -o /dev/null -X POST "$U/mute" -d '{"value":false,"user":true}'
 
 echo "== volume: the tray's Volume and Playlists follow /settings and a saved playlist (tray-changed)"

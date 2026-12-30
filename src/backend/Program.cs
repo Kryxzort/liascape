@@ -61,9 +61,6 @@ sealed class Program
                 Console.WriteLine(Usage);
                 return;
             case "serve":
-                // the user's mute outlives the app: without it every wallpaper played from here on would sound again
-                // Guard: scripts/test-tray.sh § mute
-                PlayerHelper.LoadUserMuteState();
                 // Headless web backend for the Electron/React UI. Blocks. The Electron shell spawns this and
                 // reads the chosen port from ~/.config/liascape/serve.port.
                 Liascape.Web.ServerHost.Run(args.Skip(1).ToArray());

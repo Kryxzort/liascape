@@ -107,6 +107,10 @@ public static class ServerHost
 
         LibraryTrash.Mend(start: true); // before a page's library read or a background pass gives a wallpaper whose restore was cut short a new entry, or an import cut off (below) takes a deleted one for its own
         PendingImports.Load(); // before a page can list the library: what an import cut off left half-made isn't in it
+        // The user's mute outlives the app: without it every wallpaper played from here on would sound again. As late as can be:
+        // until the port is open a toggle by key or tray runs in a process of its own, and only its file tells of it. Nothing
+        // above plays or asks for the mute. Guard: scripts/test-tray.sh § mute
+        PlayerHelper.LoadUserMuteState();
         app.Start();
         var port = apiPort;
         Directory.CreateDirectory(ConfigDir);
