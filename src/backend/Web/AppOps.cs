@@ -1419,7 +1419,14 @@ public static class AppOps
                 : first.Same(was) ? at with { Items = at.Items.Union(first.Items).ToList(), Order = LibraryTrash.Into(at.Order, first.Order, del.Contains) } : at;
         if (at is not { Items.Count: > 0 }) return null;
         var bar = new CustomPlaylist { Name = at.Name, VideoPaths = at.Order };
-        var before = LibraryTrash.PlacesBefore(batchDir, target).FirstOrDefault(b => b.Same(bar, del));
+        // the last delete's are nearly always this bar's; only another bar's mean a look at more of them
+        var before = LibraryTrash.PlacesBefore(batchDir, target).Take(1).FirstOrDefault(b => b.Same(bar, del));
+        if (before == null)
+        {
+            var earlier = LibraryTrash.PlacesBefore(batchDir, target).Skip(1).ToList();
+            var gone = LibraryTrash.GoneOf(earlier, del);
+            before = earlier.FirstOrDefault(b => b.Same(bar, del, gone));
+        }
         return before == null ? at : at with { Order = LibraryTrash.Into(at.Order, before.Order, _ => true) };
     }
 
@@ -1434,10 +1441,15 @@ public static class AppOps
     [ApiShape] public sealed record TrashRestoreAnswer(List<TrashRestored> Restored, List<TrashKept> Failed,
         List<PlaylistRestored> RestoredPlaylists, List<PlaylistKept> FailedPlaylists, ServerHost.UndoDepthAnswer Undo);
 
+    private const int TurnMs = 300; // a restore's hold of the playlists' lock
+
     // Each picked wallpaper back as an Undo of its delete brings it, but never over one the library has by now
     // (LibraryTrash.Restore). Its unsubscribe is taken back first, one Steam already carried out is undone (subscribed again), and
     // it leaves the Undo step it was in, if this run made it: that Undo then brings back only the rest.
     // `client`: as Trash's. Guard: scripts/test-trash-view.sh
+    // In turns: hundreds of wallpapers take seconds (each writes its index), and every delete, rename, save and Undo waits for the
+    // playlists' lock, another process's only 3 s before it goes on without it. After each turn the bars hold what is back and the
+    // trash the rest with its places, as after a restore of that many; the next one reads both again. Guard: scripts/test-trash-view.sh § renamed "a long restore"
     // Playlists with wallpapers: what went last comes back first, as Undo after Undo would, so each finds the bar as its delete
     // left it (a bar's name is what tells a wallpaper its bar). Guard: scripts/test-saved-playlists.sh § trash
     public static TrashRestoreAnswer RestoreTrashed(IEnumerable<LibraryTrash.Id> ids, IEnumerable<string> playlists, string? client)
@@ -1453,62 +1465,79 @@ public static class AppOps
         var back = new List<LibraryItem>();
         var bars = new List<string>();
         var again = new List<string>(); // Workshop ids to subscribe again
+        var turn = Stopwatch.StartNew(); // since anyone else could last have the playlists' lock
+        int told = 0;
+        void Tell(string? but)
+        {
+            if (back.Count > told) TellBack(back.Skip(told).ToList(), bars, but);
+            told = back.Count;
+            bars.Clear();
+        }
         foreach (var batch in batches)
         {
             while (lists.TryPeek(out var next) && next.At > LibraryTrash.DeletedAt(batch.First())) RestorePlaylist(lists.Dequeue().Batch, restoredPlaylists, failedPlaylists);
             var dir = LibraryTrash.BatchDir(batch.Key);
             WaitFilled(dir);
-            var here = new List<LibraryItem>();
-            var onto = new List<(string Target, CustomPlaylist? Was)>();
-            lock (_playlistOp) // no rename between the places being read and the bars getting them (NamePlaces)
+            var waiting = new Queue<LibraryTrash.Id>(batch);
+            while (waiting.Count > 0)
             {
-                using var held = HoldPlaylistOp();
-                var saved = LibraryTrash.LoadPlaces(dir); // before its last item takes the file with it
-                foreach (var id in batch)
+                var here = new List<LibraryItem>();
+                var onto = new List<(string Target, CustomPlaylist? Was)>();
+                lock (_playlistOp) // no rename between the places being read and the bars getting them (NamePlaces)
                 {
-                    void Stays(string title, string reason, bool gone = false) => failed.Add(new(id.Batch!, id.Source!, id.Key!, title, reason, gone));
-                    var look = LibraryTrash.LookAt(id);
-                    if (look.Gone) { Stays(look.Title, "It isn't in the trash any more.", gone: true); continue; }
-                    if (look.Blocked != null) { Stays(look.Title, look.Blocked); continue; } // its unsubscribe stays as it is
-                    var w = look.WorkshopId is { } wid ? WorkshopUnsubQueue.Withdraw([wid]) : new([], []);
-                    if (w.Sending.Count > 0) { Stays(look.Title, "Steam is unsubscribing it right now. Try again in a moment."); continue; }
-                    var r = LibraryTrash.Restore(id);
-                    if (r.Item is not { } item)
+                    using var held = HoldPlaylistOp();
+                    var saved = LibraryTrash.LoadPlaces(dir); // before its last item takes the file with it
+                    do
                     {
-                        // as an Undo that can't put the item back (RestoreUndo): what Steam carried out stays so until it is back
-                        foreach (var x in w.Unsubscribed) WorkshopUnsubQueue.Block(x);
-                        Stays(look.Title, r.Why ?? "It isn't in the trash any more.", r.Gone);
-                        continue;
+                        var id = waiting.Dequeue();
+                        void Stays(string title, string reason, bool gone = false) => failed.Add(new(id.Batch!, id.Source!, id.Key!, title, reason, gone));
+                        var look = LibraryTrash.LookAt(id);
+                        if (look.Gone) { Stays(look.Title, "It isn't in the trash any more.", gone: true); continue; }
+                        if (look.Blocked != null) { Stays(look.Title, look.Blocked); continue; } // its unsubscribe stays as it is
+                        var w = look.WorkshopId is { } wid ? WorkshopUnsubQueue.Withdraw([wid]) : new([], []);
+                        if (w.Sending.Count > 0) { Stays(look.Title, "Steam is unsubscribing it right now. Try again in a moment."); continue; }
+                        var r = LibraryTrash.Restore(id);
+                        if (r.Item is not { } item)
+                        {
+                            // as an Undo that can't put the item back (RestoreUndo): what Steam carried out stays so until it is back
+                            foreach (var x in w.Unsubscribed) WorkshopUnsubQueue.Block(x);
+                            Stays(look.Title, r.Why ?? "It isn't in the trash any more.", r.Gone);
+                            continue;
+                        }
+                        here.Add(item);
+                        if (look.WorkshopId is { } subscribe && (w.Unsubscribed.Count > 0 || r.SteamRemoved)) again.Add(subscribe);
+                        restored.Add(new(id.Batch!, id.Source!, id.Key!, look.Title, item.VideoPath, r.SteamRemoved));
+                    } while (waiting.Count > 0 && turn.ElapsedMilliseconds < TurnMs);
+                    back.AddRange(here);
+                    var paths = here.Select(i => i.VideoPath).ToHashSet(StringComparer.Ordinal);
+                    foreach (var p in paths) _trashed.TryRemove(p, out _);
+                    OutOfSteps(paths);
+                    // onto a bar that is still the one the wallpaper was on: days later, in this run too, another playlist may be loaded
+                    foreach (var (target, places) in saved)
+                    {
+                        var (was, now) = PlaylistService.UpdateState(target, bar =>
+                        {
+                            if (bar == null || !places.Same(bar)) return null;
+                            var with = LibraryTrash.Into(bar.VideoPaths, places.Order, p => paths.Contains(p) && places.Items.Contains(p));
+                            return with.Count == bar.VideoPaths.Count ? null : new CustomPlaylist { VideoPaths = with, Settings = bar.Settings, Name = bar.Name };
+                        });
+                        if (now != null) onto.Add((target, was));
                     }
-                    here.Add(item);
-                    if (look.WorkshopId is { } subscribe && (w.Unsubscribed.Count > 0 || r.SteamRemoved)) again.Add(subscribe);
-                    restored.Add(new(id.Batch!, id.Source!, id.Key!, look.Title, item.VideoPath, r.SteamRemoved));
                 }
-                if (here.Count == 0) continue;
-                back.AddRange(here);
-                var paths = here.Select(i => i.VideoPath).ToHashSet(StringComparer.Ordinal);
-                foreach (var p in paths) _trashed.TryRemove(p, out _);
-                OutOfSteps(paths);
-                // onto a bar that is still the one the wallpaper was on: days later, in this run too, another playlist may be loaded
-                foreach (var (target, places) in saved)
+                foreach (var (target, was) in onto)
                 {
-                    var (was, now) = PlaylistService.UpdateState(target, bar =>
-                    {
-                        if (bar == null || !places.Same(bar)) return null;
-                        var with = LibraryTrash.Into(bar.VideoPaths, places.Order, p => paths.Contains(p) && places.Items.Contains(p));
-                        return with.Count == bar.VideoPaths.Count ? null : new CustomPlaylist { VideoPaths = with, Settings = bar.Settings, Name = bar.Name };
-                    });
-                    if (now != null) onto.Add((target, was));
+                    ApplyBar(target, was);
+                    if (!bars.Contains(target)) bars.Add(target);
                 }
-            }
-            foreach (var (target, was) in onto)
-            {
-                ApplyBar(target, was);
-                if (!bars.Contains(target)) bars.Add(target);
+                if (turn.ElapsedMilliseconds < TurnMs) continue;
+                // told now, the page that asked too: a bar it saves meanwhile must have these already
+                Tell(null);
+                Thread.Sleep(20); // who waits for either lock gets it (FileLock looks every 5 ms)
+                turn.Restart();
             }
         }
         while (lists.TryDequeue(out var left)) RestorePlaylist(left.Batch, restoredPlaylists, failedPlaylists);
-        if (back.Count > 0) TellBack(back, bars, client);
+        Tell(client);
         foreach (var i in back) if (i.WorkshopId is { } wid) SteamTodo.DropUnsubscribe(wid);
         SubscribeAgain(again.Distinct().ToList(), back);
         return new(restored, failed, restoredPlaylists, failedPlaylists, UndoDepth());

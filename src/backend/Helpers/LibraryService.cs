@@ -1469,10 +1469,10 @@ public static class LibraryService
         }
     }
 
-    // tests only: `<name>=<key>=<ms>` in the environment makes that item's delete or restore wait there
+    // tests only: `<name>=<key>=<ms>` in the environment makes that item's delete or restore wait there (`*`: every item's)
     internal static void TestPause(string name, string key)
     {
-        if (Environment.GetEnvironmentVariable(name)?.Split('=') is [var held, var ms] && held == key && int.TryParse(ms, out var pause)) System.Threading.Thread.Sleep(pause);
+        if (Environment.GetEnvironmentVariable(name)?.Split('=') is [var held, var ms] && (held == key || held == "*") && int.TryParse(ms, out var pause)) System.Threading.Thread.Sleep(pause);
     }
 
     // Whether what holds a trashed item's name in the library is that same item, come back meanwhile. local/ and workshop/ name

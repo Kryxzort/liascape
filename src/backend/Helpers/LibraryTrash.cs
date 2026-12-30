@@ -242,10 +242,12 @@ public static partial class LibraryTrash
     {
         try
         {
-            foreach (var r in Records().Where(r => r.Source == source && r.Key == key && r.File != back).ToList())
-                if (Read(r.File, key) is { ListOnly: false } e)
-                    try { AtomicFile.WriteAllText(r.File, JsonSerializer.Serialize(e with { ListOnly = true })); }
-                    catch (Exception x) when (x is IOException or UnauthorizedAccessException) { Console.WriteLine($"library: trash: {r.File}: {x.Message}"); }
+            // its one possible file in each batch, never a list of all records: this is asked once per restored wallpaper
+            foreach (var batch in Batches())
+                if (Path.Combine(batch, source, key + RecordSuffix) is var file && file != back && File.Exists(file)
+                    && SourceDirOf(batch, source) != null && Read(file, key) is { ListOnly: false } e)
+                    try { AtomicFile.WriteAllText(file, JsonSerializer.Serialize(e with { ListOnly = true })); }
+                    catch (Exception x) when (x is IOException or UnauthorizedAccessException) { Console.WriteLine($"library: trash: {file}: {x.Message}"); }
         }
         catch (Exception x) when (x is IOException or UnauthorizedAccessException) { Console.WriteLine($"library: trash: {x.Message}"); }
     }
@@ -429,13 +431,13 @@ public static partial class LibraryTrash
         // Whether a bar is still the one these places are on. A saved playlist is the same by its name. An unnamed bar says nothing
         // of itself: it is the same while everything else that was on it then, and is still in the library, is on it (more may have
         // joined); with nothing of that left, while it holds nothing but what it had then (its wallpapers come back one by one).
-        // `here`: in the library still, as far as this question goes. Guard: scripts/test-trash-view.sh § other bar
-        public bool Same(CustomPlaylist? now, HashSet<string>? here = null)
+        // `here`: in the library still, as far as this question goes. `gone`: GoneOf, when many are asked. Guard: scripts/test-trash-view.sh § other bar
+        public bool Same(CustomPlaylist? now, HashSet<string>? here = null, HashSet<string>? gone = null)
         {
             if (now == null) return false;
             if (!string.IsNullOrWhiteSpace(Name)) return PlaylistService.SameSaved(Name, now.Name);
             if (!string.IsNullOrWhiteSpace(now.Name)) return false;
-            var gone = LibraryStore.Removed(Rest.Where(p => here?.Contains(p) != true));
+            gone ??= LibraryStore.Removed(Rest.Where(p => here?.Contains(p) != true));
             var rest = Rest.Where(p => !gone.Contains(p)).ToList();
             return rest.Count > 0 ? rest.All(now.VideoPaths.ToHashSet().Contains) : now.VideoPaths.All(Order.ToHashSet().Contains);
         }
@@ -479,14 +481,33 @@ public static partial class LibraryTrash
     // A playlist's name changed: every batch's places that `which` picks (by bar) are under `name` from now on, so they stay that
     // playlist's and are never a later one's of the old name. A file rewritten keeps its time: PlacesBefore goes by it.
     // Guard: scripts/test-trash-view.sh § renamed
-    public static void NamePlaces(Func<string, BarPlaces, bool> which, string name)
+    public static void NamePlaces(Func<string, BarPlaces, bool> which, string name) => NamePlaces(AllPlaces(), which, name);
+
+    // The unnamed bar `target`, holding `on`, has the name `name` now: the places that are still its (Same) too.
+    public static void NameUnnamed(string target, List<string>? on, string name)
     {
-        List<string> batches;
-        try { batches = Batches().Where(b => !LibraryService.IsSymlink(b) && File.Exists(Path.Combine(b, PlacesFile))).ToList(); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Console.WriteLine($"library: trash: its places on the playlists aren't renamed: {e.Message}"); return; }
-        foreach (var batch in batches)
+        if (on is not { Count: > 0 }) return;
+        var all = AllPlaces();
+        var gone = GoneOf(all.Select(b => b.Bars.GetValueOrDefault(target)).OfType<BarPlaces>());
+        var bar = new CustomPlaylist { VideoPaths = on };
+        NamePlaces(all, (t, at) => t == target && string.IsNullOrWhiteSpace(at.Name) && at.Same(bar, gone: gone), name);
+    }
+
+    // For Same of many places: which of the wallpapers beside them the library has no more, asked once. Asked place by place it
+    // reads the index each time, and the playlists' lock is held meanwhile (3 s for 400 batches in a library of 2000).
+    public static HashSet<string> GoneOf(IEnumerable<BarPlaces> places, HashSet<string>? here = null) =>
+        LibraryStore.Removed(places.Where(b => string.IsNullOrWhiteSpace(b.Name)).SelectMany(b => b.Rest).Where(p => here?.Contains(p) != true).Distinct());
+
+    private static List<(string Batch, Dictionary<string, BarPlaces> Bars)> AllPlaces()
+    {
+        try { return Batches().Where(b => !LibraryService.IsSymlink(b) && File.Exists(Path.Combine(b, PlacesFile))).Select(b => (b, LoadPlaces(b))).ToList(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Console.WriteLine($"library: trash: its places on the playlists aren't renamed: {e.Message}"); return []; }
+    }
+
+    private static void NamePlaces(List<(string Batch, Dictionary<string, BarPlaces> Bars)> all, Func<string, BarPlaces, bool> which, string name)
+    {
+        foreach (var (batch, bars) in all)
         {
-            var bars = LoadPlaces(batch);
             var picked = bars.Where(b => which(b.Key, b.Value)).Select(b => b.Key).ToList();
             if (picked.Count == 0) continue;
             foreach (var target in picked) bars[target] = bars[target] with { Name = name };
@@ -499,12 +520,6 @@ public static partial class LibraryTrash
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Console.WriteLine($"library: {file}: {e.Message}"); }
         }
-    }
-
-    // The unnamed bar `target`, holding `on`, has the name `name` now: the places that are still its (Same) too.
-    public static void NameUnnamed(string target, List<string>? on, string name)
-    {
-        if (on is { Count: > 0 }) NamePlaces((t, at) => t == target && string.IsNullOrWhiteSpace(at.Name) && at.Same(new CustomPlaylist { VideoPaths = on }), name);
     }
 
     public static Dictionary<string, BarPlaces> LoadPlaces(string batchDir)

@@ -11,7 +11,9 @@
 #            rest in their places too, and onto another bar by the number it had
 #  renamed:  a playlist renamed since the delete (once, twice, by another process, while the delete or the restore runs), an unnamed bar
 #            saved under a name, a deleted playlist brought back: the wallpaper returns to its place there; never to a new playlist
-#            under the old name, to a copy saved under another name or to another list saved since; All's bar and a screen's own
+#            under the old name, to a copy saved under another name or to another list saved since; All's bar and a screen's own; a
+#            rename in the middle of a long restore, by this process or another, is answered before its end; one killed in the
+#            middle leaves the bar and the trash with what each had then
 #  undo:     in the run that deleted them: a restore takes the wallpaper out of the Undo step, whose Undo brings the rest alone; after
 #            an Undo the list is empty and a restore of the same is `gone`; a restored one deleted again is undone again
 #  copies:   one wallpaper deleted two and three times, each time another copy, restored in different orders, by this process or
@@ -123,6 +125,12 @@ video() {
   [ -n "$e" ] || e=$(jq -cn --arg k "$2" --arg u "https://x.invalid/$2-$RANDOM" '{title: $k, sourceUrl: $u}')
   head -c 20000 /dev/urandom > "$d/$2.mp4"; printf 'jpg %s' "$RANDOM$RANDOM" > "$d/$2.jpg"
   index "$1" --arg k "$2" --argjson e "$e" '.[$k] = $e'
+}
+# many PREFIX N: small ones, PREFIX1 … PREFIXN, in imported/
+many() {
+  private; local i d
+  for i in $(seq 1 "$2"); do d=$LIB/imported/$1$i; mkdir -p "$d"; echo "$1$i $RANDOM" > "$d/$1$i.mp4"; echo jpg > "$d/$1$i.jpg"; done
+  index imported --arg p "$1" --argjson n "$2" '. + ([range(1; $n + 1) | {key: "\($p)\(.)", value: {title: "\($p)\(.)", sourceUrl: "https://x.invalid/\($p)\(.)"}}] | from_entries)'
 }
 # scene SOURCE ID TITLE: a Wallpaper Engine scene's folder with an entry
 scene() {
@@ -344,6 +352,36 @@ saved Mine a b c; delete b; restore b >/dev/null & w1=$!
 sleep 0.7; [ -e "$LIB/imported/b" ] && bad "the restore is over already — proved nothing"
 named Mine Yours >/dev/null; wait $w1
 check "renamed while the restore ran: back in its place" "$(barname) $(bar)" 'Yours ["a","b","c"]'
+# a long restore: every item takes 100 ms, 40 of them more than another process waits for a lock. It goes in turns, so a rename
+# in the middle is answered while wallpapers still wait in the trash (no time measured: a slow machine only makes the restore longer)
+stopbe; many l 40; startbe "LIASCAPE_TEST_RESTORE_SLOW=*=100"; start2
+all=$(jq -cn '[range(1; 41) | "l\(.)"]'); mapfile -t LS < <(jq -r '.[]' <<<"$all")
+waiting() { find "$TR" -mindepth 3 -maxdepth 3 -path '*/imported/l*' -name '*.meta.json' | wc -l; }
+longrestore() { trash | jq -c '{items: [.items[] | select(.title | test("^l[0-9]+$")) | {batch, source, key}]}' > "$T/long"
+  curl -s -m 60 -o "$T/longbody" -H "X-Liascape-Token: $TOKEN" -H 'Content-Type: application/json' --data @"$T/long" "$U/library/trash/restore" & LR=$!
+  for _ in $(seq 1 200); do [ "$(waiting)" -lt 40 ] && return; sleep 0.02; done; bad "the long restore never began — proved nothing"; }
+saved Mine a "${LS[@]}" c; post /playlist/save '{"name":"Else","playlist":{"name":"Else","videoPaths":[],"settings":{}}}' >/dev/null
+delete "${LS[@]}"; longrestore
+named Mine Yours > "$T/named"; w=$(waiting)
+check "a long restore: a rename meanwhile is answered before its end" "$(cat "$T/named") $([ "$w" -gt 0 ] && echo waiting)" "200 waiting"
+(U=$U2 TOKEN=$TK2 named Else Otherwise) > "$T/named"; w=$(waiting)
+check "a long restore: …and another process's of another playlist" "$(cat "$T/named") $([ "$w" -gt 0 ] && echo waiting)" "200 waiting"
+wait $LR
+check "a long restore: all are back, in their places in the renamed playlist" "$(jq '.restored | length' "$T/longbody") $(barname) $(bar)" "40 Yours $(jq -c '["a"] + . + ["c"]' <<<"$all")"
+check "a long restore: nothing is left of its batch" "$(titles) $(waiting)" "[] 0"
+stop2
+# killed in the middle: what is on the bar stays there, the rest is in the trash with its places
+delete "${LS[@]}"; longrestore
+for _ in $(seq 1 200); do n=$(bar | jq length); [ "$n" -gt 2 ] || [ "$(waiting)" = 0 ] && break; sleep 0.02; done
+kill -9 "$BP"; wait "$BP" $LR 2>/dev/null; BP=""
+[ "$(waiting)" -gt 0 ] || bad "the restore was over before it was killed — proved nothing"
+startbe; on=$(bar); left=$(trash | jq -c '[.items[].title]')
+check "a restore killed between two turns: some are on the bar, the rest is listed, none is lost" \
+  "$(jq -cn --argjson on "$on" --argjson left "$left" '[($on | length) > 2, ($left | length) > 0]') $(( $(ls -d "$LIB"/imported/l* | wc -l) + $(jq length <<<"$left") ))" "[true,true] 40"
+restore "${LS[@]}" >/dev/null
+check "a restore killed between two turns: the rest comes back into its places" "$(barname) $(bar)" \
+  "Yours $(jq -cn --argjson all "$all" --argjson on "$on" --argjson left "$left" '["a"] + ($all | map(select(. as $k | ($on + $left) | index($k)))) + ["c"]')"
+stopbe; private; rm -rf "$LIB"/imported/l[0-9]*; index imported 'with_entries(select(.key | test("^l[0-9]+$") | not))'; startbe
 check "nothing is left in the trash but deleted playlists" "$(titles) $(find "$TR" -mindepth 1 -maxdepth 1 ! -name 'pl-*' | wc -l)" "[] 0"
 check "no request gave up on a lock and wrote without it" "$(cat "$LOG" "$T/backend2.log" | grep -c 'FileLock:.*writing unlocked')" "0"
 private; rm -rf "$TR"/pl-*; rm -f "$D"/playlists/*.json

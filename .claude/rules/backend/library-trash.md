@@ -50,6 +50,10 @@ trash and what Undo does: `library.md` § Trash, delete and Delete from Source.
   places stay with the playlist they were on, and a new one under its old name gets nothing. Whoever reads places to use them, or
   writes them, holds `AppOps.HoldPlaylistOp` from reading the bar's name to the write; a running rotation is told after it
   (`ApplyBar`). Guard: `scripts/test-trash-view.sh` § renamed.
+- Nothing holds that lock for long: another process waits 3 s for it (`FileLock`), then goes on without. A restore of many
+  takes it in turns of 0.3 s, reading places and bars anew in each and telling the pages after it; an Undo is one index write.
+  Work under it that is done for each batch or item never reads an index or lists all records each time (`LibraryTrash.GoneOf`).
+  Guard: `scripts/test-trash-view.sh` § renamed "a long restore", "a restore killed between two turns".
 - Comes back to the library alone, for it can't be told apart or is another playlist: a bar saved under a second name (a copy, the
   places stay the first one's); a bar whose saved playlist was deleted, also once it is saved again, until that playlist is
   back; an unnamed bar saved with other items than `BarPlaces.Same` asks for, or by a caller of `/playlist/save` that names no `screen`.
