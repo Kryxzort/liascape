@@ -139,7 +139,7 @@ for f in $FILES; do
       echo "  $f → nothing in the matrix (bash scripts/test-folder-import.sh + --probe probe-import.js)" >&2; runs probe-import.js 'import:button|import:settings|import:steam|import:lively|import:drop|import:failed' ;;
     # the error modal: the failed imports in it, and an error's own text
     app/ui/src/store/importFailures.ts|app/ui/src/components/ErrorModal.tsx)
-      echo "  $f → nothing in the matrix (--probe probe-import.js --only import:failed; the store's errors in it: --probe probe-hidden.js --only 'undo:|bar:failed')" >&2; runs probe-import.js import:failed; runs probe-hidden.js 'undo:fails|undo:readFails|bar:failed' ;;
+      echo "  $f → nothing in the matrix (--probe probe-import.js --only import:failed; the store's errors in it: --probe probe-hidden.js --only 'undo:|bar:failed|error:')" >&2; runs probe-import.js import:failed; runs probe-hidden.js 'undo:fails|undo:readFails|bar:failed|error:' ;;
     # a Workshop item's files changed in place (its own watcher pass on FolderWatch's watchers)
     src/backend/Web/ItemFilesWatch.cs)
       echo "  $f → nothing in the matrix (bash scripts/test-item-actions.sh § files changed + --probe probe-sidebar.js --only lib:thumbFollows)" >&2; runs probe-sidebar.js lib:thumbFollows ;;

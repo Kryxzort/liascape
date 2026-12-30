@@ -85,6 +85,11 @@
 //                    item's sidebar too, whose Retry works once the backend does; every card stays, the bar shown and the one saved
 //                    keep every wallpaper in its place and the edit. A delete done all the same (its answer lost) leaves no
 //                    empty tile. Browse's Unsubscribe says so on its card. Shots hidden-bar-failed-*.png
+//   error:keys       the error modal takes the keyboard from the Undo that failed: Enter answers it and asks for no second Undo, the
+//                    button has the focus back. One that comes while the search field is typed in: Enter leaves it up, Escape
+//                    closes it, the field has the focus back
+//   error:behind     an error that comes while the deleted wallpapers' dialog covers it: the focus stays in that dialog, Enter dismisses
+//                    nothing unseen; Escape closes the dialog, then the error
 //   hide:undoHeld    /library/undo-depth never answers: Hide still brings up Undo, and Undo brings the card back and goes
 //   hide:lib         the sidebar's Hide on a Library card: the card leaves (fading, per frame), the sidebar closes, the status
 //                    says "Hidden: k1. Undo brings it back.", the stack's /hidden holds its path, a reload keeps it hidden; the
@@ -1136,6 +1141,69 @@ app.whenReady().then(async () => {
         if (!ok) v.push(`${t}: the status bar says "${await status()}" (want "${want}"), the modal ${J(await modalText())} (want "${read}")`);
         if (!(await undoBtn())) v.push(`${t}: no Undo`);
       }));
+
+    await cell("error:keys", async () => {
+      const v = [];
+      await load(); await tab("Library");
+      // a delete that brings up Undo, and an Undo that restores nothing: neither reaches the backend
+      await js(`(() => { window.__asks = 0; const f = window.fetch, undo = { depth: 1, version: 1e9 };
+        window.fetch = (u, o) => { const p = String(u).split("?")[0];
+          if (p.endsWith("/library/trash")) return Promise.resolve(Response.json({ batch: "x", undo }));
+          if (p.endsWith("/library/undo")) { window.__asks++; return Promise.resolve(Response.json({ ok: false, count: 0, title: "k1", failed: [{ videoPath: "k1", title: "k1" }], undo })); }
+          return f(u, o); }; return true; })()`);
+      await delCard("k1");
+      if (!(await waitFor(undoBtn, 4000))) return ["no Undo after the delete — proved nothing"];
+      const UNDO = `document.querySelector('.topbar button[aria-label="Undo"]')`;
+      const enter = async () => { for (const e of [{ type: "keyDown", keyCode: "Return" }, { type: "char", keyCode: "\r" }, { type: "keyUp", keyCode: "Return" }]) send(e); await sleep(700); };
+      const asks = () => js(`window.__asks`), up = async () => (await modalText()) !== null && !(await js(`!!document.querySelector(".modal-backdrop[data-closing]")`));
+      await page(`${UNDO}.focus(); ${UNDO}.click();`);
+      if (!(await waitFor(up, 4000)) || (await asks()) !== 1) return [`the Undo that fails brought no error (${await asks()} asked) — proved nothing`];
+      await sleep(400); await enter();
+      if ((await asks()) !== 1) v.push(`Enter pressed the Undo behind the error again (${await asks()} asked)`);
+      if (await up()) { v.push("Enter doesn't answer the error"); await dismissModal(); }
+      if (!(await js(`document.activeElement === ${UNDO}`))) v.push("the focus isn't back on the button");
+      // typing when it comes
+      await sleep(600);
+      const field = `document.querySelector(".tsearch input")`;
+      await page(`${UNDO}.click(); ${field}.focus();`);
+      if (!(await waitFor(up, 4000))) return [...v, "the second Undo brought no error — proved nothing"];
+      await sleep(400); await enter();
+      if (!(await up())) v.push("Enter meant for the field dismissed the error");
+      await key("Escape");
+      if (!(await waitFor(async () => !(await up()), 2000))) { v.push("Escape doesn't close the error"); await dismissModal(); }
+      if (!(await js(`document.activeElement === ${field}`))) v.push("the search field hasn't the focus back");
+      return v;
+    });
+
+    await cell("error:behind", async () => {
+      const v = [];
+      try {
+        await trashBack(); await deleteReal("k1"); await load(); await tab("Library");
+        // an Undo that restores nothing, its answer held until the dialog is open; it never reaches the backend
+        await js(`(() => { const f = window.fetch; window.fetch = (u, o) => String(u).split("?")[0].endsWith("/library/undo")
+          ? new Promise((go) => { window.__undoGo = () => go(Response.json({ ok: false, count: 0, title: "k1", failed: [{ videoPath: "k1", title: "k1" }], undo: { depth: 1, version: 1e9 } })); }) : f(u, o); return true; })()`);
+        const u = await waitFor(undoBtn, 4000); if (!u) return ["no Undo after the delete — proved nothing"];
+        await clickAt(u.x, u.y);
+        if (!(await waitFor(() => js(`!!window.__undoGo`), 3000))) return ["the Undo was never asked — proved nothing"];
+        await openTrash(1);
+        await js(`window.__undoGo(); true`);
+        const up = () => js(`!!document.querySelector(".modal-backdrop:not([data-closing]) > .err-modal")`), over = () => js(`!!document.querySelector(".modal-backdrop:not([data-closing]) > ${TD}")`);
+        if (!(await waitFor(up, 4000)) || !(await over())) return ["no error behind the dialog — proved nothing"];
+        await sleep(500);
+        const hit = await js(`(() => { const r = document.querySelector(".err-modal .btn").getBoundingClientRect(); return !!document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest(".err-modal"); })()`);
+        if (hit) return ["the error isn't covered by the dialog — proved nothing"];
+        if (!(await js(`document.querySelector("${TD}").contains(document.activeElement)`))) v.push("the error behind the dialog took the focus out of it");
+        for (const e of [{ type: "keyDown", keyCode: "Return" }, { type: "char", keyCode: "\r" }, { type: "keyUp", keyCode: "Return" }]) send(e);
+        await sleep(700);
+        if (!(await up())) return [...v, "Enter dismissed the error nobody could see"];
+        await key("Escape");
+        if (!(await waitFor(async () => !(await over()), 2000))) v.push("Escape doesn't close the dialog on top");
+        if (!(await up())) v.push("Escape closed the error under the dialog");
+        await sleep(700); await key("Escape");
+        if (!(await waitFor(async () => !(await up()), 2000))) v.push("the second Escape doesn't close the error");
+      } finally { await trashBack(); await load(); }
+      return v;
+    });
 
     await cell("bar:failed", async () => {
       const FULL = "the probe's disk is full", AWAY = "Liascape's backend isn't answering", BAR = ["k1", "s1", "k2", "k3"];
