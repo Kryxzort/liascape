@@ -72,7 +72,8 @@ pub const PROBES: &[(&str, ProbeFn, &str)] = &[
     (
         "frames",
         frames::frames,
-        "per output: present intervals (mean/p50/p95/max/count/missed), fps, idle, callbacks",
+        "per output: present intervals (mean/p50/p95/max/count/missed), fps, idle, callbacks, \
+         screen (how long after a present its picture is on the screen)",
     ),
     (
         "snapshot",

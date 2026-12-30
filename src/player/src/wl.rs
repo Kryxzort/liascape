@@ -33,6 +33,9 @@
 //!   10/s per output, `suppressed` counts the rest). The cursor is set to the default
 //!   shape on enter (`wp_cursor_shape_v1` when the compositor has it).
 //!
+//! - **Present to screen:** each present asks `wp_presentation` (when the compositor has it) when its
+//!   frame was shown; the answers feed the output's [`ScreenLatency`] ([`OutputBackend::screen_latency`]).
+//!
 //! - **Cover:** when the cover source is wlr-foreign-toplevel (neither
 //!   Hyprland nor Sway IPC — `crate::signal::choose_from_env`), `zwlr_foreign_toplevel_manager_v1`
 //!   v1–3 is bound if advertised. Each handle's `app_id`/`state`/`output_enter`/`output_leave`
@@ -53,9 +56,12 @@ use sctk::output::{OutputHandler, OutputState};
 use sctk::reexports::calloop_wayland_source::WaylandSource;
 use sctk::reexports::client::globals::registry_queue_init;
 use sctk::reexports::client::protocol::{wl_output, wl_pointer, wl_seat, wl_surface};
-use sctk::reexports::client::{Connection, Proxy, QueueHandle};
+use sctk::reexports::client::{Connection, Proxy, QueueHandle, WEnum};
 use sctk::reexports::protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::{
     Shape, WpCursorShapeDeviceV1,
+};
+use sctk::reexports::protocols::wp::presentation_time::client::{
+    wp_presentation, wp_presentation_feedback,
 };
 use sctk::registry::{ProvidesRegistryState, RegistryState};
 use sctk::seat::pointer::cursor_shape::CursorShapeManager;
@@ -70,6 +76,7 @@ use sctk::shell::wlr_layer::{
 use crate::gfx::{Fbo, Gfx, Tex, WindowTarget};
 use crate::headless::{FrameState, OutputBackend, OutputChange, OutputInfo, PointerSample};
 use crate::log::{self, Level};
+use crate::screen_latency::{self, ScreenLatency};
 use crate::signal::covered::{CoverMap, Toplevel, Toplevels, ft_states};
 use sctk::dispatch2::Dispatch2;
 use sctk::reexports::client::backend::ObjectId;
@@ -284,6 +291,8 @@ struct WlOut {
     frame_armed: bool,
     callbacks: u64,
     last_callback: Option<Instant>,
+    /// Present to screen, from the compositor's feedback.
+    screen: ScreenLatency,
     /// Failed presents in a row, total, and when the next attempt may run.
     fail_streak: u32,
     failures: u64,
@@ -323,6 +332,7 @@ impl WlOut {
 
     /// The surface is new (or re-created): nothing pending, nothing armed.
     fn reset_frames(&mut self) {
+        self.screen.clear();
         self.frame_pending = false;
         self.frame_armed = false;
         self.retry_at = None;
@@ -338,6 +348,9 @@ pub struct WlState {
     layer_shell: LayerShell,
     seat_state: SeatState,
     cursor_shape: Option<CursorShapeManager>,
+    presentation: Option<wp_presentation::WpPresentation>,
+    /// The clock its times are on (`clock_id`, sent once at the bind).
+    presentation_clock: Option<u32>,
     qh: QueueHandle<WlState>,
     outs: Vec<WlOut>,
     dead: Vec<Dead>,
@@ -399,6 +412,10 @@ impl Wayland {
             )
         })?;
         let cursor_shape = CursorShapeManager::bind(&globals, &qh).ok();
+        // Version 1: its `refresh` is 0 on an output with a variable refresh rate.
+        let presentation = globals
+            .bind::<wp_presentation::WpPresentation, _, _>(&qh, 1..=1, PresentationData)
+            .ok();
         // Wlr-ft only as the fallback cover source (Hyprland/Sway use their IPC).
         let ft = (crate::signal::choose_from_env(false) == crate::signal::Choice::Foreign)
             .then(|| globals.bind::<ftm::ZwlrForeignToplevelManagerV1, _, _>(&qh, 1..=3, FtManagerData))
@@ -417,6 +434,8 @@ impl Wayland {
             layer_shell,
             seat_state: SeatState::new(&globals, &qh),
             cursor_shape,
+            presentation,
+            presentation_clock: None,
             qh,
             outs: Vec::new(),
             dead: Vec::new(),
@@ -438,6 +457,7 @@ impl Wayland {
             json!({
                 "outputs": state.outs.iter().map(|o| o.info.name.clone()).collect::<Vec<_>>(),
                 "cursor_shape": state.cursor_shape.is_some(),
+                "presentation_clock": state.presentation_clock,
             }),
         );
         let source = WaylandSource::new(conn.clone(), queue);
@@ -496,6 +516,21 @@ impl Wayland {
 impl WlState {
     fn out_mut(&mut self, name: &str) -> Option<&mut WlOut> {
         self.outs.iter_mut().find(|o| o.info.name == name)
+    }
+
+    /// `wp_presentation` and its clock, when this system can read that clock; else why frames can't be timed.
+    fn presentation(&self) -> Result<(&wp_presentation::WpPresentation, u32), String> {
+        let p = self
+            .presentation
+            .as_ref()
+            .ok_or("the compositor has no wp_presentation: it doesn't say when a frame is shown")?;
+        let clock = self
+            .presentation_clock
+            .ok_or("the compositor hasn't named its presentation clock")?;
+        if screen_latency::clock_ns(clock).is_none() {
+            return Err(format!("the compositor's presentation clock ({clock}) can't be read here"));
+        }
+        Ok((p, clock))
     }
 
     /// Info for `output` from sctk's [`OutputState`]: name, oriented size, refresh.
@@ -630,6 +665,9 @@ impl OutputBackend for Wayland {
 
     fn present(&mut self, gfx: &Gfx, name: &str) -> Result<(), String> {
         let qh = self.state.qh.clone();
+        let presentation = self.state.presentation().ok().map(|(p, clock)| (p.clone(), clock));
+        // The figure starts here, not at the commit: with explicit sync off the swap waits for the GPU first.
+        let began = presentation.as_ref().and_then(|(_, c)| screen_latency::clock_ns(*c));
         let o = self
             .state
             .out_mut(name)
@@ -682,12 +720,22 @@ impl OutputBackend for Wayland {
             let ws = surface.wl_surface();
             ws.frame(&qh, FrameCallbackData(ws.clone()));
         }
+        // Presentation feedback rides on that commit the same way.
+        if let Some((p, _)) = &presentation
+            && let Some(serial) = o.screen.request(Instant::now())
+        {
+            p.feedback(surface.wl_surface(), &qh, FeedbackData(serial));
+        }
         let swapped = gl.target.swap(gfx);
         o.frame_armed = true;
         match swapped {
             Ok(()) => {
                 o.frame_armed = false;
                 o.frame_pending = true;
+                let committed = presentation.and_then(|(_, c)| screen_latency::clock_ns(c));
+                if let (Some(began), Some(committed)) = (began, committed) {
+                    o.screen.on_commit(began, committed, Instant::now());
+                }
                 o.fail_streak = 0;
                 o.retry_at = None;
                 Ok(())
@@ -713,6 +761,12 @@ impl OutputBackend for Wayland {
             failures: o.failures,
             retry_in_ms: retry_in.map(|d| d.as_secs_f64() * 1000.0),
         })
+    }
+
+    fn screen_latency(&self, name: &str) -> Result<&ScreenLatency, String> {
+        self.state.presentation()?;
+        let o = self.out(name).ok_or_else(|| format!("no output {name:?}"))?;
+        Ok(&o.screen)
     }
 
     fn process(&mut self, gfx: &Gfx) {
@@ -1062,6 +1116,7 @@ impl OutputHandler for WlState {
             frame_armed: false,
             callbacks: 0,
             last_callback: None,
+            screen: ScreenLatency::default(),
             fail_streak: 0,
             failures: 0,
             retry_at: None,
@@ -1098,6 +1153,9 @@ impl OutputHandler for WlState {
         let moved = place(&info) != place(&o.info);
         (o.info.x, o.info.y) = (info.x, info.y);
         (o.info.logical_width, o.info.logical_height) = (info.logical_width, info.logical_height);
+        if info.refresh_mhz != o.info.refresh_mhz {
+            o.screen.clear();
+        }
         if !same {
             o.info.hz = info.hz;
             o.info.refresh_mhz = info.refresh_mhz;
@@ -1286,6 +1344,64 @@ impl ProvidesRegistryState for WlState {
         &mut self.registry
     }
     sctk::registry_handlers![OutputState, SeatState];
+}
+
+// ------------------------------------------------------------------ wp_presentation
+
+/// User data of the `wp_presentation`.
+struct PresentationData;
+/// User data of each `wp_presentation_feedback`: its request's serial ([`ScreenLatency::request`]).
+struct FeedbackData(u64);
+
+impl Dispatch2<wp_presentation::WpPresentation, WlState> for PresentationData {
+    fn event(
+        &self,
+        state: &mut WlState,
+        _: &wp_presentation::WpPresentation,
+        event: wp_presentation::Event,
+        _: &Connection,
+        _: &QueueHandle<WlState>,
+    ) {
+        if let wp_presentation::Event::ClockId { clk_id } = event {
+            state.presentation_clock = Some(clk_id);
+        }
+    }
+}
+
+impl Dispatch2<wp_presentation_feedback::WpPresentationFeedback, WlState> for FeedbackData {
+    fn event(
+        &self,
+        state: &mut WlState,
+        _: &wp_presentation_feedback::WpPresentationFeedback,
+        event: wp_presentation_feedback::Event,
+        _: &Connection,
+        _: &QueueHandle<WlState>,
+    ) {
+        use wp_presentation_feedback::Event;
+        match event {
+            Event::Presented { tv_sec_hi, tv_sec_lo, tv_nsec, refresh, flags, .. } => {
+                let at = screen_latency::event_ns(tv_sec_hi, tv_sec_lo, tv_nsec);
+                let kind = match flags {
+                    WEnum::Value(k) => k.bits(),
+                    WEnum::Unknown(k) => k,
+                };
+                let now = Instant::now();
+                for o in &mut state.outs {
+                    if o.screen.on_presented(self.0, at, refresh, kind, now) {
+                        break;
+                    }
+                }
+            }
+            Event::Discarded => {
+                for o in &mut state.outs {
+                    if o.screen.on_discarded(self.0) {
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 // ------------------------------------------------------------------ wlr-foreign-toplevel

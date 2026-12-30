@@ -429,12 +429,23 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       `xrun_count`) has no times, so it can't excuse or blame one run, and it drops every node that has left the graph
       (the mpv and scene nodes torn down at each switch, where the race is). Base the verdicts on it: read it before
       and after the recording and compare per node, or find a source with times (the profiler's per-cycle records).
-- [ ] On a real desktop a video's picture reaches the screen a little after the player presents it (the compositor
-      shows a commit at its next refresh or later), so its sound may lead it by up to a refresh or two: the hermetic
-      measurement (`tests/api.rs::a_videos_sound_leaves_the_sink_when_its_picture_is_presented`) stops at the present
-      (sound 0 to one refresh ahead) and the sink. Measure on a Wayland session with `wp_presentation` feedback and
-      a real sink's reported latency; if the sound leads by more than half a frame, draw the picture that much ahead
-      (`video-timing-offset`, 0 now).
+- [ ] On a real desktop a video's picture reaches the screen a little after the player presents it, so its sound may lead
+      it by up to a refresh or two. The player measures that time per output now (`liascape ctl probe
+      '{"name":"frames"}'` → `outputs[].screen`, `docs/player/modules/wayland.md` § Present to screen); what is left is
+      to read it on real monitors and, if the sound leads by more than half a frame, to draw the picture that much ahead.
+      Measure on a Wayland session: 1. play a 24, a 30 and a 60 fps video with sound, each for a minute, on every
+      monitor, alone and shared by two of different refresh rates, with a variable refresh rate on and off, a busy GPU,
+      and a transition; 2. every 2 s note `refresh_mhz`, `screen` and `paced.missed`, and keep readings with `count` 64,
+      `oldest_age_ms` under 5000 and `hw_clock` true; 3. note the sink's own latency (`pw-dump`, its `Latency` param): mpv already holds the
+      picture back by what the sink reports, so only a sink that reports too little adds to the lead; 4. the lead is
+      `latency_ms` plus, on an output still waiting for its frame callback, up to a refresh: compare it with half a
+      frame at the playing speed (500 / fps / speed ms).
+      The correction, if one is needed: `video-timing-offset` (0 now) at that lead, in real seconds. vo_libmpv hands a
+      frame over that much before its time, but never before the frame ahead of it was due, so it reaches one frame at
+      most. One value per video: the largest lead of the outputs showing it. Set it only over half a frame, move it only
+      when the lead has changed by a few ms for seconds, never during a transition, and check that a change drops or
+      repeats no frame. Not `audio-delay`: a sound started late runs its picture a frame off for its first second.
+      Guard to extend: `tests/api.rs::a_videos_sound_leaves_the_sink_when_its_picture_is_presented`.
 - [ ] `src/player/tests/api.rs::a_looping_videos_sound_has_no_gap_and_stays_in_sync` can fail a first try beside 72
       CPU busy loops with no graph cycle lost: "fewer than 3 wraps in 14 s of a 4 s loop", the wrap at about 3.2 s
       not found in the recording (q1024, 4 s of sound; the later two read 0 ms); the retry passes. Find whether

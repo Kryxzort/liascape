@@ -16,6 +16,9 @@
 //! `totals.present_failed`, `last_present_error`, and `retry_in_ms` while the backend backs
 //! off (`crate::wl::present_backoff`).
 //!
+//! `screen`: how long after a present its picture reaches the screen, in the compositor's own words
+//! (`crate::screen_latency`; `reset` leaves it alone), or `{"unavailable": <why>}`.
+//!
 //! **The seam probe** (design §11 "zero visible seams"): `totals.seam_frames` / `seam_runs`
 //! count composed frames where the visible main layer pointed at a source that had no
 //! texture (drawn transparent) — see [`FrameStats::on_composed`]; `last_seam` names
@@ -406,6 +409,10 @@ pub fn frames(rt: &mut Runtime, args: &Value) -> Result<Value, ApiError> {
                 "scene_repeats": st.scene_repeats,
                 "scene_skipped": st.scene_skipped,
                 "callback_gaps": st.callback_gaps,
+            },
+            "screen": match rt.backend.screen_latency(&o.name) {
+                Ok(s) => s.json(now),
+                Err(why) => json!({ "unavailable": why }),
             },
             "last_seam": st.last_seam,
             "last_present_error": st.last_present_error,

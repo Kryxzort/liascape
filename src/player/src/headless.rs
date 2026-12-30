@@ -15,6 +15,7 @@ use glow::HasContext;
 
 use crate::gfx::{Fbo, Gfx, Tex};
 use crate::graph::ApiError;
+use crate::screen_latency::ScreenLatency;
 use crate::signal::covered::{Cover, CoverMap, CoverState};
 
 /// One output as the backend sees it.
@@ -129,6 +130,10 @@ pub trait OutputBackend {
     /// Pacing state of output `name` (`None` on an unpaced backend).
     fn frame_state(&self, _name: &str) -> Option<FrameState> {
         None
+    }
+    /// How long after a present output `name`'s picture reaches the screen, or why that isn't known.
+    fn screen_latency(&self, _name: &str) -> Result<&ScreenLatency, String> {
+        Err("this output is drawn offscreen, never on a screen".into())
     }
     /// Do the GPU-side work hotplug and configures left pending (create/resize window
     /// targets, free removed outputs with the context current). Called before every

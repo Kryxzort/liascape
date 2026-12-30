@@ -34,6 +34,7 @@ pub mod recipes;
 pub mod redraw;
 pub mod runtime;
 pub mod scene;
+pub mod screen_latency;
 pub mod signal;
 pub mod snapshot;
 pub mod sources;

@@ -42,6 +42,8 @@ bad() { FAIL=$((FAIL + 1)); echo "  FAIL $*"; }
 
 export HOME=$T/home XDG_RUNTIME_DIR=$T/run XDG_STATE_HOME=$T/state XDG_CONFIG_HOME=$T/home/.config XDG_CACHE_HOME=$T/home/.cache
 unset WAYLAND_DISPLAY SWAYSOCK DISPLAY HYPRLAND_INSTANCE_SIGNATURE
+# the drivers' shader cache too: the caller's __GL_SHADER_DISK_CACHE_PATH is the user's real one
+export __GL_SHADER_DISK_CACHE_PATH=$T/nv-shader-cache
 export LIASCAPE_PLAYER_SOCKET=$T/run/p.sock LIASCAPE_PLAYER_VRAM_PROBE=none LIASCAPE_PLAYER_ALLOW_SYNTHETIC_SCENES=1
 
 # a synthetic scene: the frame index drawn into every frame (src/player/src/scene/synthetic.rs)

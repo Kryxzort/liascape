@@ -1,15 +1,17 @@
 # Wayland backend and frame pacing
 
-Covers `src/player/src/wl.rs`, `src/player/src/redraw.rs` and `src/player/src/probe/frames.rs`. Rules:
+Covers `src/player/src/wl.rs`, `src/player/src/redraw.rs`, `src/player/src/screen_latency.rs` and
+`src/player/src/probe/frames.rs`. Rules:
 `.claude/rules/player/gfx-wayland.md` (present, redraw policy, NVIDIA, hotplug, the on-machine check).
 
 ## Backend
 
 `Wayland::connect` (sctk with only the calloop feature — no xkbcommon, no keyboard) binds `wl_compositor`,
-`zwlr_layer_shell_v1`, optionally `wp_cursor_shape_manager_v1`, and `zwlr_foreign_toplevel_manager_v1` only when
-it is the cover source ([signals.md](signals.md)); two roundtrips give output info then first configures. One EGL
-context serves every output and every source. The queue runs in the loop as a `WaylandSource`, which flushes and
-`prepare_read`s before each sleep so events EGL reads off the socket are never stranded.
+`zwlr_layer_shell_v1`, optionally `wp_cursor_shape_manager_v1` and `wp_presentation`, and
+`zwlr_foreign_toplevel_manager_v1` only when it is the cover source ([signals.md](signals.md)); two roundtrips give
+output info then first configures. One EGL context serves every output and every source. The queue runs in the loop
+as a `WaylandSource`, which flushes and `prepare_read`s before each sleep so events EGL reads off the socket are
+never stranded.
 
 One layer surface per `wl_output`: namespace `liascape-player`, all edges anchored at size 0×0 (the configure
 decides), exclusive zone −1, no keyboard, default input region (pointer accepted), opaque region = the whole
@@ -41,6 +43,34 @@ block the one loop thread and drag the 240 Hz output down — pacing comes from 
 `wl_surface.frame` rides on the swap's commit, so it is requested before the swap; a failed swap makes no commit
 and leaves the request armed (`frame_armed`). Failed presents back off 100 ms, then 1 s while they keep failing;
 the `frames` probe shows `present_failed`, `last_present_error`, `retry_in_ms`.
+
+## Present to screen
+
+`wl_surface.frame` says when to draw next, not when a frame was seen. Each present therefore also asks
+`wp_presentation` for feedback on its commit, and the output keeps a running figure from the answers
+(`ScreenLatency`; `probe frames` → `outputs[].screen`). Nothing is asked without a present, so an idle output adds no
+wakeup; a present adds one event, which wakes the loop once more when it doesn't arrive with the frame callback.
+
+- `latency_ms` is the median of the last 64 answers, from the start of `present` to the moment the compositor says the
+  frame turned to light; `p95_ms`, `min_ms`, `max_ms` are the same window's. `swap_ms` is the present's own share (the
+  blit and `eglSwapBuffers`, which waits for the GPU with explicit sync off), the rest the compositor's and the
+  display's. The wait before the present (a new video frame on an output whose callback is still out) is not in it.
+- `count`, `age_ms` (the newest answer) and `oldest_age_ms` say what the figure stands on: an idle output keeps its
+  last one, and after an animation gives way to a picture that redraws once a minute the window is still mostly the
+  animation's. It starts over with a new refresh rate, size, scale or surface; an answer to a frame from before that
+  is ignored.
+- `refresh_ms` null = the compositor names no next refresh: `wp_presentation` version 1, the one bound, says so on an
+  output with a variable refresh rate. Without `hw_clock` the time is the compositor's guess, not the display's.
+- `discarded` frames were never on screen and aren't measured. At most 8 requests are waited for (`in_flight`); presents
+  past that are `unmeasured`. One unanswered for a second is given up (`lost`, a later answer ignored), so answers
+  dropped now and then don't use up the places. The protocol can't take a request back, so each one given up doubles
+  that wait until an answer comes: a compositor that never answers is asked about 20 times in its first hour.
+- `{"unavailable": <why>}`: no `wp_presentation`, or a presentation clock this system can't read. Any clock it can read
+  will do: the present is timed on that same clock.
+
+The figure is only measured; nothing acts on it. mpv times a frame to its sound at the sink, the latency PipeWire
+reports included, and knows nothing of what comes after the frame is handed over ([audio-bus.md](audio-bus.md)
+§ Async streams and latency): the sound leads the picture by this figure plus the wait before the present.
 
 ## Redraw policy
 

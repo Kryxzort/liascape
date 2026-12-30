@@ -3,6 +3,7 @@ paths:
   - "src/player/src/gfx/**"
   - "src/player/src/wl.rs"
   - "src/player/src/redraw.rs"
+  - "src/player/src/screen_latency.rs"
   - "src/player/src/headless.rs"
   - "src/player/src/probe/frames.rs"
   - "src/player/src/api/capture.rs"
@@ -112,6 +113,10 @@ measurements: `docs/player/modules/gfx-egl.md`, `docs/player/modules/composition
   `glDrawBuffer` silently drops every write.
 - Request the frame callback before the swap (it rides on the swap's commit). A failed swap leaves it armed
   (`frame_armed`): never request a second; set `frame_pending` only after a successful swap.
+- Ask for presentation feedback only in `present`, before the swap like the frame callback, one request per commit and
+  at most `MAX_IN_FLIGHT` unanswered; time the present on the compositor's own clock (`screen_latency::clock_ns`),
+  never `Instant`. Clear an output's `ScreenLatency` with its surface, size and refresh rate. Guards: units in
+  `src/player/src/screen_latency.rs`, `scripts/test-present-latency.sh`.
 - Back off failed presents (`present_backoff`) and log `output.present_failed` rate-limited.
 - On resize make the window's context current before re-creating the FBO; on failure keep the old targets.
 - Use swap interval 0 on every window — interval 1 blocks the single loop thread and drags other outputs down.
