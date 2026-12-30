@@ -62,6 +62,20 @@ export function ScreenPopover({ at, chip, onClose }: { at: PopoverAt | null; chi
     return () => screenPopShown(false);
   }, [open, notify]);
 
+  const leave = () => { onClose(); chip.current?.focus({ preventScroll: true }); };
+  // The control pressed may go or rest with the focus on it (Global, Follow All, a list's option), and the focus falls to the
+  // page, where no key reaches these settings: Escape still closes them, any other key brings the focus back in.
+  // Guard: probe-screens screens:pop:focusLost
+  useEffect(() => {
+    if (!open) return;
+    const onLost = (e: globalThis.KeyboardEvent) => {
+      if (e.target !== document.body || document.querySelector(".sel-pop")) return;
+      if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); leave(); } else pop.current?.focus({ preventScroll: true });
+    };
+    addEventListener("keydown", onLost, true);
+    return () => removeEventListener("keydown", onLost, true);
+  });
+
   const s = value && value.target !== "all" ? screens?.screens.find((x) => x.id === value.target) : undefined;
   if (!value || !screens || (value.target !== "all" && !s)) return null;
   const stop = (e: SyntheticEvent) => e.stopPropagation();
@@ -69,7 +83,7 @@ export function ScreenPopover({ at, chip, onClose }: { at: PopoverAt | null; chi
     // an open dropdown's own Escape (Select.tsx listens on the window)
     if (e.key === "Escape" && document.querySelector(".sel-pop")) return;
     e.stopPropagation();
-    if (e.key === "Escape") { e.preventDefault(); onClose(); chip.current?.focus({ preventScroll: true }); return; }
+    if (e.key === "Escape") { e.preventDefault(); leave(); return; }
     if (e.key !== "Tab" || !pop.current) return;
     // Tab goes round inside: the page behind is under the backdrop
     const els = [...pop.current.querySelectorAll<HTMLElement>("button, input")].filter((x) => x.tabIndex >= 0 && !x.matches(":disabled") && x.checkVisibility({ visibilityProperty: true }));

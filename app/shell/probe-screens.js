@@ -50,6 +50,8 @@
 //   screens:pop:open       the chip opens its screen's settings under it, focus in them, Tab going round inside, no key reaching the
 //                          carousel; Escape closes an open list first, then them (focus back on the chip); a click beside closes them
 //                          and nothing else
+//   screens:pop:focusLost  Global pressed takes its button, and the focus, away: Delete doesn't reach the cards selected behind the
+//                          settings, Tab goes back into them, Escape closes them
 //   screens:pop:rename     Enter saves the name, the carousel follows; Escape puts it back, an empty one isn't saved
 //   screens:pop:volume     a drag is heard at once on that screen alone and saved once it rests; Global goes back; the chip mutes that
 //                          screen alone
@@ -874,6 +876,27 @@ app.whenReady().then(async () => {
       await openPop(s2); const shows = J(await shown()); await closePop();
       if (await popAt()) v.push("a click beside it doesn't close it");
       if (J(await shown()) !== shows) v.push("that click reached the page under it");
+      return v;
+    });
+
+    await cell("screens:pop:focusLost", async () => {
+      const v = []; const { s2 } = await two(true);
+      await http("POST", `/screens/${s2}`, { volume: 40 }); await sleep(300);
+      // a delete is counted, never sent
+      await js(`window.__trash = 0; const f = window.fetch; window.fetch = (u, o) => { if (new URL(String(u), location.href).pathname !== "/library/trash") return f(u, o); window.__trash++; return Promise.resolve(Response.json({ error: "not in this probe" }, { status: 500 })); }; return true`);
+      await js(`document.activeElement?.blur(); return true`);
+      send({ type: "keyDown", keyCode: "A", modifiers: ["control"] }); send({ type: "keyUp", keyCode: "A", modifiers: ["control"] }); await sleep(200);
+      const n = await js(`return document.querySelectorAll(".lib-scroll .card.selected").length`);
+      const lose = async (vol) => { if (vol) { await setIn("volume", 40); await sleep(500); } await clickAt(`${ROW("volume")}.querySelector(".mini.ico")`); await sleep(500); return js(`return document.activeElement === document.body`); };
+      await openPop(s2);
+      if (!n || !(await lose(false))) return [`${n} cards selected, the focus on ${await js(`return document.activeElement.tagName`)} after Global — proved nothing`];
+      await key("Escape"); await sleep(250); if (await popAt()) v.push("Escape doesn't close them"); else await openPop(s2);
+      if (!(await lose(true))) return [...v, "the second Global kept the focus — proved nothing"];
+      await key("Tab"); if (!(await js(`return !!document.activeElement.closest(${J(POP)})`))) v.push("Tab didn't go back into the settings");
+      if (!(await lose(true))) return [...v, "the third Global kept the focus — proved nothing"];
+      if ((await js(`return document.querySelectorAll(".lib-scroll .card.selected").length`)) !== n) return [...v, "the cards are no longer selected — proved nothing"];
+      await key("Delete"); // last: its error would take the keys after it
+      if (await js(`return window.__trash`)) v.push(`Delete in the settings deleted the ${n} cards selected behind them`);
       return v;
     });
 
