@@ -210,8 +210,8 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
          all on, and the whole-frame features on / off. Small separate scenes only for what can't be toggled or affects
          the whole frame (bloom / HDR, camera, colour grading, the clock). Made in WE's own editor with our own images,
          saved with WE's captured frames as their expected output; hermetic pixel tests against those frames. Made on
-         Windows: the owner starts a session there and a Claude session drives the editor. Write the spec (each toggle,
-         its region, how it is captured) before that session.
+         Windows: the owner starts a session there and a Claude session drives the editor. Spec:
+         `docs/superpowers/specs/2026-12-30-own-test-scene.md` (its § 9 waits for the owner; then its Linux part first).
        - Check LWE's logic per row against the decompiled WE; fix what differs, starting with puppets.
        - Gap row E6 (`g_EffectTextureProjectionMatrix`, fixed in fork patch 0151), against WE's frames: 3414858021's
          eyes through `--lwe-smoke` at its plain capture's scene times on a core at d4f4dcb and one at 1ad66b8 (on
