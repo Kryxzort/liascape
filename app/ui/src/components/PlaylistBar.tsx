@@ -171,6 +171,11 @@ function setBarH(h: number) {
 // a modal opening. Guard: probe-layout perf:plFold
 const SENSOR_OPTS = { activationConstraint: { distance: 6 } };
 const keyOfPath = (p: string) => p;
+// What a screen reader says after an item's title (dnd-kit points every item's aria-describedby at this one hidden text): how
+// to remove it. An item's own name is its title alone, as a far one's contents are skipped (hooks/useFarItems.ts), its
+// button's words with them; one text for the bar costs nothing per item. dnd-kit's own words tell of dragging by the
+// keyboard, which the bar doesn't have. Guard: probe-plbar bar:says
+const A11Y = { screenReaderInstructions: { draggable: "Remove from playlist: press Tab to reach this wallpaper's remove button, then Enter." } };
 
 export function PlaylistBar() {
   const playlist = useStore((s) => s.playlist);
@@ -294,7 +299,7 @@ export function PlaylistBar() {
       <div className="pl-body" ref={bodyRef}>{shown.length === 0 ? (
         <div className="playlist-bar-empty" data-empty="playlist">Your playlist is empty. Tick the square on library cards to add them, and Play goes through them in turn.</div>
       ) : (
-        <DndContext sensors={sensors} collisionDetection={closestCenter}
+        <DndContext sensors={sensors} collisionDetection={closestCenter} accessibility={A11Y}
           onDragStart={onDragStart} onDragEnd={onDragEnd} onDragCancel={onDragCancel}>
           <SortableContext items={playlist} strategy={horizontalListSortingStrategy}>
             <div className="playlist-bar-row" ref={rowSmooth} onMouseMove={onRowMove} onMouseLeave={() => hv.set(null)}>

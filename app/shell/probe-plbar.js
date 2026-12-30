@@ -23,6 +23,8 @@
 //   bar:oldRead:<k>  a read asked before a rename (k: sync = another client's change, pass = the socket back up) and answered
 //                    after it: the page's next save still posts the new name
 //   bar:lateSave     a save of the bar still on its way when a playlist is renamed: the rename waits until it is in
+//   bar:says         an item as a screen reader has it (the accessibility tree): its title as its name, and in its description
+//                    that it can be removed and how, a far item (data-far) too; doing what it says removes that item
 //   bar:saveFails    an edit whose save fails (a 500): it stays through a read of the bar, is said once it goes on, and is saved
 //                    by itself when saves work again; one the backend refuses (a 400) is said and the bar is as last saved
 //   dialog:elsewhere a rename refused after the dialog was closed and Settings opened says why there
@@ -860,6 +862,44 @@ app.whenReady().then(async () => {
         await js("window.__let()");
         if (await until(async () => (await http("GET", "/playlist/names")).json.join() === "Night,Zen", 5000) === null) v.push("the rename never came after the save");
         if ((await barNow()).videoPaths.length !== K.length - 1) v.push("the held save never landed");
+        return v;
+      } finally { await open(); }
+    });
+    await cell("bar:says", async () => {
+      const v = [], d = win.webContents.debugger, second = `document.querySelectorAll(".pl-item")[1]`;
+      try {
+        await open();
+        if (!d.isAttached()) d.attach("1.3");
+        const ax = async (selector) => {
+          const { root } = await d.sendCommand("DOM.getDocument", { depth: 0 });
+          const { nodeId } = await d.sendCommand("DOM.querySelector", { nodeId: root.nodeId, selector });
+          if (!nodeId) return null;
+          const { nodes } = await d.sendCommand("Accessibility.getPartialAXTree", { nodeId, fetchRelatives: false });
+          const n = nodes.find((x) => !x.ignored); return n ? { name: n.name?.value ?? "", says: n.description?.value ?? "" } : null;
+        };
+        const t = await page(`const e = ${second}; return e ? { key: e.dataset.key, title: e.dataset.title } : null;`);
+        if (!t?.title) return ["the bar has no second item with a title — proved nothing"];
+        // near, and skipped as a far one is (hooks/useFarItems.ts marks those; the short bar has none of its own)
+        for (const where of ["near", "far"]) {
+          await page(`${where === "far" ? `${second}.dataset.far = ""` : `delete ${second}.dataset.far`};`); await sleep(200);
+          const cv = await js(`getComputedStyle(${second}).contentVisibility`);
+          if (where === "far" && cv !== "hidden") v.push(`the far item's contents aren't skipped (${cv}) — proved nothing for it`);
+          const a = await ax(".pl-item:nth-child(2)");
+          console.log(`        ${where}: ${JSON.stringify(a)}`);
+          if (!a) { v.push(`${where}: the item isn't in the accessibility tree`); continue; }
+          if (!a.name.includes(t.title)) v.push(`${where}: its name is ${JSON.stringify(a.name)}, without the title ${JSON.stringify(t.title)}`);
+          if (!/remove from playlist/i.test(a.says) || !/Tab.*Enter/.test(a.says)) v.push(`${where}: nothing says that it can be removed and how: ${JSON.stringify(a.says)}`);
+        }
+        await page(`delete ${second}.dataset.far;`);
+        // what it says is true: from the item, Tab then Enter
+        const n0 = (await barNow()).videoPaths.length;
+        win.focus(); await page(`${second}.focus();`);
+        key("Tab"); await sleep(200);
+        const on = await page(`const a = document.activeElement; return { remove: !!a?.matches(".pl-remove"), key: a?.closest(".pl-item")?.dataset.key ?? null };`);
+        if (!on.remove || on.key !== t.key) return [...v, `Tab from the item went to ${JSON.stringify(on)}, not its remove button`];
+        for (const e of [{ type: "keyDown", keyCode: "Return" }, { type: "char", keyCode: "\r" }, { type: "keyUp", keyCode: "Return" }]) win.webContents.sendInputEvent(e);
+        if (await until(async () => (await barNow()).videoPaths.length === n0 - 1, 4000) === null) v.push("Enter on its remove button removed nothing");
+        else if ((await barNow()).videoPaths.includes(t.key)) v.push("another item was removed");
         return v;
       } finally { await open(); }
     });
