@@ -468,7 +468,7 @@ interface State {
   itemChangedByBackend(path: string, partial: Partial<LibraryItem>): void;
   trashItems(items: LibraryItem[]): Promise<LibraryItem[]>; // the ones that went
   undo(): Promise<void>;
-  restoreTrashed(ids: TrashId[]): ReturnType<typeof api.restoreTrashed>; // deleted wallpapers picked in Settings → Housekeeping
+  restoreTrashed(ids: TrashId[], playlists: string[]): ReturnType<typeof api.restoreTrashed>; // deleted wallpapers and saved playlists picked in Settings → Housekeeping
   setLibQuery(q: string): void; setLibSort(i: number): void;
   // playlist
   inPlaylist(path: string): boolean; toggleInPlaylist(path: string): void; removeFromPlaylist(path: string): void;
@@ -1571,14 +1571,17 @@ export const useStore = create<State>((set, get) => ({
   },
   // the bars' own unsaved edits go out first, as before an Undo: saved after it, they would be without what came back. What the
   // answer says is the dialog's to show (components/TrashDialog.tsx); a failed request throws to it
-  async restoreTrashed(ids) {
+  async restoreTrashed(ids, playlists) {
     await bars.saved();
-    const r = await api.restoreTrashed(ids);
+    const r = await api.restoreTrashed(ids, playlists);
     set(undoOf(r.undo));
     if (r.restored.length) {
       unsubAsked.clear(); // as undo
       rereadLibrary(get);
-      await get().syncPlaylist();
+    }
+    if (r.restored.length || r.restoredPlaylists.length) {
+      const [names] = await Promise.all([r.restoredPlaylists.length ? api.playlistNames().catch(() => null) : null, get().syncPlaylist()]);
+      if (names) set({ playlistNames: names }); // as undo
     }
     return r;
   },

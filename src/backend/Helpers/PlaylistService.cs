@@ -52,7 +52,8 @@ public static class PlaylistService
 
     // Sets a saved bar's Name and nothing else of its file, when the name it has as it is written passes `when`: an edit saved
     // meanwhile stays, and so does the name of another playlist loaded meanwhile. → whether it was set
-    public static bool NameState(string target, Func<string?, bool> when, string? name)
+    // `holds`: and what is on the bar then passes it too
+    public static bool NameState(string target, Func<string?, bool> when, string? name, Func<List<string?>, bool>? holds = null)
     {
         var file = StatePath(target);
         if (!File.Exists(file)) return false;
@@ -63,7 +64,7 @@ public static class PlaylistService
             {
                 if (AtomicFile.ReadJson<JsonObject>(file) is not { } bar) return false;
                 var was = (string?)bar["Name"];
-                if (was == name || !when(was)) return false;
+                if (was == name || !when(was) || holds?.Invoke((bar["VideoPaths"] as JsonArray ?? []).Select(p => (string?)p).ToList()) == false) return false;
                 bar["Name"] = name;
                 AtomicFile.WriteAllText(file, bar.ToJsonString(Indented));
                 return true;
@@ -136,17 +137,23 @@ public static class PlaylistService
         _renamed.Remove(to);
     }
 
-    // Moves the saved playlist into `trashDir` (the library's trash: purged at start and close, like a trashed item) — never
-    // deleted, so an Undo brings it back as it was. → its stored name and the file it is kept in, null when none is saved under it.
-    public static (string Name, string File)? Trash(string name, string trashDir)
+    // Moves the saved playlist into `trashDir` (a folder of its own in the library's trash), never deleted: an Undo, or the
+    // trash's list after a restart (TrashedPlaylists), brings it back as it was. `bars`: the playlist bars saved as it, for that
+    // list. → its stored name and the file it is kept in, null when none is saved under it.
+    public static (string Name, string File)? Trash(string name, string trashDir, Dictionary<string, List<string>> bars)
     {
         lock (_edit)
         {
             using var _ = HoldSaved();
             if (StoredName(name) is not { } stored) return null;
             Directory.CreateDirectory(trashDir);
-            var kept = Path.GetFullPath(Path.Combine(trashDir, "playlist.json"));
-            File.Move(SavedFile(name), kept);
+            var kept = TrashedPlaylists.FileIn(trashDir);
+            try
+            {
+                TrashedPlaylists.Write(trashDir, new(stored, DateTime.UtcNow, bars));
+                File.Move(SavedFile(name), kept);
+            }
+            catch { TrashedPlaylists.DropEmpty(trashDir); throw; }
             Redirect(stored, kept);
             return (stored, kept);
         }
@@ -177,6 +184,20 @@ public static class PlaylistService
                     return Back(SavedFile(free));
                 }
             }
+        }
+    }
+
+    // A trashed playlist back under `name` alone, byte for byte: false, both as they were, when another has that name. For one
+    // picked from the trash's list. Guard: scripts/test-saved-playlists.sh § trash
+    public static bool RestoreAs(string keptFile, string name)
+    {
+        lock (_edit)
+        {
+            using var _ = HoldSaved();
+            Directory.CreateDirectory(SavedFolder);
+            if (StoredName(name) != null || !TryMove(keptFile, SavedFile(name))) return false;
+            Redirect(keptFile, SavedAs(name));
+            return true;
         }
     }
 

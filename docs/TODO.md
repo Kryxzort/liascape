@@ -513,7 +513,7 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       space until then (the item "The library's trash is never emptied" below).
 - [ ] (owner) The library's trash is never emptied; when should it be? Every deleted wallpaper stays on disk under
       `library/.trash`, with the staging of any copy a crash cut short: nothing calls `AppOps.PurgeTrash`. Settings →
-      Deleted wallpapers shows them with their size and brings them back, but nothing there frees their space.
+      Deleted wallpapers and playlists shows them with their size and brings them back, but nothing there frees their space.
       Recommended: at the backend's start, delete only batches older than a set number of days (say 30), so neither a crash
       nor a failed Undo costs files at once. Purge nothing before the owner has answered: the first purge deletes
       everything ever deleted.
@@ -525,8 +525,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       the Library: their `local/<id>` links lead nowhere, and the auto-import makes no new link where an old one is
       (`LibraryService.SyncWallpaperEngine`). Point them at Steam's folder of today, as a restored one already is
       (`LibraryTrash.Repoint`). Read in the code, not reproduced.
-- [ ] A deleted saved playlist can't be brought back after a restart: its file is kept in `library/.trash/pl-…`, but only
-      the in-memory Undo reads it, and Settings → Deleted wallpapers lists wallpapers alone.
 - [ ] The web API's plain `{error}` refusals under the UI's compile-time check (`scripts/test-backend-api-shapes.sh`): they
       are still anonymous objects (`ErrorAnswer`, `src/backend/Web/ErrorAnswer.cs`, covers only the ones that say more), so a
       renamed `error` in one would show the path and status instead of the words.

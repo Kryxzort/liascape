@@ -568,12 +568,16 @@ public static class AppOps
     // renamed and deleted", § "a renamed playlist's resume point"; matrix plDelete
     public static string? DeletePlaylist(string name)
     {
-        var dir = Path.Combine(LibraryService.TrashPath, "pl-" + Guid.NewGuid().ToString("N")[..8]);
-        string stored, pointKey = "trash:" + Path.GetFileName(dir);
+        var dir = TrashedPlaylists.BatchDir(TrashedPlaylists.NewBatch());
+        string stored, pointKey = TrashPoint(dir);
         List<string> bars;
         lock (_playlistOp)
         {
-            if (PlaylistService.Trash(name, dir) is not { } t) return null;
+            using var _ = HoldPlaylistOp();
+            var onBars = new Dictionary<string, List<string>>();
+            foreach (var target in AllBars())
+                if (PlaylistService.LoadState(target) is { } bar && PlaylistService.SameSaved(bar.Name, name)) onBars[target] = bar.VideoPaths ?? [];
+            if (PlaylistService.Trash(name, dir, onBars) is not { } t) return null;
             stored = t.Name;
             LiascapePlayerProgram.MovePoint(LiascapePlayerProgram.KeyOf(stored), pointKey); // before the bars' keys change
             bars = NameBars(AllBars(), was => PlaylistService.SameSaved(was, stored), null);
@@ -593,6 +597,7 @@ public static class AppOps
         List<string> bars;
         lock (_playlistOp)
         {
+            using var _ = HoldPlaylistOp();
             var r = PlaylistService.Rename(name, newName, out var now);
             stored = now;
             if (r != PlaylistService.RenameOutcome.Renamed) return r;
@@ -610,6 +615,12 @@ public static class AppOps
     // with its file's lock inside) and PlaylistMoves'. Nothing under it waits for the player: MovePoint queues its send, and a
     // running rotation takes its key after it (BarsNamed). Guard: scripts/test-saved-playlists.sh § races
     private static readonly object _playlistOp = new();
+    // and over every liascape process on this library, right inside it: a restore there of a playlist whose delete here still
+    // runs would find its bars not yet left. Guard: scripts/test-saved-playlists.sh § trash
+    private static IDisposable HoldPlaylistOp() => FileLock.Hold(Path.Combine(AppDirs.Data, "playlist-op"));
+
+    // the key a deleted playlist's resume points wait under, by its folder in the trash: known after a restart too
+    private static string TrashPoint(string batchDir) => "trash:" + Path.GetFileName(batchDir);
 
     // every playlist bar there may be: All's and each screen's own (one unplugged or back on All too: its bar is there for its
     // next play)
@@ -1225,6 +1236,7 @@ public static class AppOps
         ScreensUndo? choice = null;
         lock (_playlistOp) // a delete still taking its playlist off the bars is over first
         {
+            using var _ = HoldPlaylistOp();
             lock (_undoLock)
             {
                 if (_undo.Count == 0) return new(false, 0, null);
@@ -1249,11 +1261,15 @@ public static class AppOps
                 else if (batch.Playlist is { } pu)
                 {
                     // the step goes only once the playlist is back: one that failed (the disk) stays for the next Undo, unless its
-                    // file is gone from the trash (it would block every step under it)
+                    // file is gone from the trash (it would block every step under it): another process brought it back, say
                     try { backAs = PlaylistService.Restore(pu.KeptFile, pu.Name); }
                     catch (Exception e)
                     {
-                        if (!File.Exists(pu.KeptFile)) { _undo.RemoveAt(_undo.Count - 1); _undoVersion++; }
+                        if (!File.Exists(pu.KeptFile) && !LibraryService.IsSymlink(pu.KeptFile))
+                        {
+                            _undo.RemoveAt(_undo.Count - 1); _undoVersion++;
+                            return new(false, 0, null, $"Can't bring back the playlist \"{pu.Name}\": it isn't in the trash any more", "playlist");
+                        }
                         return new(false, 0, null, $"Couldn't bring back the playlist \"{pu.Name}\": {e.Message}", "playlist");
                     }
                     _undo.RemoveAt(_undo.Count - 1); _undoVersion++;
@@ -1276,7 +1292,7 @@ public static class AppOps
             }
             if (backAs != null)
             {
-                LibraryService.PurgeBatch(batch.BatchDir); // empty now
+                TrashedPlaylists.DropEmpty(batch.BatchDir);
                 LiascapePlayerProgram.MovePoint(batch.Playlist!.PointKey, LiascapePlayerProgram.KeyOf(backAs)); // before the bars' keys change
                 // each bar that was saved as it is that playlist again, while it is still unsaved (another load since keeps its own)
                 named = NameBars(batch.Playlist.Bars, string.IsNullOrWhiteSpace, backAs);
@@ -1291,8 +1307,8 @@ public static class AppOps
         var (back, left, taken) = RestoreUndo(batch, w.Unsubscribed, client);
         if (back.Count == 0 && left.Count == 0)
             return new(false, 0, null, batch.Items.Any(i => LibraryTrash.Holds(batch.BatchDir, i.VideoPath)) && Directory.Exists(batch.BatchDir)
-                ? batch.Items.Count == 1 ? $"{batch.Items[0].Title} is in your library again. The copy you deleted is in Settings, under Deleted wallpapers"
-                    : "They are in your library again. The copies you deleted are in Settings, under Deleted wallpapers"
+                ? batch.Items.Count == 1 ? $"{batch.Items[0].Title} is in your library again. The copy you deleted is in Settings, under Deleted wallpapers and playlists"
+                    : "They are in your library again. The copies you deleted are in Settings, under Deleted wallpapers and playlists"
                 : batch.Items.Count == 1 ? $"Can't restore {batch.Items[0].Title}: its files aren't in the trash any more" : "Can't restore them: their files aren't in the trash any more");
         return new(back.Count > 0, back.Count, back.FirstOrDefault()?.Title, Paths: back.Select(i => i.VideoPath).ToList(), Failed: left.Select(i => (i, taken.Contains(i))).ToList());
     }
@@ -1312,26 +1328,39 @@ public static class AppOps
         return before == null ? at : at with { Order = LibraryTrash.Into(at.Order, before.Order, _ => true) };
     }
 
-    // ---- a deleted wallpaper picked from the trash (Settings → Deleted wallpapers; Helpers/LibraryTrash.cs) ----
+    // ---- deleted wallpapers and saved playlists picked from the trash (Settings → Deleted wallpapers and playlists;
+    // Helpers/LibraryTrash.cs, Helpers/TrashedPlaylists.cs) ----
     // `Waits`: its files come once Steam has downloaded it again. `Gone`: it wasn't in the trash any more (a second click, another
     // window), which is no failure to show
     [ApiShape] public sealed record TrashRestored(string Batch, string Source, string Key, string Title, string VideoPath, bool Waits);
     [ApiShape] public sealed record TrashKept(string Batch, string Source, string Key, string Title, string Reason, bool Gone);
-    [ApiShape] public sealed record TrashRestoreAnswer(List<TrashRestored> Restored, List<TrashKept> Failed, ServerHost.UndoDepthAnswer Undo);
+    [ApiShape] public sealed record PlaylistRestored(string Batch, string Name);
+    [ApiShape] public sealed record PlaylistKept(string Batch, string Name, string Reason, bool Gone);
+    [ApiShape] public sealed record TrashRestoreAnswer(List<TrashRestored> Restored, List<TrashKept> Failed,
+        List<PlaylistRestored> RestoredPlaylists, List<PlaylistKept> FailedPlaylists, ServerHost.UndoDepthAnswer Undo);
 
     // Each picked wallpaper back as an Undo of its delete brings it, but never over one the library has by now
     // (LibraryTrash.Restore). Its unsubscribe is taken back first, one Steam already carried out is undone (subscribed again), and
     // it leaves the Undo step it was in, if this run made it: that Undo then brings back only the rest.
     // `client`: as Trash's. Guard: scripts/test-trash-view.sh
-    public static TrashRestoreAnswer RestoreTrashed(IEnumerable<LibraryTrash.Id> ids, string? client)
+    // Playlists with wallpapers: what went last comes back first, as Undo after Undo would, so each finds the bar as its delete
+    // left it (a bar's name is what tells a wallpaper its bar). Guard: scripts/test-saved-playlists.sh § trash
+    public static TrashRestoreAnswer RestoreTrashed(IEnumerable<LibraryTrash.Id> ids, IEnumerable<string> playlists, string? client)
     {
+        var restoredPlaylists = new List<PlaylistRestored>();
+        var failedPlaylists = new List<PlaylistKept>();
+        var lists = new Queue<(string Batch, DateTime At)>(playlists.Distinct()
+            .Select(b => (b, TrashedPlaylists.Look(b)?.Row.DeletedAt ?? DateTime.MinValue)).OrderByDescending(p => p.Item2));
+        var batches = ids.Distinct().GroupBy(i => i.Batch!).ToList();
+        if (lists.Count > 0) batches = batches.OrderByDescending(b => LibraryTrash.DeletedAt(b.First())).ToList();
         var restored = new List<TrashRestored>();
         var failed = new List<TrashKept>();
         var back = new List<LibraryItem>();
         var bars = new List<string>();
         var again = new List<string>(); // Workshop ids to subscribe again
-        foreach (var batch in ids.Distinct().GroupBy(i => i.Batch!))
+        foreach (var batch in batches)
         {
+            while (lists.TryPeek(out var next) && next.At > LibraryTrash.DeletedAt(batch.First())) RestorePlaylist(lists.Dequeue().Batch, restoredPlaylists, failedPlaylists);
             var dir = LibraryTrash.BatchDir(batch.Key);
             WaitFilled(dir);
             var saved = LibraryTrash.LoadPlaces(dir); // before its last item takes the file with it
@@ -1370,10 +1399,47 @@ public static class AppOps
                     return with.Count == bar.VideoPaths.Count ? null : new CustomPlaylist { VideoPaths = with, Settings = bar.Settings, Name = bar.Name };
                 }) && !bars.Contains(target)) bars.Add(target);
         }
+        while (lists.TryDequeue(out var left)) RestorePlaylist(left.Batch, restoredPlaylists, failedPlaylists);
         if (back.Count > 0) TellBack(back, bars, client);
         foreach (var i in back) if (i.WorkshopId is { } wid) SteamTodo.DropUnsubscribe(wid);
         SubscribeAgain(again.Distinct().ToList(), back);
-        return new(restored, failed, UndoDepth());
+        return new(restored, failed, restoredPlaylists, failedPlaylists, UndoDepth());
+    }
+
+    // One picked playlist back under its own name, as an Undo of its delete brings it (its resume points, the bars, the tray), but
+    // never beside another of that name; its Undo step goes. Days may have passed: a bar gets the name back only while it is
+    // unsaved and still holds something of what it had, never one filled with something else since.
+    private static void RestorePlaylist(string batch, List<PlaylistRestored> restored, List<PlaylistKept> failed)
+    {
+        string dir = TrashedPlaylists.BatchDir(batch), name;
+        List<string> named = [];
+        lock (_playlistOp)
+        {
+            using var _ = HoldPlaylistOp();
+            void Stays(string n, string why, bool gone = false)
+            {
+                if (!gone) Console.WriteLine($"playlists: restore: \"{n}\" ({batch}) stays in the trash: {why}");
+                failed.Add(new(batch, n, why, gone));
+            }
+            if (TrashedPlaylists.Look(batch) is not { } look) { Stays("", "It isn't in the trash any more.", gone: true); return; }
+            name = look.Row.Name;
+            if (look.Row.Blocked is { } blocked) { Stays(name, blocked); return; }
+            try
+            {
+                if (!PlaylistService.RestoreAs(TrashedPlaylists.FileIn(dir), name)) // saved by another process this moment
+                { Stays(name, TrashedPlaylists.Look(batch)?.Row.Blocked ?? "Another playlist has its name now."); return; }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Stays(name, $"It couldn't be moved: {e.Message}"); return; }
+            TrashedPlaylists.DropEmpty(dir);
+            lock (_undoLock) if (_undo.RemoveAll(b => b.Playlist != null && b.BatchDir == dir) > 0) _undoVersion++;
+            LiascapePlayerProgram.MovePoint(TrashPoint(dir), LiascapePlayerProgram.KeyOf(name)); // before the bars' keys change
+            named = look.Bars.Where(b => PlaylistService.NameState(b.Key, string.IsNullOrWhiteSpace, name,
+                now => b.Value is not { Count: > 0 } ? now.Count == 0 : now.Any(p => p != null && b.Value.Contains(p)))).Select(b => b.Key).ToList();
+            restored.Add(new(batch, name));
+            Console.WriteLine($"playlists: restore: \"{name}\" is back from the trash");
+        }
+        BarsNamed(named, null);
+        EventBus.Broadcast("tray-changed", new { });
     }
 
     // The restored wallpapers out of every Undo step: one deleted more than once has a copy in each, and the user chose this one, so

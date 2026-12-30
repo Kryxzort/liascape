@@ -37,6 +37,11 @@
 #  picked:   a wallpaper picked in place of the playlist while the player is away, the bar edited before or after it and the app
 #            closed: the next app, `liascape restore` or a volume key ends the playlist, puts the pick on and leaves no edit
 #            waiting; an edit alone, or a Play since the pick, keeps the playlist and gives it the edit; on All and on a screen
+#  trash:    a deleted playlist in the trash's list (GET /library/trash `playlists`, Settings' dialog) and back from it by
+#            /library/trash/restore {playlists: [batch]}: after a restart, byte for byte, the bars that still hold its wallpapers,
+#            the tray and the resume point as after an Undo; its name saved again refuses it with both as they are; several of
+#            one name; the Undo steps and the list agree, over two processes too; with a wallpaper in one request; one that can't
+#            be read is listed with why and hides no other; a name that isn't a deleted playlist's folder → 400
 # Runs in its own network namespace (`unshare -rnm` + `scripts/test-netns.sh`), a temp HOME + XDG dirs and a private backend
 # whose player is an `exit 1` stub, or § missed's stand-in (nothing plays: the rotation's side is the UI matrix's plDelete / plRename cells, and per
 # screen test-liascape-player-adapter.sh § "screens: a saved playlist renamed and deleted").
@@ -67,7 +72,7 @@ if [ -z "${LIASCAPE_SAVEDPL_T:-}" ]; then
   trap cleanup EXIT
   trap 'exit 130' INT TERM HUP
   export DOTNET LIASCAPE_SAVEDPL_T=$T
-  timeout -k 10 720 unshare -rnm bash "$ROOT/scripts/test-netns.sh" "$T" bash "${BASH_SOURCE[0]}"
+  timeout -k 10 900 unshare -rnm bash "$ROOT/scripts/test-netns.sh" "$T" bash "${BASH_SOURCE[0]}"
   exit $?
 fi
 
@@ -405,6 +410,113 @@ waits() {
 check "a save waits for it" "$(waits /playlist/save "{\"name\":\"Chi\",\"playlist\":{\"videoPaths\":[\"$A\"],\"name\":\"Chi\"}}") $(jq -c .VideoPaths "$P/Chi.json")" "waited 200 [\"$A\"]"
 check "a delete waits for it" "$(waits /playlist/delete '{"name":"Chi"}') $([ -e "$P/Chi.json" ] && echo there || echo gone)" "waited 200 gone"
 check "its Undo waits for it" "$(waits /library/undo '') $([ -e "$P/Chi.json" ] && echo back || echo gone)" "waited 200 back"
+echo "== trash"
+# another liascape process on the same library, with a config of its own
+start2() {
+  mkdir -p "$T/cfg2/liascape"; cp "$C/settings.json" "$T/cfg2/liascape/"; rm -f "$T/cfg2/liascape/serve.port"
+  (cd /tmp && exec env XDG_CONFIG_HOME="$T/cfg2" "$DOTNET" "$DLL" serve >> "$T/backend2.log" 2>&1) & BP2=$!
+  for _ in $(seq 1 300); do [ -s "$T/cfg2/liascape/serve.port" ] && break; sleep 0.1; done
+  U2=http://127.0.0.1:$(cat "$T/cfg2/liascape/serve.port"); TK2=$(cat "$T/cfg2/liascape/serve.token")
+  for _ in $(seq 1 50); do curl -sf -m 2 -H "X-Liascape-Token: $TK2" "$U2/health" >/dev/null && break; sleep 0.1; done
+}
+on2() { ( U=$U2 TOKEN=$TK2; "$@" ); }   # a helper asked of the other process
+TR=$D/library/.trash
+listed() { get /library/trash | jq -c '[.playlists[]?.name]'; }
+prow() { get /library/trash | jq -c --arg n "$1" '[.playlists[]? | select(.name == $n)][0]'; }
+restorepl() { # NAME… → the code; every deleted playlist of these names, the answer in $T/body
+  post /library/trash/restore "$(get /library/trash | jq -c '{playlists: [.playlists[]? | select(.name as $t | $ARGS.positional | index($t)) | .batch]}' --args "$@")"; }
+saidpl() { jq -c '[[.restoredPlaylists[]?.name], [.failedPlaylists[]?.name]]' "$T/body" 2>/dev/null; }
+del() { post /playlist/delete "{\"name\":\"$1\"}" >/dev/null; }
+trashsum() { (cd "$TR" && find . -type f -print0 | sort -z | xargs -0 -r sha256sum) | sha256sum; }
+rm -rf "$TR"/pl-*; stopbe; startbe
+S3='{"overrideGlobalSettings":true,"rotationIntervalSeconds":77}'
+post /playlist/save "{\"name\":\"Night\",\"playlist\":{\"videoPaths\":[\"$B\",\"$A\",\"/gone/x.mp4\"],\"name\":\"Night\",\"settings\":$S3}}" >/dev/null
+S_NIGHT=$(sum Night); post /playlist/state "{\"videoPaths\":[\"$B\",\"$A\"],\"name\":\"Night\"}" >/dev/null
+setbar s1 "[\"$A\"]" 61 Night; setbar s2 "[\"$B\"]" 62 Night; setbar s3 "[\"$B\"]" 63 Theta
+del Night
+check "a deleted playlist is listed with its name, wallpapers and when" \
+  "$(prow Night | jq -c --arg d "$(date -u +%Y-%m-%d)" '[.name, .count, (.deletedAt[0:10] >= "2026" and (.deletedAt | length) > 10), .blocked, (.batch | test("^pl-[0-9a-f]{8}$"))]')" '["Night",3,true,null,true]'
+setbar s2 "[\"/x/other.mp4\"]" 62 ""
+stopbe; startbe
+check "after a restart too, with nothing to undo" "$(listed) $(depth)" '["Night"] 0'
+check "restored" "$(restorepl Night) $(saidpl)" '200 [["Night"],[]]'
+check "…byte for byte: its order, its own settings, a wallpaper that is gone" "$(sum Night)" "$S_NIGHT"
+check "…saved and listed, out of the trash, its folder gone" "$(names | jq -c 'index("Night") != null') $(listed) $(ls -d "$TR"/pl-* 2>/dev/null | wc -l)" "true [] 0"
+check "…All's bar and the screen's that still hold its wallpapers are it again; another list's, another playlist's aren't" "$(barname) $(bar .s1) [$(bar .s2)] $(bar .s3)" "Night Night [-] Theta"
+check "…the tray says so" "$(trayname)" "Night"
+check "…its resume point back under its name" "$(moves -2)" '[["name:Night","trash"],["trash","name:Night"]]'
+
+del Night; save Night "[\"$A\"]"; NEW=$(sum Night); BEFORE=$(trashsum)
+check "its name saved again: the list says which has it" "$(prow Night | jq -c '.blocked | contains("\"Night\"")')" "true"
+check "…a restore leaves both as they are" "$(restorepl Night) $(saidpl) $(jq -r '.failedPlaylists[0].gone, (.failedPlaylists[0].reason | contains("\"Night\""))' "$T/body" | xargs) $(sum Night) $(trashsum)" "200 [[],[\"Night\"]] false true $NEW $BEFORE"
+check "…and its Undo step" "$(depth)" "1"
+del Night
+check "several deleted of one name are several entries, the newest first" "$(get /library/trash | jq -c '[.playlists[]? | [.name, .count]]')" '[["Night",1],["Night",3]]'
+ONE=$(get /library/trash | jq -r '.playlists[-1].batch // "none"')
+check "…the older one back, the other stays" "$(post /library/trash/restore "{\"playlists\":[\"$ONE\"]}") $(sum Night) $(get /library/trash | jq -c '[.playlists[]?.count]')" "200 $S_NIGHT [1]"
+check "…its Undo step went with it" "$(depth)" "1"
+check "a second restore of it: gone, no failure of its own" "$(post /library/trash/restore "{\"playlists\":[\"$ONE\"]}") $(jq -c '[.failedPlaylists[]?.gone]' "$T/body")" "200 [true]"
+post /library/undo '' >/dev/null
+check "the Undo of the other brings it under a free name, and it leaves the list" "$(jq -r .title "$T/body") $(sum "Night (2)" | grep -c .) $(listed) $(depth)" "Night (2) 1 [] 0"
+rm -f "$P/Night (2).json"
+
+BP2=""; start2; trap 'stopbe; kill "$BP2" 2>/dev/null' EXIT
+del Night
+check "another process lists it" "$(on2 listed)" '["Night"]'
+on2 restorepl Night >/dev/null
+check "…and restores it" "$(saidpl) $(sum Night) $(listed)" "[[\"Night\"],[]] $S_NIGHT []"
+post /library/undo '' >/dev/null
+check "an Undo here of the one restored there: said, the step goes, nothing doubled" "$(jq -c '[.ok, .kind, (.message | contains("Night") and (contains("/") | not))]' "$T/body") $(depth) $(names | jq -c '[.[] | select(startswith("Night"))]')" '[false,"playlist",true] 0 ["Night"]'
+del Night; post /library/undo '' >/dev/null
+check "one an Undo brought back is in no process's list" "$(listed) $(on2 listed)" "[] []"
+del Night; b=$(get /library/trash | jq -r '.playlists[0].batch // "none"'); pids=""
+for i in 1 2 3 4 5; do
+  curl -s -m 15 -o "$T/once.a$i" -H "X-Liascape-Token: $TOKEN" -H 'Content-Type: application/json' -X POST --data "{\"playlists\":[\"$b\"]}" "$U/library/trash/restore" & pids+=" $!"
+  curl -s -m 15 -o "$T/once.b$i" -H "X-Liascape-Token: $TK2" -H 'Content-Type: application/json' -X POST --data "{\"playlists\":[\"$b\"]}" "$U2/library/trash/restore" & pids+=" $!"
+done; wait $pids
+check "ten restores at once from two processes: back once" "$(cat "$T"/once.[ab]* | jq -sc '[([.[].restoredPlaylists[]?] | length), ([.[].failedPlaylists[]? | select(.gone)] | length)]') $(sum Night) $(names | jq -c '[.[] | select(startswith("Night"))]')" "[1,9] $S_NIGHT [\"Night\"]"
+# a restore by the other process while the delete here still waits at the bar
+post /playlist/state "{\"videoPaths\":[\"$B\"],\"name\":\"Night\"}" >/dev/null; d2=$(depth)
+hold "$SB"; bgpost r1 /playlist/delete '{"name":"Night"}'
+soon gone "$P/Night.json" || bad "the delete never began — proved nothing"
+b=$(on2 get /library/trash | jq -r '.playlists[0].batch // "none"')
+curl -s -m 15 -o "$T/mid" -H "X-Liascape-Token: $TK2" -H 'Content-Type: application/json' -X POST --data "{\"playlists\":[\"$b\"]}" "$U2/library/trash/restore" 9>&- & MID=$!
+soon test -e "$P/Night.json" && early=yes || early=no
+letgo; wait "${BG[r1]}" $MID
+check "a restore there during a delete here waits for its end" "$early $(jq -c '[.restoredPlaylists[]?.name]' "$T/mid") $(sum Night)" "no [\"Night\"] $S_NIGHT"
+kill "$BP2" 2>/dev/null; wait "$BP2" 2>/dev/null; trap 'stopbe' EXIT
+
+# a wallpaper and the playlist it was on, both deleted, back in one request: in either order of the deletes
+both() { post /library/trash/restore "$(get /library/trash | jq -c '{items: [.items[] | {batch, source, key}], playlists: [.playlists[]?.batch]}')" >/dev/null; }
+delA() { post /library/trash "{\"items\":[{\"videoPath\":\"$A\",\"title\":\"a\"}]}" >/dev/null; }
+post /playlist/state "{\"videoPaths\":[\"$A\",\"$B\"],\"name\":\"Night\"}" >/dev/null
+delA; del Night; both
+check "the wallpaper deleted first, then the playlist: both back, the bar as it was" "$(jq -c '[.Name, .VideoPaths]' "$SB") $(listed)" "[\"Night\",[\"$A\",\"$B\"]] []"
+del Night; delA; both
+check "the playlist first, then the wallpaper: the same" "$(jq -c '[.Name, .VideoPaths]' "$SB") $(listed)" "[\"Night\",[\"$A\",\"$B\"]] []"
+
+del Night; ok1=$(ls -d "$TR"/pl-*); mkdir -p "$TR/pl-0badcafe" "$TR/pl-0badcaf1" "$TR/pl-0badcaf2" "$T/theirs"
+echo '{"VideoPa' > "$TR/pl-0badcafe/playlist.json"
+echo "{\"VideoPaths\":[\"$A\"],\"Name\":\"Older\"}" > "$TR/pl-0badcaf1/playlist.json"; echo '{"Na' > "$TR/pl-0badcaf1/deleted.json"
+echo '{}' > "$T/theirs/playlist.json"; ln -s "$T/theirs" "$TR/pl-0badcaf3"
+check "one that can't be read is listed with why, one with no record by the name it holds, an empty folder and a link not" \
+  "$(get /library/trash | jq -c '[.playlists[]? | [.batch[0:11], .name, .count, (.blocked != null)]] | map(select(.[0] | startswith("pl-0badcaf"))) | sort')" '[["pl-0badcaf1","Older",1,false],["pl-0badcafe","Unnamed playlist",0,true]]'
+check "…and the good one still is" "$(prow Night | jq -c '[.count, .blocked]')" "[3,null]"
+BEFORE=$(trashsum)
+check "a restore of the unreadable one: refused with why, it stays" "$(post /library/trash/restore '{"playlists":["pl-0badcafe"]}') $(jq -c '[.failedPlaylists[]? | [.gone, (.reason | length > 0)]]' "$T/body") $(trashsum)" "200 [[false,true]] $BEFORE"
+refuse() { check "$1 → 400" "$(post /library/trash/restore "$2")" "400"; }
+refuse "a path as a playlist" '{"playlists":["../../playlists"]}'
+refuse "a path behind a good name" '{"playlists":["pl-0badcaf1/../pl-0badcafe"]}'
+refuse "a wallpapers' batch as a playlist" '{"playlists":["deadbeef"]}'
+refuse "a name with a line end" '{"playlists":["pl-0badcaf1\n"]}'
+refuse "no name" '{"playlists":[null]}'
+refuse "one bad name among good ones" "{\"playlists\":[\"$(basename "$ok1")\",\"..\"]}"
+refuse "a bad playlist among good wallpapers" '{"items":[{"batch":"deadbeef","source":"imported","key":"x"}],"playlists":["/etc"]}'
+check "nothing moved" "$(trashsum) $([ -e "$P/Night.json" ] && echo there || echo gone)" "$BEFORE gone"
+check "a link as a deleted playlist leads nowhere" "$(post /library/trash/restore '{"playlists":["pl-0badcaf3"]}') $(jq -c '[.failedPlaylists[]?.gone]' "$T/body") $([ -e "$T/theirs/playlist.json" ] && echo there)" "200 [true] there"
+restorepl Older Night >/dev/null
+check "both back in one request, the unreadable one still there" "$(saidpl | jq -c '.[0] | sort') $(sum Night) $(jq -c .VideoPaths "$P/Older.json") $(listed)" "[\"Night\",\"Older\"] $S_NIGHT [\"$A\"] [\"Unnamed playlist\"]"
+
 check "no request gave up on a lock and wrote without it" "$(grep -c 'FileLock:.*writing unlocked' "$LOG")" "0"
 
 echo "== missed"

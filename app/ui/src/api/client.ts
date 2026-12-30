@@ -220,6 +220,8 @@ export interface Source {
 export type TrashId = { batch: string; source: string; key: string };
 export type TrashItem = TrashId & { title: string; deletedAt: string; isScene: boolean; videoPath: string | null; thumbnailPath: string | null;
   animatedThumbnailPath: string | null; filesVersion: string | null; diskBytes: number; link: boolean; blocked: string | null; note: string | null };
+// API: Helpers/TrashedPlaylists.cs: a deleted saved playlist in the trash, named by `batch`; `count`: its wallpapers; `blocked` as above
+export type TrashPlaylist = { batch: string; name: string; count: number; deletedAt: string; blocked: string | null };
 // API: GET /hidden (Helpers/HiddenItems.cs): what the user hid, per grid: the Library's by item path, Browse's by the card's page
 // URL, with the source it was hidden on and the card itself (the Hidden filter row shows it again without asking the source)
 export type HiddenScope = "library" | "browse";
@@ -498,12 +500,14 @@ export const api = {
   // delete undone, `title` the name it is back under (a free one when its own was saved again since)
   undo: () => jpost<{ ok: boolean; count: number; title: string | null; message?: string | null; kind?: "trash" | "hide" | "playlist" | "screens"; paths?: string[]; failed?: { videoPath: string; title: string; nameTaken?: boolean }[]; undo: UndoDepth }>("/library/undo"),
   undoDepth: () => jget<UndoDepth>("/library/undo-depth"),
-  // API: the deleted wallpapers, newest first; the picked ones back in the library (AppOps.RestoreTrashed). `failed`: still in
+  // API: the deleted wallpapers and saved playlists, each newest first; the picked ones back (AppOps.RestoreTrashed). `failed`: still in
   // the trash with the reason, but for `gone` ones, restored by another click or window already; `waits`: its files come once
   // Steam has downloaded it again
-  trashed: () => jget<{ items: TrashItem[] }>("/library/trash"),
-  restoreTrashed: (items: TrashId[]) => jpost<{ restored: (TrashId & { videoPath: string; title: string; waits: boolean })[];
-    failed: (TrashId & { title: string; reason: string; gone: boolean })[]; undo: UndoDepth }>("/library/trash/restore", { items } satisfies B.ServerHostTrashRestoreReq),
+  trashed: () => jget<{ items: TrashItem[]; playlists: TrashPlaylist[] }>("/library/trash"),
+  restoreTrashed: (items: TrashId[], playlists: string[]) => jpost<{ restored: (TrashId & { videoPath: string; title: string; waits: boolean })[];
+    failed: (TrashId & { title: string; reason: string; gone: boolean })[];
+    restoredPlaylists: { batch: string; name: string }[]; failedPlaylists: { batch: string; name: string; reason: string; gone: boolean }[];
+    undo: UndoDepth }>("/library/trash/restore", { items, playlists } satisfies B.ServerHostTrashRestoreReq),
   // API: the cards hidden from a grid (Helpers/HiddenItems.cs): `hide` goes on the Undo stack, `unhide` doesn't; both answer
   // the whole state (WS `hidden-changed` carries it too)
   hidden: async (signal?: AbortSignal) => hiddenAnswer<HiddenState>("/hidden", await fetch(`${API}/hidden`, { headers: authHeaders(), signal })),

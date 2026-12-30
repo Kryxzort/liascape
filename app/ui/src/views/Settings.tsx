@@ -7,7 +7,7 @@ import {
 } from "lucide-react";
 import { AnimatePresence, LayoutGroupContext, motion } from "framer-motion";
 import { useStore, SETTINGS_DEFAULTS, sourceOn } from "../store";
-import { api, type AutostartStatus, type FeatureHealth, type ClipQuality, type SavedSettings, type SettingKey, type TrashItem, type WatchedFolder } from "../api/client";
+import { api, type AutostartStatus, type FeatureHealth, type ClipQuality, type SavedSettings, type SettingKey, type WatchedFolder } from "../api/client";
 import { useSmoothScroll } from "../hooks/useSmoothScroll";
 import { Select } from "../components/Select";
 import { Segmented } from "../components/Segmented";
@@ -35,6 +35,7 @@ import { SwapText } from "../components/SwapText";
 import { EaseNumber } from "../components/EaseNumber";
 import { Notice } from "../components/Notice";
 import { TrashDialog } from "../components/TrashDialog";
+import { trashCount, trashEntries, type TrashEntry } from "../components/trashEntries";
 import { APP_VERSION } from "../version";
 
 // Electron preload (app/shell/preload.js) exposes native dialogs; null in a browser → text entry only.
@@ -243,31 +244,33 @@ function CrashMarks() {
   );
 }
 
-// Settings → Housekeeping → "Deleted wallpapers": how many are in the library's trash, and the dialog that lists and restores them
-// (components/TrashDialog.tsx). Read when Settings opens and whenever the library changes: a delete, an Undo or a restore, here or
-// in another window. The button's faces swap as the crash marks' do; "Nothing deleted" is said only once a read said so: before
+// Settings → Housekeeping → "Deleted wallpapers and playlists": how many of each are in the library's trash, and the dialog that lists
+// and restores them (components/TrashDialog.tsx). Read when Settings opens, whenever the library changes (a delete, an Undo or a
+// restore, here or in another window) and whenever the Undo stack does: a saved playlist's delete or its Undo leaves the library alone. The button's faces swap as the crash marks' do; "Nothing deleted" is said only once a read said so: before
 // the first one it is reading, and after one that failed a click reads again. Guard: probe-hidden trash:*
 function DeletedWallpapers() {
   const library = useStore((s) => s.libraryItems);
-  const [items, setItems] = useState<TrashItem[] | null>(null); // null: not read yet
+  const undoDepth = useStore((s) => s.undoDepth);
+  const [items, setItems] = useState<TrashEntry[] | null>(null); // null: not read yet
   const [open, setOpen] = useState(false);
   const [failed, setFailed] = useState(false);
   const asked = useRef(0);
-  // of two reads the one asked last counts; one that failed leaves the wallpapers shown
+  // of two reads the one asked last counts; one that failed leaves what is shown
   const read = useCallback(() => {
     const n = ++asked.current;
-    return api.trashed().then((r) => { if (n === asked.current) { setItems(r.items); setFailed(false); } },
+    return api.trashed().then((r) => { if (n === asked.current) { setItems(trashEntries(r)); setFailed(false); } },
       () => { if (n === asked.current) setFailed(true); });
   }, []);
-  useEffect(() => { void read(); }, [read, library]);
+  useEffect(() => { void read(); }, [read, library, undoDepth]);
   const close = useCallback(() => setOpen(false), []);
   const n = items?.length ?? 0;
-  const [shownN, setShownN] = useState(n);
-  if (n > 0 && n !== shownN) setShownN(n); // follow during render: the "Show" face rolls out with its last count
+  const count = trashCount(items ?? NO_TRASH);
+  const [shownCount, setShownCount] = useState(count);
+  if (n > 0 && count !== shownCount) setShownCount(count); // follow during render: the "Show" face rolls out with its last count
   const face = n > 0 ? "show" : failed ? "failed" : items ? "none" : "reading";
-  const words = { show: `Show ${wallpaperCount(shownN)}`, failed: "Unreadable, retry", none: "Nothing deleted", reading: "Reading…" };
+  const words = { show: `Show ${shownCount}`, failed: "Unreadable, retry", none: "Nothing deleted", reading: "Reading…" };
   return (
-    <Row label="Deleted wallpapers" hint="a wallpaper you delete stays in the library's trash, where you can bring it back, also after a restart.">
+    <Row label="Deleted wallpapers and playlists" hint="a wallpaper or saved playlist you delete stays in the library's trash, where you can bring it back, also after a restart.">
       <button className="btn ghost" data-trash-open data-trash-n={n} disabled={face === "none" || face === "reading"} onClick={() => { if (n > 0) setOpen(true); else void read(); }}
         aria-label={words[face]}>
         <span className="xfade">
@@ -278,9 +281,8 @@ function DeletedWallpapers() {
     </Row>
   );
 }
-const NO_TRASH: TrashItem[] = [];
+const NO_TRASH: TrashEntry[] = [];
 const TRASH_FACES = ["show", "failed", "none", "reading"] as const;
-const wallpaperCount = (n: number) => `${n} wallpaper${n === 1 ? "" : "s"}`;
 
 // Settings → Watched folders (AppSettings.WatchedFolders, backend-owned: edited through /library/watched, never by the settings
 // save): a row per folder, its path, how many wallpapers it brought in, its own "Copy files instead of linking" (the

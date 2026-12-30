@@ -23,10 +23,11 @@ public static partial class LibraryTrash
     [Liascape.Web.ApiShape] public sealed record Row(string Batch, string Source, string Key, string Title, DateTime DeletedAt, bool IsScene,
         string? VideoPath, string? ThumbnailPath, string? AnimatedThumbnailPath, string? FilesVersion, long DiskBytes, bool Link,
         string? Blocked, string? Note);
-    [Liascape.Web.ApiShape] public sealed record Listing(List<Row> Items);
+    // `Playlists`: the deleted saved playlists (TrashedPlaylists)
+    [Liascape.Web.ApiShape] public sealed record Listing(List<Row> Items, List<TrashedPlaylists.Row> Playlists);
 
     // a delete's batch (AppOps.Trash). Everything else in the trash is staging a copy or a download uses (import-…, copy-…,
-    // redl-old-…: ImportService.LeftStages) or a deleted saved playlist (pl-…), never a deleted wallpaper
+    // redl-old-…: ImportService.LeftStages) or a deleted saved playlist (pl-…: TrashedPlaylists), never a deleted wallpaper
     [GeneratedRegex(@"^[0-9a-f]{8}\z")] private static partial Regex BatchName();
     private const string RecordSuffix = ".meta.json", PlacesFile = "places.json";
 
@@ -62,13 +63,13 @@ public static partial class LibraryTrash
     // The newest first. A record an earlier build wrote says no title or time of its own: its index entry's title, and the
     // time the record was written, which is when the wallpaper was deleted. A record with no folder beside it has nothing to
     // bring back (the folder was gone when the item was deleted, or a restore cut short left it: Mend) and isn't listed.
-    // It throws when nothing could be listed and something couldn't be read: that is no empty trash.
-    public static List<Row> List()
+    // `unread`: the last of what couldn't be read.
+    private static List<Row> List(out Exception? unread)
     {
         if (CutShort().Count > 0) Mend();
         var rows = new List<Row>();
         var batches = Batches();
-        Exception? unread = null;
+        unread = null;
         var build = LibraryService.ItemBuilder();
         var indexes = new Dictionary<string, Dictionary<string, LibMeta>>();
         foreach (var batchDir in batches)
@@ -97,9 +98,24 @@ public static partial class LibraryTrash
                     }
                     catch (Exception x) when (x is IOException or UnauthorizedAccessException) { Console.WriteLine($"library: trash: {file}: {x.Message}"); }
             }
-        if (rows.Count == 0 && unread != null) throw unread;
         return rows.OrderByDescending(r => r.DeletedAt).ThenBy(r => r.Title, StringComparer.OrdinalIgnoreCase).ToList();
     }
+
+    // Everything deleted. It throws when nothing could be listed and something couldn't be read: that is no empty trash.
+    public static Listing All()
+    {
+        var items = List(out var unread);
+        var playlists = TrashedPlaylists.List();
+        return items.Count + playlists.Count == 0 && unread != null ? throw unread : new(items, playlists);
+    }
+
+    // when the wallpaper was deleted (List's `DeletedAt`)
+    internal static DateTime DeletedAt(Id id)
+    {
+        var record = Path.Combine(BatchDir(id.Batch!), id.Source!, id.Key! + RecordSuffix);
+        return Read(record, id.Key!)?.DeletedAt ?? File.GetLastWriteTimeUtc(record);
+    }
+
     // every delete's batch; none when there is no trash. Throws when there is one that can't be read.
     private static List<string> Batches() => !There(LibraryService.TrashPath) ? []
         : Directory.GetDirectories(LibraryService.TrashPath).Where(b => BatchName().IsMatch(Path.GetFileName(b))).ToList();

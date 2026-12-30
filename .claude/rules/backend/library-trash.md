@@ -1,13 +1,15 @@
 ---
 paths:
   - "src/backend/Helpers/LibraryTrash.cs"
+  - "src/backend/Helpers/TrashedPlaylists.cs"
   - "app/ui/src/components/TrashDialog.tsx"
+  - "app/ui/src/components/trashEntries.ts"
   - "scripts/test-trash-view.sh"
 ---
 
-# The deleted wallpapers' list
+# The deleted wallpapers' and playlists' list
 
-Settings → "Deleted wallpapers" lists what is in the library's trash and brings it back, also after a restart
+Settings → "Deleted wallpapers and playlists" lists what is in the library's trash and brings it back, also after a restart
 (`LibraryTrash`, `AppOps.RestoreTrashed`, GET `/library/trash`, POST `/library/trash/restore`). How a delete fills the
 trash and what Undo does: `library.md` § Trash, delete and Delete from Source.
 
@@ -24,7 +26,7 @@ trash and what Undo does: `library.md` § Trash, delete and Delete from Source.
   back once. Guard: `scripts/test-trash-view.sh` § once.
 - A request names batch, source and key (`LibraryTrash.Valid`), never a path; a bad name refuses the whole request (400).
   Guard: `scripts/test-trash-view.sh` § refused.
-- Not listed: staging, a deleted saved playlist (`pl-*`), a record whose folder is gone, a batch that is a link. A record
+- Not listed: staging, a record whose folder is gone, a batch that is a link. A record
   that can't be read is listed with why and stays. An older build's batch is listed from what it has.
 - A trash that can't be read is a 500, never an empty list: the button in Settings says "Nothing deleted" only when a read said so.
 - An index entry with no folder that equals the record's own holds no name (a delete cut short left it). A restore cut short
@@ -42,3 +44,13 @@ trash and what Undo does: `library.md` § Trash, delete and Delete from Source.
 - A restore waits for the delete that is still filling its batch (`AppOps.WaitFilled`).
 - A restored `local/` link that leads nowhere is pointed at Steam's folder of today (`LibraryTrash.Repoint`).
 - Guard: `scripts/test-trash-view.sh`, probe-hidden `trash:`.
+
+## Saved playlists in it (`src/backend/Helpers/TrashedPlaylists.cs`, `playlists` in both routes)
+- `.trash/pl-<8 hex>/`: `playlist.json`, the saved file itself, and `deleted.json` (its name, when, the bars saved as it with what was
+  on them), written before the file moves. Without a readable record it goes by the name in its own file and the folder's time.
+- One comes back as an Undo of its delete brings it (`AppOps.RestorePlaylist`: byte for byte, resume points, bars, tray) but never
+  beside another of its name: that one refuses it, where an Undo takes a free name. Its Undo step goes with it. A bar gets the name
+  back only while it is unsaved and still holds something of what it had.
+- A delete, rename, Undo and restore of a saved playlist run one at a time over all processes (`AppOps.HoldPlaylistOp`).
+- With wallpapers in one request, what was deleted last comes back first: a bar's name is what tells a wallpaper its bar.
+- Guard: `scripts/test-saved-playlists.sh` § trash, probe-hidden `trash:playlist`.

@@ -12,6 +12,16 @@ export interface AppOpsCacheSize {
   bytes?: number;
   count?: number;
 }
+export interface AppOpsPlaylistKept {
+  batch?: string;
+  name?: string;
+  reason?: string;
+  gone?: boolean;
+}
+export interface AppOpsPlaylistRestored {
+  batch?: string;
+  name?: string;
+}
 export interface AppOpsScenePropsAnswer {
   path?: string;
   props?: ScenePropertiesPropRow[];
@@ -27,6 +37,8 @@ export interface AppOpsTrashKept {
 export interface AppOpsTrashRestoreAnswer {
   restored?: AppOpsTrashRestored[];
   failed?: AppOpsTrashKept[];
+  restoredPlaylists?: AppOpsPlaylistRestored[];
+  failedPlaylists?: AppOpsPlaylistKept[];
   undo?: ServerHostUndoDepthAnswer;
 }
 export interface AppOpsTrashRestored {
@@ -464,6 +476,7 @@ export interface LibraryTrashId {
 }
 export interface LibraryTrashListing {
   items?: LibraryTrashRow[];
+  playlists?: TrashedPlaylistsRow[];
 }
 export interface LibraryTrashRow {
   batch?: string;
@@ -953,6 +966,7 @@ export interface ServerHostTrashReq {
 }
 export interface ServerHostTrashRestoreReq {
   items?: LibraryTrashId[] | null;
+  playlists?: string[] | null;
 }
 export interface ServerHostUndoAnswer {
   ok?: boolean;
@@ -1046,6 +1060,13 @@ export interface TransitionServiceEffectUniform {
   name?: string;
   type?: string;
   default?: number[] | null;
+}
+export interface TrashedPlaylistsRow {
+  batch?: string;
+  name?: string;
+  count?: number;
+  deletedAt?: string;
+  blocked?: string | null;
 }
 export interface WallpaperDetail {
   previewUrl?: string;

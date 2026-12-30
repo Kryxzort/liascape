@@ -25,7 +25,8 @@
 #  between:  a download that takes the name between the check and the move (LIASCAPE_TEST_RESTORE_SLOW): a folder with files, an empty
 #            one, a link whose target is gone: each stays as it is, and so does the trash's
 #  old:      a batch of an earlier build (a record with no title, time or places): listed and restored
-#  hidden:   staging a crash cut short, a deleted saved playlist, a record whose folder is gone, a link in the trash: not listed
+#  hidden:   staging a crash cut short, a record whose folder is gone, a link in the trash: not listed; a deleted saved playlist is
+#            no wallpaper (its own list: scripts/test-saved-playlists.sh § trash)
 #  torn:     a record that can't be read is listed with why, and stays
 #  refused:  a path, "..", an unknown source, a batch that is no batch, nothing at all → 400, nothing touched
 #  index:    an index.json that can't be read, or read but not written: refused with why, the folder still in the trash; a delete
@@ -166,7 +167,7 @@ index imported '.a.volume = 35 | .a.speed = 1.25'
 startbe
 
 echo "== list"
-check "an empty trash lists nothing" "$(trash | jq -c .)" '{"items":[]}'
+check "an empty trash lists nothing" "$(trash | jq -c .)" '{"items":[],"playlists":[]}'
 A=$(sum "$LIB/imported/a"); B=$(sum "$LIB/imported/b"); AE=$(own imported a)
 setbar "" a b c d
 delete a b; sleep 1.1; delete d
@@ -531,9 +532,9 @@ stop2; stopbe; startbe
 
 echo "== unread"
 mv "$TR" "$T/trash.keep"
-check "no trash at all is an empty list" "$(trash | jq -c .)" '{"items":[]}'
+check "no trash at all is an empty list" "$(trash | jq -c .)" '{"items":[],"playlists":[]}'
 echo x > "$TR"
-check "a trash that can't be read: 500 with words" "$(curl -s -o "$T/body" -w '%{http_code}' -m 5 -H "X-Liascape-Token: $TOKEN" "$U/library/trash") $(jq -r .error "$T/body")" "500 the deleted wallpapers can't be read"
+check "a trash that can't be read: 500 with words" "$(curl -s -o "$T/body" -w '%{http_code}' -m 5 -H "X-Liascape-Token: $TOKEN" "$U/library/trash") $(jq -r .error "$T/body")" "500 what you deleted can't be read"
 rm "$TR"; mv "$T/trash.keep" "$TR"
 
 echo "== steam"

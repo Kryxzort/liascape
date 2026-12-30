@@ -58,7 +58,7 @@
 //                    back in its place, with no modal. Shot hidden-undo-fails.png
 //   undo:taken       another item in the library under k1's name when k1's delete is undone: the error modal says so, whole on
 //                    screen; that one gone, Undo brings k1 back. Shot hidden-undo-taken.png
-//   trash:restore    k1 and k2 deleted for real, then Settings → Housekeeping → "Deleted wallpapers" counts them and its dialog
+//   trash:restore    k1 and k2 deleted for real, then Settings → Housekeeping → "Deleted wallpapers and playlists" counts them and its dialog
 //                    lists them newest first with a picture, when and how big; k1 ticked and restored: its row fades out through
 //                    in-between opacities, its card and its place on the bar are back, the dialog says so, k2 stays; the top bar's
 //                    Undo then brings k2 alone. Its bg-live fill lets the wallpaper through. Shots hidden-trash-*.png
@@ -68,6 +68,15 @@
 //                    Escape closes the dialog. Motion off (:off): the row and the dialog fade, nothing moves
 //   trash:unread     the deleted wallpapers' list slow, then a 500: the row's button never says "Nothing deleted", it says it is
 //                    reading, then that it couldn't, and a click reads again and shows how many there are
+//   trash:playlist   a saved playlist and k1 deleted: the button and the dialog count both, the playlist's row stands apart (its own
+//                    mark in the accent, "Playlist", how many wallpapers); restored, its row fades out through in-between
+//                    opacities, the dialog says so, it is saved byte for byte, its Undo step is gone and k1's stays; with
+//                    Settings open the page's own delete of it and that delete's Undo move the count, with no reload. bg-live. Shots hidden-trash-playlist-*.png
+//   trash:playlist:off    the same restore with motion off: the row fades, nothing moves
+//   trash:playlistKept    one whose name is saved again and one that can't be read: no tick, each says why; Select all and Restore
+//                    bring the third alone; both files stay. Shot hidden-trash-playlist-kept.png
+//   trash:playlistSmall   the same three in a 560 × 430 window: the dialog, its buttons and every row's words within it. Shot
+//                    hidden-trash-playlist-small.png
 //   bar:failed       the request itself fails (a 500; no answer): a delete, a delete whose answer comes late with the bar edited
 //                    meanwhile, an unsubscribe, "Unsubscribe without deleting" and an Undo each say so, the first three in the
 //                    item's sidebar too, whose Retry works once the backend does; every card stays, the bar shown and the one saved
@@ -196,7 +205,7 @@ const STUB = `(() => {
     // the deleted wallpapers' list: __probe_hid_trash "hold" = no answer until __trashRead(), "fail" = a 500
     if (p === "/library/trash" && m === "GET") {
       const how = () => localStorage.getItem("__probe_hid_trash");
-      const answer = () => how() === "fail" ? res({ error: "the deleted wallpapers can't be read" }, 500) : f(u, o);
+      const answer = () => how() === "fail" ? res({ error: "what you deleted can't be read" }, 500) : f(u, o);
       return how() === "hold" ? new Promise((go) => { (window.__trashReads ??= []).push(go); }).then(answer) : answer();
     }
     if (p === "/library/undo-depth") return window.__noDepth ? new Promise(() => {}) : f(u, o).then(late);
@@ -789,7 +798,7 @@ app.whenReady().then(async () => {
       }
     });
 
-    // Settings → Deleted wallpapers (components/TrashDialog.tsx)
+    // Settings → Deleted wallpapers and playlists (components/TrashDialog.tsx)
     const TD = "[data-trash-dialog]";
     const trashList = async () => (await http("GET", "/library/trash")).json?.items ?? [];
     // titles deleted through the stack's own backend, one request (one Undo step)
@@ -956,6 +965,123 @@ app.whenReady().then(async () => {
         return v;
       } finally { await mode(null); await trashBack(); }
     });
+
+    // saved playlists in the same list; their files are the stack's own (its data folder), so a cell leaves none behind
+    const playlistRig = async () => {
+      const lib = (await http("GET", "/library")).json, file = lib.find((x) => x.title === "k1").videoPath;
+      const root = file.slice(0, file.lastIndexOf("/library/")), bin = path.join(root, "library/.trash"), saved = (n) => path.join(root, "playlists", `${n}.json`);
+      const clean = () => { if (fs.existsSync(bin)) for (const d of fs.readdirSync(bin)) if (d.startsWith("pl-")) fs.rmSync(path.join(bin, d), { recursive: true, force: true });
+        for (const n of ["Probe Evening", "Probe Taken", "Probe Torn"]) fs.rmSync(saved(n), { force: true }); };
+      const save = (name, ...ts) => http("POST", "/playlist/save", { name, playlist: { name, videoPaths: ts.map((t) => lib.find((x) => x.title === t).videoPath) } });
+      const del = async (name) => { const a = await http("POST", "/playlist/delete", { name }); if (a.status !== 200) throw new Error(`the delete of ${name}: ${J(a)}`); };
+      const deleted = async () => (await http("GET", "/library/trash")).json?.playlists ?? [];
+      return { bin, saved, clean, save, del, deleted };
+    };
+    const plRow = (t) => js(`(() => { const r = document.querySelector(${J(`${TD} .trash-row[data-kind="playlist"][data-title="${t}"]`)}); if (!r) return null; const p = r.querySelector(".trash-pic");
+      return { meta: r.querySelector(".trash-meta").textContent, why: r.querySelector("[data-trash-why]")?.textContent ?? null, off: r.querySelector("input").disabled, on: r.querySelector("input").checked,
+        mark: !!p.querySelector("svg.lucide-list-video"), colour: getComputedStyle(p).color, plain: getComputedStyle(document.querySelector("${TD} .trash-sum")).color }; })()`);
+
+    for (const [name, on] of [["trash:playlist", true], ["trash:playlist:off", false]])
+      await cell(name, async () => {
+        const v = [], rig = await playlistRig();
+        try {
+          await trashBack(); rig.clean();
+          await rig.save("Probe Evening", "k3", "k1", "k2");
+          const bytes = fs.readFileSync(rig.saved("Probe Evening"));
+          await rig.del("Probe Evening"); await deleteReal("k1");
+          await setSettings({ morphs: on, liveWallpaperBehindAllTabs: true });
+          await load();
+          const b = await openTrash(2);
+          if (b.shown !== "Show 1 wallpaper and 1 playlist") v.push(`the button says "${b.shown}"`);
+          const order = await js(`[...document.querySelectorAll("${TD} .trash-row")].map((r) => r.dataset.kind)`);
+          if (J(order) !== J(["wallpaper", "playlist"])) v.push(`the rows are ${J(order)}, want the newest first`);
+          const row = await plRow("Probe Evening");
+          console.log(`        row ${J(row)}`);
+          if (!row || !/^Playlist · 3 wallpapers · .*\d/.test(row.meta) || !row.mark || row.off || row.colour === row.plain) v.push(`the playlist's row doesn't stand apart: ${J(row)}`);
+          const sum = await js(`document.querySelector("${TD} [data-trash-sum]").textContent`);
+          if (!sum.startsWith("1 wallpaper and 1 playlist, ")) v.push(`the dialog counts "${sum}"`);
+          const fill = await js(`getComputedStyle(document.querySelector("${TD}")).backgroundColor`);
+          if (!/\/ 0?\.\d|rgba\(.*0?\.\d+\)/.test(fill)) v.push(`over a live wallpaper the dialog's fill is ${fill}, not translucent`);
+          await shot(on ? "trash-playlist-list" : "trash-playlist-off");
+          const at = `.trash-row[data-title="Probe Evening"]`;
+          await inDialog(at);
+          const run = frames(`${TD} ${at}`, 6000);
+          await inDialog("[data-trash-restore]");
+          await waitFor(() => js(`!!document.querySelector('${TD} .trash-row[data-leaving]')`), 4000); await shot(on ? "trash-playlist-leaving" : "trash-playlist-off-leaving");
+          const fr = await run, mid = between(fr.map((f) => f.o), 0.05);
+          if (mid < 2) v.push(`the restored row left through ${mid} in-between opacities`);
+          if (!on && moved(fr) > 0.5) v.push(`motion off: the leaving row moved ${moved(fr).toFixed(1)} px`);
+          const note = await waitFor(() => js(`document.querySelector("${TD} [data-trash-note]")?.textContent ?? null`), 4000);
+          if (note !== 'The playlist "Probe Evening" is back') v.push(`the dialog says ${J(note)}`);
+          if (!fs.existsSync(rig.saved("Probe Evening")) || !fs.readFileSync(rig.saved("Probe Evening")).equals(bytes)) v.push("the playlist isn't saved as it was");
+          await key("Escape");
+          if ((await http("GET", "/library/undo-depth")).json?.depth !== 1) v.push("the Undo steps left aren't k1's alone");
+          if (!on) return v;
+          // deleted and undone while the Settings page is open: the button follows without the library changing or a reload. The
+          // page's own delete (only its own changes the Undo stack it knows): the Load playlist dialog, opened on the Library,
+          // stays mounted behind Settings
+          await waitFor(() => js(`!document.querySelector("${TD}")`), 3000);
+          const DEL = `document.querySelector('.pl-row:not([data-leaving]) [aria-label="Delete Probe Evening"]')`;
+          await tab("Library");
+          await page(`document.querySelector('.playlist-bar-head [title="Load playlist"]').click();`);
+          if (!(await waitFor(() => js(`!!${DEL}`), 4000))) return [...v, "the restored playlist isn't in the Load playlist dialog: its live delete proved nothing"];
+          await tab("Settings");
+          const n = async (want) => { if (!(await waitFor(async () => (await openButton())?.shown === want, 5000))) v.push(`the button says ${J(await openButton())}, want "${want}"`); };
+          await n("Show 1 wallpaper");
+          await js(`window.__noReload = true; ${DEL}.click(); true`);
+          if (!(await waitFor(async () => (await rig.deleted()).length === 1, 4000))) v.push("the page's delete never reached the trash: proved nothing");
+          await n("Show 1 wallpaper and 1 playlist");
+          const u = await waitFor(undoBtn, 3000);
+          if (!u) v.push("no Undo for the playlist's delete");
+          else { await clickAt(u.x, u.y); await n("Show 1 wallpaper"); }
+          if (!(await js(`window.__noReload === true`))) v.push("the page was loaded again meanwhile: proved nothing");
+          return v;
+        } finally {
+          await setSettings({ morphs: true, liveWallpaperBehindAllTabs: false });
+          await trashBack(); rig.clean();
+        }
+      });
+
+    for (const [name, small] of [["trash:playlistKept", false], ["trash:playlistSmall", true]])
+      await cell(name, async () => {
+        const v = [], rig = await playlistRig(), size = win.getContentSize();
+        try {
+          await trashBack(); rig.clean();
+          for (const t of ["Probe Torn", "Probe Taken", "Probe Evening"]) { await rig.save(t, "k1", "k2"); await rig.del(t); }
+          const list = await rig.deleted(), of = (t) => path.join(rig.bin, list.find((p) => p.name === t).batch, "playlist.json");
+          const torn = of("Probe Torn"), taken = of("Probe Taken");
+          fs.writeFileSync(torn, '{"VideoPa');
+          await rig.save("Probe Taken", "k3");
+          const theirs = fs.readFileSync(rig.saved("Probe Taken"));
+          if (small) { win.setContentSize(560, 430); await sleep(600); }
+          await load(); await openTrash(3);
+          const rowsOf = { torn: await plRow("Probe Torn"), taken: await plRow("Probe Taken") };
+          console.log(`        ${J(rowsOf)}`);
+          if (!rowsOf.torn?.off || !/can't be read/.test(rowsOf.torn.why ?? "")) v.push(`the unreadable one: ${J(rowsOf.torn)}`);
+          if (!rowsOf.taken?.off || !/"Probe Taken"/.test(rowsOf.taken.why ?? "")) v.push(`the one whose name is taken: ${J(rowsOf.taken)}`);
+          if (small) {
+            const out = await js(`(() => { const d = document.querySelector("${TD}"), w = innerWidth, h = innerHeight, bad = [];
+              for (const e of [d, ...d.querySelectorAll(".modal-actions button, h2")]) { const r = e.getBoundingClientRect(); if (r.left < 0 || r.top < 0 || r.right > w + 0.5 || r.bottom > h + 0.5) bad.push(e.textContent.slice(0, 30) + " leaves the window"); }
+              const list = d.querySelector(".trash-list"); if (list.scrollWidth > list.clientWidth + 1) bad.push("the list scrolls sideways");
+              for (const e of d.querySelectorAll(".trash-meta, .trash-why")) { const r = e.getBoundingClientRect(), l = list.getBoundingClientRect(); if (r.right > l.right + 0.5 || e.scrollWidth > e.clientWidth + 1) bad.push(e.textContent + " is cut"); }
+              return bad; })()`);
+            v.push(...out);
+            await shot("trash-playlist-small");
+            return v;
+          }
+          await inDialog(".trash-all");
+          if ((await plRow("Probe Torn"))?.on !== false || (await plRow("Probe Taken"))?.on !== false || !(await plRow("Probe Evening"))?.on) v.push("Select all didn't tick the free one alone");
+          await shot("trash-playlist-kept");
+          await inDialog("[data-trash-restore]");
+          if (!(await waitFor(async () => (await rows()).length === 2, 6000))) v.push(`left: ${J(await rows())}`);
+          if (!fs.existsSync(rig.saved("Probe Evening"))) v.push("the free one isn't back");
+          if (!fs.readFileSync(rig.saved("Probe Taken")).equals(theirs) || !fs.existsSync(taken) || fs.readFileSync(torn, "utf8") !== '{"VideoPa') v.push("a file of the two that stay was changed");
+          return v;
+        } finally {
+          if (small) { win.setContentSize(...size); await sleep(600); }
+          await trashBack(); rig.clean();
+        }
+      });
 
     // Browse's Unsubscribe of ws-1 (not in the library as the page knows it: POST /workshop/unsubscribe) and of the library's
     // s1 (Delete from source), after `prep`: `check` judges each once its request is out
