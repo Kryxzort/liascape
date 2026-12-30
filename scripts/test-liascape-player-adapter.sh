@@ -4099,6 +4099,16 @@ waitfor 3000 eval '[ "$(list_of)" = "shuffle 3" ]' && ok "…$S2's list and orde
   || bad "$S2's order and number of items: $(list_of) (want shuffle 3)"
 post /pause '{}' >/dev/null; post "/playlist/state?screen=$S2" '{"settings":{"order":0}}' >/dev/null
 post /playlist/state '{"settings":{"overrideGlobalSettings":false}}' >/dev/null
+# one wallpaper picked while no player runs, one of the playlist's that it replaces: the player it starts brings that playlist
+# back from its snapshot, and must be told to end it before the switch (PlayerProgram.End), or it goes on from the pick
+progs_are() { [ "$(ctl state | jq -r '[.programs[]?.id] | sort | join(" ")')" = "$1" ]; }
+picked() {   # $1 = the /apply body, $2 = the programs left, $3, $4 = what the screens show, $5 = what
+  away; post /apply "$1" >/dev/null; waitfor 30000 v_are "$3" "$4"; SP=$(sup_pid); CP=$(comp_pid)
+  v_are "$3" "$4" && progs_are "$2" && ok "$5" || bad "$5: $(vs), playlists [$(ctl state | jq -c '[.programs[]? | [.id, .index]]')] (want [$2])"
+}
+progs_are "prog:main $P2" || bad "precondition: a playlist on All and one on $S2"
+picked "{\"path\":\"$C\",\"screen\":\"$S2\"}" prog:main "$A" "$C" "c picked on $S2 while no player runs → its playlist ends, All's plays on"
+picked "{\"path\":\"$C\"}" "" "$C" "$C" "…and on All → no playlist is left"
 stop_now; post /settings "$kept" >/dev/null
 echo "== screens: a scene that breaks in a screen's own playlist"
 # No playlist on All, one on a screen: a scene of it that keeps crashing is marked, and that program's item takes the mark

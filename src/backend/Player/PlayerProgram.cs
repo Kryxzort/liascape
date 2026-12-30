@@ -369,29 +369,38 @@ public sealed class PlayerProgram
         LiascapePlayerMedia.QueueEssential(DestroyNow);
     }
 
-    // a `destroy` a stalled player never got (the single wallpaper's switch after it is lost too): the rotation would
-    // carry on once it answers and take the screen from the wallpaper the stall put back — LiascapePlayerMedia's
-    // ReconcileAfterStall sends it again first (RetryLostDestroy)
-    private volatile bool _destroyLost;
+    // The client whose player still owes a `destroy`: a stalled one never got it, or none ran (one that starts brings the
+    // rotation back from its snapshot). Left alone it would take the screen from the wallpaper that replaced it, so it is
+    // sent before anything else: as the player answers again, as one is met, and ahead of each switch and load
+    // (LiascapePlayerMedia's ReconcileAfterStall, OnRestarted, C and Ready). Tied to the client like `_genOf`.
+    // Guard: player-selftest EndedWithoutPlayerAssertions
+    private volatile LiascapePlayerClient? _destroyLost;
 
     private void DestroyNow()
     {
         var client = C;
-        if (!client.SocketExists) return;
-        try { client.Call("destroy", new Dictionary<string, object?> { ["id"] = Id }, LiascapePlayerClient.QuickMs); _destroyLost = false; }
-        catch (LiascapePlayerException e) when (e.Code == "no_such_node") { _destroyLost = false; }
+        _destroyLost = client; // until the player says it has none
+        if (!client.SocketExists) { LiascapePlayerClient.Log($"program: no player to end {Id} on — the next one is told first"); return; }
+        try { client.Call("destroy", new Dictionary<string, object?> { ["id"] = Id }, LiascapePlayerClient.QuickMs); _destroyLost = null; }
+        catch (LiascapePlayerException e) when (e.Code == "no_such_node") { _destroyLost = null; }
         catch (LiascapePlayerException e)
         {
             LiascapePlayerClient.Log($"program: destroy failed — {e}");
-            if (e.Code == "timeout") { _destroyLost = true; LiascapePlayerMedia.LostToStall("program: destroy"); }
+            if (e.Code == "timeout") LiascapePlayerMedia.LostToStall("program: destroy");
         }
+        // a state read before it may have counted the rotation, and its `program.destroyed` can go by unheard
+        if (_destroyLost == null) lock (_lock) if (_model == null) { _exists = false; _path = null; _index = -1; }
     }
 
-    // On the queue's worker. Only while the backend still owns no rotation (a newer one loaded since: it stands).
+    // On the queue's worker. A rotation this backend loaded since stands; one the player only restored, or moved on in, doesn't.
     internal void RetryLostDestroy()
     {
-        if (!_destroyLost || Owns) { _destroyLost = false; return; }
-        LiascapePlayerClient.Log("program: sending the destroy the stall swallowed");
+        if (_destroyLost is not { } owed) return;
+        bool loaded;
+        lock (_lock) loaded = _model != null;
+        if (loaded || owed != C) { _destroyLost = null; return; }
+        if (!owed.SocketExists) return; // still none
+        LiascapePlayerClient.Log($"program: sending the destroy of {Id} the player missed");
         DestroyNow();
     }
 

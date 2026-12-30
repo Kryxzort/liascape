@@ -81,6 +81,7 @@ public static class LiascapePlayerSelfTest
             StopScopeAssertions(fails);
             VramHelloRaceAssertions(fails);
             RestartedSettingsAssertions(fails);
+            EndedWithoutPlayerAssertions(fails);
             PlaylistMoveAssertions(fails);
             if (fails.Count == 0) QueueDepthAssertions(fails);
             if (fails.Count == 0) VramCapRaceAssertions(fails);
@@ -3172,7 +3173,7 @@ public static class LiascapePlayerSelfTest
                     string Arg(string n) => args.ValueKind == JsonValueKind.Object && args.TryGetProperty(n, out var v)
                         ? (v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : v.GetRawText()) : "";
                     var path = Arg("path");
-                    lock (_gate) _log.Add((cmd, path, cmd is "create" or "program.rekey" or "program.play" or "outputs.span" or "transition" && args.ValueKind == JsonValueKind.Object ? args.GetRawText() : Arg("value")));
+                    lock (_gate) _log.Add((cmd, path, cmd is "create" or "program.rekey" or "program.play" or "outputs.span" or "transition" && args.ValueKind == JsonValueKind.Object ? args.GetRawText() : Arg(cmd == "destroy" ? "id" : "value")));
                     var id = idEl.ValueKind == JsonValueKind.String ? JsonSerializer.Serialize(idEl.GetString()) : idEl.GetRawText();
                     if (DelayMs.TryGetValue(cmd is "set" or "get" ? cmd + ":" + path : cmd, out var ms)) Thread.Sleep(ms);
                     string reply;
@@ -3190,7 +3191,7 @@ public static class LiascapePlayerSelfTest
                                 "transition" => Switching(),
                                 "outputs.span" when SpanWith.Length > 0 => $"{{\"targets\":[],\"waiting\":[],\"with\":\"{SpanWith}\"}}",
                                 "create" => Created(args.GetProperty("props")),
-                                "destroy" => Destroyed(),
+                                "destroy" => _exists && Arg("id") == _id ? Destroyed() : null,
                                 "program.rekey" when Arg("key") is { Length: > 0 } k => SetKey(k),
                                 "program.rekey" => Moved(args.GetProperty("moves")),
                                 "program.play" => "{\"corr\":\"tr-1\",\"path\":\"/a.mp4\"}",
@@ -3970,13 +3971,13 @@ public static class LiascapePlayerSelfTest
                         for (int i = 0; i < took; i++) { Bar("all", p => p.VideoPaths = [b, Path.Combine(tmp, $"took{i}.mp4")]); settle(); }
                     });
             // the list edited and its saved playlist deleted: the rotation's key left the name, it is still this bar's
-            foreach (var app in Enum.GetValues<App>())
+            foreach (var app in Enum.GetValues<App>()) // a name each: a bar under a deleted playlist's has none
                 Case($"the list edited, its playlist deleted × {app}", "all", false, app, false, () =>
                 {
-                    PlaylistService.Save("P", new CustomPlaylist { VideoPaths = [a, b], Name = "P" });
+                    PlaylistService.Save($"P{app}", new CustomPlaylist { VideoPaths = [a, b], Name = $"P{app}" });
                     Bar("all", p => p.VideoPaths = [b, c]);
-                    if (Liascape.Web.AppOps.DeletePlaylist("P") == null) fails.Add($"saved in a restart: its playlist deleted × {app}: nothing deleted, proved nothing");
-                }, "key=bar " + Items(b, c), name: "P");
+                    if (Liascape.Web.AppOps.DeletePlaylist($"P{app}") == null) fails.Add($"saved in a restart: its playlist deleted × {app}: nothing deleted, proved nothing");
+                }, "key=bar " + Items(b, c), name: $"P{app}");
             // the player-wide settings, at the first player an app meets: only what differs
             Case("nothing, the player's own settings", "all", false, App.Opening, false, () => { }, "", wide: "");
             Case("the player's own settings", "all", false, App.Opening, false, () =>
@@ -4009,6 +4010,137 @@ public static class LiascapePlayerSelfTest
             foreach (var target in new[] { "all", "s2" }) File.Delete(PlaylistService.StatePath(target));
             File.Delete(ScreensService.FilePath);
             if (settingsWere != null) File.WriteAllBytes(SettingsService.FilePath, settingsWere); else File.Delete(SettingsService.FilePath);
+            try { Directory.Delete(tmp, true); } catch { }
+        }
+    }
+
+    // ---- a rotation ended while no player runs: the next one brings it back from its snapshot and is told to end it before
+    // anything else (PlayerProgram.End), or it would move on from the wallpaper the user picked. Not one played again since,
+    // nor another screen's ----------------------------------------------------------------------------------------------
+    private static void EndedWithoutPlayerAssertions(List<string> fails)
+    {
+        var tmp = Path.Combine("/tmp", $"lsp-ended-{Environment.ProcessId}");
+        Directory.CreateDirectory(tmp);
+        string a = Path.Combine(tmp, "a.mp4"), b = Path.Combine(tmp, "b.mp4"), c = Path.Combine(tmp, "c.mp4");
+        foreach (var f in new[] { a, b, c }) File.WriteAllText(f, "");
+        const string outputs = """[{"name":"VIRTUAL-1","group":"all","enabled":true},{"name":"VIRTUAL-2","group":"s2","enabled":true}]""";
+        int n = 0;
+        LiascapePlayerProgram.Spec Rotation(string target) =>
+            LiascapePlayerProgram.BuildSpec([a, b], new AppSettings(), null, shuffle: false, intervalSeconds: 30, advance: false, key: "name:A", target: target);
+        // `target`'s rotation plays, then the player goes (`crash`: its socket file stays); `reopened`: another backend saw it
+        // play last. `then` acts, handed what brings the player back from its snapshot, on the queue. → the new player's log
+        void Case(string what, string target, bool crash, bool reopened, Action<PlayerProgram, Action> then, Func<ProgramPlayer, List<string>, string?> wrong)
+        {
+            var prog = PlayerProgram.For(target);
+            LiascapePlayerMedia.ForgetIntent(); LiascapePlayerMedia.ForgetScreenIntent(null);
+            var sock = Path.Combine(tmp, $"{++n}.sock");
+            using var player = new ProgramPlayer(sock, prog.Id) { Outputs = outputs };
+            ProgramPlayer? next = null;
+            what = $"ended without a player: {what} × {target} × {(crash ? "a crash" : "a clean exit")}{(reopened ? " × reopened" : "")}";
+            void Settle() { for (int i = 0; i < 4; i++) if (!LiascapePlayerMedia.Drain().Wait(8000)) fails.Add($"{what}: the queue never drained"); }
+            void NewApp()
+            {
+                LiascapePlayerClient.ResetShared();
+                foreach (var p in PlayerProgram.Known) p.Forget();
+                LiascapePlayerClient.Shared = new LiascapePlayerClient(sock) { AutoSpawn = false };
+                LiascapePlayerMedia.Hook();
+            }
+            try
+            {
+                NewApp();
+                LiascapePlayerScreens.Sync().Wait(8000);
+                var load = prog.Load(Rotation(target), "start", 0, keepPause: true);
+                if (!load.Wait(15_000) || load.Result != null) { fails.Add($"{what}: the rotation didn't load"); return; }
+                Settle();
+                player.Gone(crash);
+                if (reopened) { NewApp(); LiascapePlayerProgram.Startup(); }
+                then(prog, () => next = new ProgramPlayer(sock, prog.Id, player) { Outputs = outputs });
+                Settle();
+                for (int i = 0; i < 3 && LiascapePlayerClient.Shared.TryCall("hello", null, 2000) == null; i++) { }
+                Settle();
+                if (next == null) { fails.Add($"{what}: no new player, proved nothing"); return; }
+                // what decides: the rotation ended, played or set, a wallpaper put on screen
+                var log = next.Log().Where(x => x.Cmd is "destroy" or "create" or "transition" or "program.play"
+                        || (x.Cmd == "set" && x.Path.StartsWith(prog.Id + ".", StringComparison.Ordinal)))
+                    .Select(x => x.Cmd == "destroy" ? $"destroy {x.Value}" : x.Cmd == "set" ? $"set {x.Path}" : x.Cmd).ToList();
+                if (wrong(next, log) is string why) fails.Add($"{what}: {why} (the new player was sent `{string.Join(", ", log)}`)");
+            }
+            finally
+            {
+                LiascapePlayerProgram.Serving = false;
+                LiascapePlayerMedia.ForgetIntent(); LiascapePlayerMedia.ForgetScreenIntent(null); LiascapePlayerMedia.ForgetLayouts();
+                LiascapePlayerClient.ResetShared();
+                foreach (var p in PlayerProgram.Known) p.Forget();
+                next?.Dispose();
+            }
+        }
+        try
+        {
+            ScreensService.Update(f =>
+            {
+                f.NextId = 3;
+                f.Screens = [new() { Id = "s1", Name = "Left", Connector = "VIRTUAL-1" }, new() { Id = "s2", Name = "Right", Connector = "VIRTUAL-2", Follow = false }];
+            });
+            foreach (var target in new[] { "all", "s2" })
+                foreach (var crash in new[] { false, true })
+                    foreach (var reopened in new[] { false, true })
+                    {
+                        // the queue of an Apply (PlayerHelper.Apply / ApplyOnScreen); its switch starts the player
+                        Case("a wallpaper", target, crash, reopened, (prog, start) =>
+                        {
+                            prog.End();
+                            LiascapePlayerMedia.QueueEssential(start);
+                            LiascapePlayerMedia.QueueSwitch(b, new AppSettings(), null, target);
+                        }, (_, log) => log.Distinct().SequenceEqual([$"destroy {PlayerProgram.For(target).Id}", "transition"]) && log.Count(x => x != "transition") == 1 ? PlayerProgram.For(target).Owns ? "the backend still counts the rotation" : null
+                            : "want its destroy, then the switch, nothing else");
+                        // the switch found no player either; one comes back by itself
+                        Case("a wallpaper no player took", target, crash, reopened, (prog, start) =>
+                        {
+                            prog.End();
+                            LiascapePlayerMedia.QueueSwitch(b, new AppSettings(), null, target);
+                            LiascapePlayerMedia.QueueEssential(start);
+                        }, (_, log) => log.FirstOrDefault() != $"destroy {PlayerProgram.For(target).Id}" || log.Count(x => x.StartsWith("destroy", StringComparison.Ordinal)) != 1 || log.Any(x => x.StartsWith("set", StringComparison.Ordinal))
+                            ? "want one destroy, before anything else" : null);
+                        foreach (var from in new[] { "start", "resume" })
+                            Case($"a wallpaper, then a Play ({from})", target, crash, reopened, (prog, start) =>
+                            {
+                                prog.End();
+                                LiascapePlayerMedia.QueueEssential(start);
+                                _ = prog.Load(Rotation(target), from, 0, keepPause: true);
+                            }, (_, log) => log.Any(x => x.StartsWith("destroy", StringComparison.Ordinal)) || !log.Contains("program.play") ? "want the rotation played, never ended" : null);
+                    }
+            // All's rotation ends beside a screen's own one, which plays on
+            Case("a wallpaper on All", "s2", false, false, (_, start) =>
+            {
+                PlayerProgram.All.End();
+                LiascapePlayerMedia.QueueEssential(start);
+                LiascapePlayerMedia.QueueSwitch(c, new AppSettings(), null);
+            }, (next, log) => log.Contains("destroy prog:s2") || next.Prop("key") != "\"name:A\"" || !PlayerProgram.For("s2").Owns ? "want s2's own rotation left alone" : null);
+            // …and a stalled player whose rotation moved on before it could be told
+            {
+                var sock = Path.Combine(tmp, "stalled.sock");
+                using var player = new ProgramPlayer(sock);
+                LiascapePlayerClient.Shared = new LiascapePlayerClient(sock) { AutoSpawn = false };
+                var load = LiascapePlayerProgram.Load(Rotation("all"), "start", 0, keepPause: true);
+                if (!load.Wait(15_000) || load.Result != null) fails.Add("ended in a stall: the rotation didn't load");
+                player.Clear();
+                player.DelayMs["destroy"] = 1500;
+                PlayerProgram.All.End();
+                using (var e = JsonDocument.Parse($$"""{"id":"prog:main","path":{{JsonSerializer.Serialize(b)}},"index":1}""")) PlayerProgram.All.OnEvent("program.current", e.RootElement);
+                LiascapePlayerMedia.Drain().Wait(5000);
+                player.DelayMs.Clear();
+                int Destroys() => player.Log().Count(x => x.Cmd == "destroy");
+                // the probe finds it answering again (3 s after the lost request at the earliest), then the retry
+                for (var sw = Stopwatch.StartNew(); Destroys() < 2 && sw.ElapsedMilliseconds < 8000; Thread.Sleep(50)) { }
+                if (Destroys() != 2) fails.Add($"ended in a stall: the rotation moved on, then was sent {Destroys()} destroys, want the lost one and its retry");
+            }
+        }
+        finally
+        {
+            LiascapePlayerClient.ResetShared();
+            foreach (var p in PlayerProgram.Known) p.Forget();
+            LiascapePlayerMedia.ForgetIntent();
+            File.Delete(ScreensService.FilePath);
             try { Directory.Delete(tmp, true); } catch { }
         }
     }

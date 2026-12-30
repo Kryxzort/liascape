@@ -38,9 +38,8 @@ one's task completes with its replacement, so `Drain` stays correct. At the cap 
 - **Start** (`EnsureRunning`, only from a switch): `setsid [systemd-run --scope] sh -c 'exec … serve'` with the
   session's environment, waiting ≤ 3 s for the socket. Once this client has talked to a player it restarts with that
   player's own arguments + `--restore` (`UserServeArgs`), so a player that went away comes back with its outputs,
-  socket and AO; when a switch follows (a Play, an apply), `--switch-follows <its outputs>` keeps the wallpaper it
-  replaces unopened ([persistence.md](modules/persistence.md) § Snapshot), but not for a Resume-mode Play, which as a
-  rule goes on with that very wallpaper. `Restore` starts a first player with `serve --restore --session-start` and waits ≤ 30 s. A failed
+  socket and AO; before a switch, `--switch-follows <its outputs>` keeps the one it
+  replaces unopened ([persistence.md](modules/persistence.md) § Snapshot; not for a Resume-mode Play). `Restore` starts a first player with `serve --restore --session-start` and waits ≤ 30 s. A failed
   start isn't retried for 10 s. Exit 5 here means the supervisor's compositor backoff outlasted our wait.
 - **Stale** (`StaleReason`): files compared, never path strings (one checkout can be reachable by two paths): size +
   mtime through open handles (`/proc/<pid>/exe` opens the running binary even after a rebuild replaced it), Nix by
@@ -73,9 +72,9 @@ The semantics are the rule's; the player's `recipes/program/` runs them (`docs/p
   `name:<saved name>` | `bar` (a screen's own: `bar:<id>`), `while_parked` from `RotateWhileParked`. `PlayerProgram` holds one
   program's mirror and model (`All`, `For(id)`); its `outputs` go only into `create` (fixed there).
 - **Live edits** are coalescible sets diffed prev → now (`ApplyChange`: a settings save on every running program, a bar's
-  save on its own); what no diff shows (saved while the player was away, two saves at once) is the player's props compared
-  with what is saved (`Reconcile`, `Reapply`, `FirstMet`). A missed edit of the list is sent only to a program holding the
-  bar's items from before it, under the bar's key: a replayed session or another playlist keeps its own. Every resolver pass feeds the next B (`PushDefaults`, `PushItems`; nothing sent when nothing changed).
+  save on its own); what no diff shows (saved while the player was away) is found by comparing props
+  with the saved ones (`Reconcile`, `Reapply`, `FirstMet`). A missed edit of the list goes only to a program holding the
+  bar's items from before it. Every resolver pass feeds the next B (`PushDefaults`, `PushItems`; nothing sent when nothing changed).
 - **Mirror:** `program.` events → `IsActive`, `CurrentPath`; seeded by `Sync` at serve start and after a restart,
   or on the queue's worker before a one-shot CLI process's first push (`Unseeded`).
 
@@ -141,6 +140,10 @@ its reply); a program owns what shows while it runs (`ForgetIntent`).
 A switch or stop lost to a stall (`LostToStall`) becomes the intent, logged, and `ProbeUntilAnswered` sends a quick
 `hello` every 500 ms (≤ 30 min) so the stall's end is noticed with no UI open; the answer runs
 `ReconcileAfterStall`. A newer click while stalled only moves the intent.
+
+A rotation's `destroy` that no player took is remembered (`PlayerProgram._destroyLost`): the next player would restore
+that rotation, which moves on from the picked wallpaper. `RetryLostDestroy` sends it
+before the switch or load that starts the player (`Ready`), or first when one comes back. A new load cancels it.
 
 ## Events and the outbox
 

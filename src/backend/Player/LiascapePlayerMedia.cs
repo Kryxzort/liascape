@@ -41,7 +41,12 @@ public static class LiascapePlayerMedia
                     c.VramHoldChanged += OnVramHold;
                     // every player process met: the playlists renamed while none ran, or that a crash lost
                     c.NewProcess += () => QueueEssential(() => LiascapePlayerProgram.SendMoves(c));
-                    c.NewProcess += () => { if (c.Generation == 1) LiascapePlayerProgram.FirstMet(c); };
+                    c.NewProcess += () =>
+                    {
+                        if (c.Generation != 1) return; // a restart: OnRestarted
+                        QueueEssential(LiascapePlayerProgram.RetryLostDestroy); // a rotation ended while none ran
+                        LiascapePlayerProgram.FirstMet(c);
+                    };
                     _hooked = c;
                 }
             }
@@ -693,6 +698,7 @@ public static class LiascapePlayerMedia
         foreach (var (id, oi) in _ownIntent) _ownIntent[id] = oi with { Corr = null };
         _corrTarget.Clear();
         _layoutOf.Clear(); // the sync the reapply makes finds what its snapshot has
+        QueueEssential(LiascapePlayerProgram.RetryLostDestroy); // first: it would play over the wallpaper put back
         QueueEssential(ReconcileShown);
         QueueEssential(AnnounceShownAfterRestart);
         foreach (var (k, w) in _waiters) { _waiters.TryRemove(k, out _); w.TrySetResult("failed:player restarted"); }
@@ -1376,6 +1382,7 @@ public static class LiascapePlayerMedia
         // `transition.started` goes by unheard and no page learns what plays. Subscribed already = no wait.
         // Guard: probe-plbar bar:playCold
         client.WaitSubscribed(1000);
+        LiascapePlayerProgram.RetryLostDestroy(); // a rotation ended while no player ran, back from its snapshot
         if (_propsGen != client.Generation) AssertPlayerProps(client, s); // once per player process
         LiascapePlayerScreens.SyncIfNew(client, switchFollows: true); // each output's group and use, before anything targets a group
         // each main layer's fit (its screen's, else VideoScale), so a hotplugged output or a restarted player matches
