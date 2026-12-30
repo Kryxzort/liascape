@@ -568,6 +568,17 @@ export interface ServerHostHiddenReq {
   hide?: ServerHostHideReq[] | null;
   unhide?: string[] | null;
 }
+export interface ServerHostHiddenStartedOverAnswer {
+  library?: Record<string, HiddenItemsEntry>;
+  browse?: Record<string, HiddenItemsEntry>;
+  keptAs?: string | null;
+  undo?: ServerHostUndoDepthAnswer;
+}
+export interface ServerHostHiddenUnreadAnswer {
+  error?: string;
+  damaged?: boolean;
+  file?: string;
+}
 export interface ServerHostHideReq {
   key?: string | null;
   title?: string | null;

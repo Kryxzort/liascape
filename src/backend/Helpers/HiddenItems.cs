@@ -12,7 +12,7 @@ namespace Liascape.Helpers;
 // Wallpaper Engine item's folder, a web source's page), each with the source it was hidden on and the card itself, so the
 // Hidden filter row can show a hidden card again without asking the source for it. Hiding only hides: nothing here touches
 // a wallpaper's files. Every change is field-level (only the keys it names, computed from what's saved, inside the process's
-// lock and the cross-process FileLock) and written atomically; a file that doesn't parse is never written over.
+// lock and the cross-process FileLock) and written atomically; a file that doesn't parse is never written over: it stays until the user starts over (StartOver).
 // Guard: scripts/test-hidden.sh
 public static class HiddenItems
 {
@@ -74,6 +74,38 @@ public static class HiddenItems
             foreach (var k in unhide) changed |= map.Remove(k);
             if (changed) AtomicFile.WriteAllText(FilePath, JsonSerializer.Serialize(s, new JsonSerializerOptions { WriteIndented = true }));
             return s;
+        }
+    }
+
+    // whether a failed read means the file itself is damaged (it doesn't parse, tried again for a while), and not that it
+    // couldn't be read this time (permissions, an I/O error): only a damaged one may be set aside
+    public static bool IsDamaged(Exception e) => e is JsonException;
+    public static bool Damaged() { try { Saved(); return false; } catch (Exception e) { return IsDamaged(e); } }
+
+    // The user's "Start over" on a damaged file: it is set aside whole as hidden.json.bad-<time>, never written over and never
+    // over an earlier one, and nothing is hidden from then on. Only when the user asks: someone may hide a card so that others
+    // don't see it. Under the lock the file is read once more: one that parses by now (another process started over, a
+    // person repaired it) stays, and its state is the answer, `aside` null; one that can't be read for another reason throws.
+    // Guard: scripts/test-hidden.sh § start over
+    public static State StartOver(out string? aside)
+    {
+        aside = null;
+        lock (Gate)
+        {
+            using var _ = FileLock.Hold(FilePath);
+            try { return Read(); }
+            catch (JsonException e)
+            {
+                // without the lock the file could be another process's fresh one by the time it moves
+                if (!FileLock.Taken(FilePath)) throw new IOException("another Liascape process is using it");
+                var name = $"{FilePath}.bad-{DateTime.UtcNow:yyyyMMdd'T'HHmmss'Z'}";
+                var to = name;
+                for (int n = 2; File.Exists(to); n++) to = $"{name}-{n}";
+                File.Move(FilePath, to);
+                aside = to;
+                Console.WriteLine($"hidden: hidden.json isn't JSON ({e.Message}); set aside as {Path.GetFileName(to)}, and nothing is hidden");
+                return new State();
+            }
         }
     }
 

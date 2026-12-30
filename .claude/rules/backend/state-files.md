@@ -28,7 +28,9 @@ each is logged for the player in `playlist-moves.json`, `PlaylistMoves`; what a 
 in `playlist-missed.json`, `MissedEdits`: written only then, gone once the player is seen to hold the edit or that rotation ends;
 Guard: `scripts/test-saved-playlists.sh`), per-source library `index.json` (`.claude/rules/backend/library.md`),
 the hidden cards `~/.local/share/liascape/hidden.json` (`src/backend/Helpers/HiddenItems.cs`: `Change` touches only the keys it names; a file
-that doesn't parse is never written over; Guard: `scripts/test-hidden.sh`), the screens `~/.config/liascape/screens.json`
+that doesn't parse is never written over, and set aside whole as `hidden.json.bad-<time>` only by the user's own "Start over"
+(`StartOver`, POST `/hidden/start-over`), never by itself as the library index is: someone may hide a card so that others don't see
+it; it is offered only while GET `/hidden`'s error says `damaged`; Guard: `scripts/test-hidden.sh`), the screens `~/.config/liascape/screens.json`
 (`ScreensFile`, written only by `ScreensService.Update`; a file that doesn't parse is never written over).
 The CLI, `serve` and the player-side processes all read and write them concurrently, but for the failed imports
 `~/.local/share/liascape/import-failures.json`: `serve`'s alone (`src/backend/Web/ImportFailures.cs`), and the imports still to do, `~/.local/share/liascape/imports/`:

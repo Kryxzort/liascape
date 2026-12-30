@@ -837,7 +837,23 @@ public static class ServerHost
             catch (Exception e)
             {
                 Console.Error.WriteLine($"hidden: {HiddenItems.FilePath} unreadable ({e.Message})");
-                return Results.Json(new { error = "the list of hidden wallpapers can't be read" }, statusCode: 500);
+                return Results.Json(HiddenUnread("the list of hidden wallpapers can't be read", HiddenItems.IsDamaged(e)), statusCode: 500);
+            }
+        });
+        // the user's "Start over" on a damaged list → the state now and the name the old file is kept under (null: it could be
+        // read again, so it stayed). Refused with the reason when it can't be read for another reason or can't be moved.
+        // Guard: scripts/test-hidden.sh § start over
+        app.MapPost("/hidden/start-over", () =>
+        {
+            try
+            {
+                var s = AppOps.StartHiddenOver(out var aside);
+                return Results.Json(new HiddenStartedOverAnswer(s.Library, s.Browse, Path.GetFileName(aside), AppOps.UndoDepth()));
+            }
+            catch (Exception e)
+            {
+                Console.Error.WriteLine($"hidden: {HiddenItems.FilePath} not set aside ({e.Message})");
+                return Results.Json(HiddenUnread($"the old list was left as it is ({e.Message.TrimEnd('.')})", HiddenItems.Damaged()), statusCode: 409);
             }
         });
         app.MapPost("/hidden", (HiddenReq r) =>
@@ -1385,6 +1401,12 @@ public static class ServerHost
     // the page that asked (its X-Liascape-Client id), null for a script, the CLI or the tray
     private static string? ClientOf(HttpRequest req) => req.Headers["X-Liascape-Client"].FirstOrDefault();
     internal static List<NotRemovedAnswer> NotRemoved(List<LibraryItem> failed) => failed.Select(i => new NotRemovedAnswer(i.VideoPath, i.Title)).ToList();
+    // GET /hidden and POST /hidden/start-over refused: `Damaged` = the file doesn't parse, so starting over is a way on; false =
+    // it couldn't be read for another reason. `File`: where it is.
+    [ApiShape] public sealed record HiddenUnreadAnswer(string Error, bool Damaged, string File);
+    private static HiddenUnreadAnswer HiddenUnread(string error, bool damaged) => new(error, damaged, Autostart.Shown(HiddenItems.FilePath, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)));
+    // POST /hidden/start-over: as HiddenAnswer; `KeptAs`: the old file's new name, beside the old one
+    [ApiShape] public sealed record HiddenStartedOverAnswer(Dictionary<string, HiddenItems.Entry> Library, Dictionary<string, HiddenItems.Entry> Browse, string? KeptAs, UndoDepthAnswer Undo);
     // POST /hidden: HiddenItems.State's two lists, and the Undo stack (a Hide is a step on it)
     [ApiShape] public sealed record HiddenAnswer(Dictionary<string, HiddenItems.Entry> Library, Dictionary<string, HiddenItems.Entry> Browse, UndoDepthAnswer Undo);
 

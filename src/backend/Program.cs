@@ -107,6 +107,10 @@ sealed class Program
                 HiddenItems.Change(args[1], hide, args[2] == "unhide" ? keys : []);
                 return;
             }
+            // hidden: `hidden-start-over` — a damaged file set aside from another process (HiddenItems.StartOver), for the same test
+            case "hidden-start-over":
+                HiddenItems.StartOver(out _);
+                return;
         }
 
         PlayerHelper.LoadUserMuteState();

@@ -66,6 +66,8 @@ export type Checked = [
   Ok<Reads<Item<Answer<Api["workshopUnsubscribe"]>["failed"]>, B.ServerHostNotRemovedAnswer>>,
   Ok<Reads<Answer<Api["hide"]>, B.ServerHostHiddenAnswer>>,
   Ok<Reads<UI.HiddenState, B.HiddenItemsState>>,
+  Ok<Reads<UI.HiddenUnreadAnswer, B.ServerHostHiddenUnreadAnswer>>,
+  Ok<Reads<UI.HiddenStartedOver, B.ServerHostHiddenStartedOverAnswer>>,
   Ok<Reads<UI.HiddenEntry, B.HiddenItemsEntry>>,
   Ok<Sends<Parameters<Api["importFound"]>[0], B.FolderImportOpsImportFoundReq>>,
   Ok<Sends<Parameters<Api["editWatched"]>[0], B.FolderImportOpsWatchedReq>>,

@@ -125,7 +125,8 @@ public static class Autostart
         return h < 0 ? t : t[..h].Trim();
     }
 
-    private static string Shown(string path, string home) =>
+    // a path as a user reads it, their home as ~
+    internal static string Shown(string path, string home) =>
         home.Length > 1 && path.StartsWith(home + "/", StringComparison.Ordinal) ? "~" + path[home.Length..] : path;
 
     // The command the entry runs: the AppImage itself (its mount goes when it exits), else the launcher that started this

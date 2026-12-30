@@ -1,4 +1,4 @@
-import { memo, useEffect, useId, useRef, type KeyboardEvent as RKeyboardEvent } from "react";
+import { memo, useEffect, useId, useRef, type KeyboardEvent as RKeyboardEvent, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { Check, ChevronDown, Dot, Layers, Monitor, Palette, Shield, Sparkles, Tags, UserRound, X, type LucideIcon } from "lucide-react";
 import { favoritesSignedOut, filterOf, hiddenOnSources, nextListGen, useStore, type FilterScope, type TagState } from "../store";
@@ -221,9 +221,9 @@ export const WorkshopFilterColumn = memo(function WorkshopFilterColumn({ mode, s
 // a local filter that leaves nothing of the list: say so where the grid would be, with the way out (`clear` its words; null =
 // nothing to clear, no button). `kind` tells the cases apart: "" a local folder's filter, "set" a Yours row's set (Browse).
 // `also`: a second way on, beside it. `note`: what came of pressing it, under the buttons so they stay where they are (null =
-// nothing yet: the line is there for a screen reader to follow). `leaving`: it goes over what comes in its place (index.css .wf-none.leaving)
-export function NoMatch({ onClear, text = "No wallpapers match these filters.", clear = "Clear filters", kind = "", also, note, leaving = false }:
-  { onClear: () => void; text?: string; clear?: string | null; kind?: string; also?: { label: string; onClick: () => void }; note?: string | null; leaving?: boolean }) {
+// nothing yet: the line is there for a screen reader to follow). `children`: a further way on, between the two. `leaving`: it goes over what comes in its place (index.css .wf-none.leaving)
+export function NoMatch({ onClear, text = "No wallpapers match these filters.", clear = "Clear filters", kind = "", also, note, leaving = false, children }:
+  { onClear: () => void; text?: string; clear?: string | null; kind?: string; also?: { label: string; onClick: () => void }; note?: string | null; leaving?: boolean; children?: ReactNode }) {
   return (
     <div className={`wf-none${leaving ? " leaving" : ""}`} data-wf-none={kind}>
       <span>{text}</span>
@@ -231,6 +231,7 @@ export function NoMatch({ onClear, text = "No wallpapers match these filters.", 
         {clear && <button type="button" className="btn ghost" onClick={onClear}>{clear}</button>}
         {also && <button type="button" className="btn ghost" onClick={also.onClick}>{also.label}</button>}
       </div>}
+      {children}
       {note !== undefined && <div className="wf-none-note" role="status">{note && <SwapText block value={note} />}</div>}
     </div>
   );

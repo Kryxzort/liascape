@@ -1196,6 +1196,20 @@ public static class AppOps
         return s;
     }
 
+    // "Start over" with a damaged hidden.json (HiddenItems.StartOver). Every Hide still on the Undo stack leaves it: what they
+    // hid shows already, so an Undo would seem to do nothing. Every page gets the state, set aside just now or not (a page that
+    // still says that the list can't be read shows its cards).
+    public static HiddenItems.State StartHiddenOver(out string? aside)
+    {
+        lock (_undoLock)
+        {
+            var s = HiddenItems.StartOver(out aside);
+            if (aside != null && _undo.RemoveAll(b => b.Hidden != null) > 0) _undoVersion++;
+            EventBus.Broadcast("hidden-changed", s);
+            return s;
+        }
+    }
+
     // An Undo of a Delete from source takes its unsubscribes back first, in one step against the drain
     // (WorkshopUnsubQueue.Withdraw): one the drain is already sending makes it too late. Then nothing changes, the batch stays
     // on the stack and the words say so, never the item shown back while Steam unsubscribes it; Undo again once Steam has

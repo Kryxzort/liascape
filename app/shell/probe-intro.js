@@ -74,6 +74,12 @@
 //                     out, and its answer takes the hidden ones away
 //   browse:hiddenFail …and /hidden refused: no card until a button is pressed; Retry brings them without the hidden ones, Show
 //                     them all every card, on the Library too
+//   intro:hiddenDamaged  the stack's own hidden.json cut short: the same words, and what starting over does, with its button; a
+//                     Retry that times out, meets a closed port or a file that can't be read for another reason takes that
+//                     offer away (it fades, the first two buttons stay put), a Retry that finds the file damaged brings it
+//                     back. Start over: every card, the damaged bytes kept beside it under a dated name, Hide works, the next
+//                     start says nothing. In Browse too; started over by another window, both pages' cards come by themselves.
+//                     Motion on and :off; narrow and over the live wallpaper (screenshots)
 //   intro:sideFail    GET /library refused (a 500 with the backend's words) while a side read of the same pass (/library/ops)
 //                     is held: the Library shows the backend's own words at once, never "backend isn't answering"; Retry,
 //                     the backend answering again, brings the cards
@@ -1096,6 +1102,86 @@ app.whenReady().then(async () => {
         }
         return v;
       } finally { await unhide(); }
+    });
+    for (const off of [false, true]) await cell(`intro:hiddenDamaged${off ? ":off" : ""}`, async () => {
+      const dir = path.join(E.XDG_DATA_HOME, "liascape"), file = path.join(dir, "hidden.json");
+      const bads = () => fs.readdirSync(dir).filter((f) => f.startsWith("hidden.json.bad-"));
+      const h = await hideOne(); if (!h) return ["couldn't hide a card of the stack's library — proved nothing"];
+      const good = fs.readFileSync(file), torn = good.subarray(0, good.length - 9), v = [];
+      const S = '[data-wf-none="hiddenError"]', offer = (page) => js(`(() => { const e = document.querySelector('${page} ${S} [data-hidden-damaged]'); return e ? { text: e.querySelector("span").textContent, o: +getComputedStyle(e).opacity } : null; })()`);
+      const press = (page, b) => js(`(() => { const x = [...document.querySelectorAll('${page} ${S} button')].find((e) => e.textContent === ${J(b)}); x?.click(); return !!x; })()`);
+      // Retry met by `answer` (a fetch's body), then back to the backend
+      const retry = async (answer) => { await js(`window.__alt = ${answer ? J(answer) : "null"}; true`); await press(".lib-scroll", "Retry"); };
+      const ALT = `{ const f = window.fetch.bind(window); window.fetch = async (u, o) => { if (window.__alt && new URL(String(u?.url ?? u), location.href).pathname === "/hidden") return new Function(window.__alt)(); return f(u, o); }; }`;
+      const FADE = `window.__fade = []; { const f = () => { const e = document.querySelector('.lib-scroll ${S} [data-hidden-damaged]'), b = document.querySelector('.lib-scroll ${S} button')?.getBoundingClientRect();
+        window.__fade.push([e ? +getComputedStyle(e).opacity : null, b ? b.top : null, e ? getComputedStyle(e).transform + getComputedStyle(e).translate : null]); window.__raf = requestAnimationFrame(f); }; f(); } true`;
+      const faded = async (what) => { const s = await js("cancelAnimationFrame(window.__raf); window.__fade");
+        const mid = s.filter((x) => x[0] > 0.05 && x[0] < 0.95).length, tops = s.map((x) => x[1]).filter((x) => x != null);
+        if (mid < 2) v.push(`the offer ${what} with ${mid} in-between frame(s) (want a fade)`);
+        if (Math.max(...tops) - Math.min(...tops) > 0.5) v.push(`Retry moved ${(Math.max(...tops) - Math.min(...tops)).toFixed(1)} px as the offer ${what}`);
+        if (off && new Set(s.map((x) => x[2]).filter((x) => x && x !== "nonenone")).size) v.push(`the offer moved with motion off as it ${what}`); };
+      try {
+        fs.writeFileSync(file, torn);
+        await open({ pre: `${ALT} ${h.watch}`, reduced: off });
+        const n = await hiddenNote(8000);
+        if (!n) return ["nothing says that the hidden wallpapers couldn't be read"];
+        console.log(`        ${J(n)}`);
+        if (J(n.buttons) !== J(["Retry", "Show them all", "Start over"])) v.push(`a damaged file: the buttons are ${J(n.buttons)} (want Retry, Show them all, Start over)`);
+        const words = (await offer(".lib-scroll"))?.text ?? "";
+        if (!/every wallpaper you hid again/.test(words) || !/kept beside .*liascape\/hidden\.json/.test(words)) v.push(`its words don't say that all show again and where the file is kept: ${J(words)}`);
+        await sleep(400); await shot(`hiddenDamaged${off ? "-off" : ""}`);
+        if (!off) {
+          win.setContentSize(620, 700); await sleep(500); await shot("hiddenDamaged-narrow");
+          const wide = await js(`(() => { const e = document.querySelector('.lib-scroll ${S}'); return e.scrollWidth - e.clientWidth; })()`);
+          if (wide > 0) v.push(`in a narrow window the words run ${wide} px past their box`);
+          win.setContentSize(1200, 800); await sleep(500);
+        }
+        if (bads().length) v.push("a file was set aside with nobody asking for it");
+        for (const [what, answer] of [["a Retry that timed out", `throw new DOMException("timed out", "TimeoutError")`], ["a backend not up yet", `throw new TypeError("Failed to fetch")`],
+          ["a file that can't be read for another reason", `return new Response(JSON.stringify({ error: "it can't be read", damaged: false, file: "x" }), { status: 500, headers: { "Content-Type": "application/json" } })`]]) {
+          await js(FADE); await retry(answer);
+          if (!(await until(async () => !(await offer(".lib-scroll")), 3000))) v.push(`${what}: starting over is still offered`);
+          await sleep(100); await faded(`left (${what})`);
+          await js(FADE); await retry(null);
+          if (!(await until(async () => (await offer(".lib-scroll"))?.o > 0.99, 3000))) return [...v, `after ${what}, a Retry that found the file damaged didn't bring the offer back`];
+          await faded(`came back (after ${what})`);
+        }
+        if (await js("window.__any")) v.push("cards came with nobody asking for them");
+        if (!(await press(".lib-scroll", "Start over"))) return [...v, "no Start over"];
+        await sleep(90); await shot(`hiddenDamaged-leaving${off ? "-off" : ""}`);
+        const keys = await until(cardKeys, 5000);
+        if (!keys) return [...v, `Start over brought no card (${await js(`document.querySelector('${S} .wf-none-note')?.textContent`)})`];
+        if (!keys.includes(h.key)) v.push("Start over: the wallpaper that was hidden isn't there");
+        const kept = bads();
+        if (kept.length !== 1 || !fs.readFileSync(path.join(dir, kept[0])).equals(torn)) v.push(`the damaged file isn't kept whole beside the old one (${J(kept)})`);
+        const again = await http("POST", "/hidden", { scope: "library", hide: [{ key: h.key, title: "again" }] });
+        if (again.status !== 200) v.push(`Hide still fails after it (${again.status})`);
+        if (!(await until(async () => { const k = await cardKeys(); return k && !k.includes(h.key); }, 3000))) v.push("a Hide after it didn't take the card out of the page");
+        await open({ pre: `${h.watch} ${SAID_WATCH}`, reduced: off });
+        if (!(await until(cardKeys, 8000))) v.push("no card at the next start");
+        await sleep(300);
+        const [said, had] = await js("[window.__said, window.__had]");
+        if (said) v.push(`the next start still said in ${said} frame(s) that the list can't be read`);
+        if (had) v.push(`the card hidden after it showed at the next start in ${had} frame(s)`);
+        // Browse's page, over the live wallpaper, and another window starting over
+        await setSettings({ liveWallpaperBehindAllTabs: true });
+        fs.writeFileSync(file, torn);
+        await open({ stub: "many", reduced: off });
+        if (!(await until(openBrowse, 5000))) return [...v, "no Browse tab"];
+        if (!(await until(async () => (await offer(".br-scroll"))?.o > 0.99, 8000))) v.push("Browse doesn't offer starting over");
+        await sleep(400); await shot(`browse-hiddenDamaged${off ? "-off" : ""}`);
+        const other = await http("POST", "/hidden/start-over");
+        if (other.status !== 200) return [...v, `another window's start over → ${other.status}`];
+        if (!(await until(async () => !(await js(`!!document.querySelector('.br-scroll ${S}')`)), 4000))) v.push("another window started over, and Browse still says that the list can't be read");
+        await js(`[...document.querySelectorAll(".tab")].find((x) => x.textContent.trim() === "Library")?.click()`);
+        const all = await until(cardKeys, 4000);
+        if (!all?.includes(h.key)) v.push(`another window started over, and the Library shows ${all ? "all but the hidden card" : "no card"}`);
+        return v;
+      } finally {
+        await setSettings({ liveWallpaperBehindAllTabs: false });
+        for (const f of bads()) fs.unlinkSync(path.join(dir, f));
+        fs.writeFileSync(file, good); await h.unhide();
+      }
     });
     await errorCell("intro:sideFail", "sideFail", false);
     await errorCell("intro:hung", "hung", false);

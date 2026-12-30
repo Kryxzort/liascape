@@ -330,9 +330,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       AI assistance disclosed. Drafts only: opening them publishes under the owner's name, so the owner approves each.
 
 ## UI
-- [ ] A `hidden.json` that can't be parsed has no way back in the app: Hide and Unhide fail and each start says the hidden
-      wallpapers can't be read, until the file is repaired or removed by hand. Offer to start over with the old file kept
-      beside it (`src/backend/Helpers/HiddenItems.cs`). Guard: `scripts/test-hidden.sh` § torn.
 - [ ] The Library's scroll still misses frames on a slower PC: `libscroll --profile typical` (a Library of ~350 cards and a
       ~320-item playlist, ~45 previews playing) shows a frame every ~17–21 ms at the median and ~130 ms at p95 against
       16.7 ms. A fast wheel glide holds the cards still (`app/ui/src/components/fastScroll.ts`) and a card's hover-only

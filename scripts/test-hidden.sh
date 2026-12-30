@@ -13,6 +13,11 @@
 #  procs:    16 `hidden-edit` processes (another liascape process than the backend) and 16 POSTs at once, all land (FileLock)
 #  restart:  the backend stopped and started again reads every key back
 #  torn:     a file that doesn't parse is never written over: a POST fails (an empty one too), the bytes stay; GET answers 500, never "nothing hidden"
+#  start over: GET /hidden's error says whether the file is damaged (it doesn't parse) or couldn't be read (permissions, an I/O
+#            error); POST /hidden/start-over sets a damaged one aside whole as hidden.json.bad-<time>, beside any set aside
+#            before, and nothing is hidden: Hide, Unhide, the switcher and a restart work, a Hide from before leaves the Undo
+#            stack and every page is told. Repaired meanwhile: nothing is set aside, the saved state is the answer. Not
+#            readable, or not movable: refused with the reason, the file as it was. 16 at once: one set aside, no later Hide lost
 #  files:    nothing under the library changes (Hide only hides)
 # Runs in its own network namespace (`unshare -rnm` + `scripts/test-netns.sh`), a temp HOME + XDG dirs and a private backend whose player is an
 # `exit 1` stub (nothing plays). Never touches ~/.local/share/liascape or ~/.config/liascape; everything it started is
@@ -49,7 +54,7 @@ fi
 
 T=$LIASCAPE_HIDDEN_T
 DLL=$T/backend/liascape-backend.dll
-BP=""
+BP=""; WSP=""
 stopbe() { [ -n "$BP" ] && { kill "$BP" 2>/dev/null; for _ in $(seq 1 30); do kill -0 "$BP" 2>/dev/null || break; sleep 0.1; done; kill -9 "$BP" 2>/dev/null; }; BP=""; }
 trap 'stopbe' EXIT
 trap 'exit 130' INT TERM HUP
@@ -77,7 +82,7 @@ LIB0=$(libsum)
 LOG=$T/backend.log
 startbe() {
   rm -f "$XDG_CONFIG_HOME/liascape/serve.port"
-  (cd /tmp && exec "$DOTNET" "$DLL" serve >> "$LOG" 2>&1) & BP=$!
+  (cd /tmp && exec ${SETPRIV:-} "$DOTNET" "$DLL" serve >> "$LOG" 2>&1) & BP=$!
   for _ in $(seq 1 300); do [ -s "$XDG_CONFIG_HOME/liascape/serve.port" ] && break; kill -0 $BP 2>/dev/null || break; sleep 0.1; done
   [ -s "$XDG_CONFIG_HOME/liascape/serve.port" ] || { bad "backend didn't start"; tail -15 "$LOG"; exit 1; }
   PORT=$(cat "$XDG_CONFIG_HOME/liascape/serve.port"); U=http://127.0.0.1:$PORT
@@ -188,6 +193,101 @@ code=$(post /hidden '{"scope":"library"}')
 [ "$code" != "200" ] && ok "a POST that changes nothing doesn't answer that nothing is hidden ($code)" || bad "a POST that changes nothing → 200: $(head -c 200 "$T/body")"
 check "the unparsable file is never written over" "$(sha256sum < "$F")" "$S1"
 check "GET says it can't read it, never that nothing is hidden" "$(get /hidden | jq -c '[has("error"), has("library")]')" "[true,false]"
+
+echo "== start over"
+bads() { find "$D" -maxdepth 1 -name 'hidden.json.bad-*' | wc -l; }
+told() { get /hidden | jq -c '[has("error"), .damaged, .file]'; }
+WHERE="~/.local/share/liascape/hidden.json"
+check "a damaged file: GET says so, and where it is" "$(told)" "[true,true,\"$WHERE\"]"
+check "nothing is set aside before the user asks" "$(bads)" "0"
+# a Hide from before the damage on the Undo stack, one page listening
+cp "$F" "$T/torn"; rm -f "$F"
+post /hidden '{"scope":"library","hide":[{"key":"/lib/old","title":"Old"}]}' >/dev/null
+d3=$(depth); cp "$T/torn" "$F"
+# the backend's WebSocket as the UI opens it → one message per line
+python3 - "$PORT" "$TOKEN" > "$T/ws" 2>&1 <<'PY' &
+import socket, sys, base64, os
+port, token = int(sys.argv[1]), sys.argv[2]
+s = socket.create_connection(("127.0.0.1", port))
+s.send(("GET /events?token=%s HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+        "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n" % (token, port, base64.b64encode(os.urandom(16)).decode())).encode())
+buf = b""
+def need(n):
+    global buf
+    while len(buf) < n:
+        d = s.recv(65536)
+        if not d: sys.exit(0)
+        buf += d
+need(4)
+while b"\r\n\r\n" not in buf: need(len(buf) + 1)
+head, buf = buf.split(b"\r\n\r\n", 1)
+print(head.split(b"\r\n")[0].decode(), flush=True)
+while True:
+    need(2); n = buf[1] & 0x7f; o = 2
+    if n == 126: need(4); n = int.from_bytes(buf[2:4], "big"); o = 4
+    elif n == 127: need(10); n = int.from_bytes(buf[2:10], "big"); o = 10
+    need(o + n); msg = buf[o:o + n]; op = buf[0] & 0x0f; buf = buf[o + n:]
+    if op == 1: print(msg.decode(errors="replace"), flush=True)
+PY
+WSP=$!
+for _ in $(seq 1 50); do grep -q " 101 " "$T/ws" 2>/dev/null && break; sleep 0.1; done
+code=$(post /hidden/start-over '')
+check "start over → 200, nothing hidden" "$code $(jq -c '[(.library | length), (.browse | length)]' "$T/body" 2>/dev/null)" "200 [0,0]"
+kept=$(jq -r '.keptAs // "none"' "$T/body" 2>/dev/null); kept=${kept:-none} # never empty: "$D/$kept" is moved below
+[[ $kept =~ ^hidden\.json\.bad-[0-9]{8}T[0-9]{6}Z$ ]] && ok "the old file's new name says when ($kept)" || bad "the old file's new name: $kept"
+check "the damaged bytes are kept whole" "$(sha256sum < "$D/$kept" 2>/dev/null)" "$S1"
+check "the Hide from before left the Undo stack" "$(depth)" "$((d3 - 1))"
+check "the answer carries that stack" "$(jq -c .undo "$T/body")" "$(get /library/undo-depth | jq -c .)"
+for _ in $(seq 1 30); do grep -q hidden-changed "$T/ws" 2>/dev/null && break; sleep 0.1; done
+check "every open page is told" "$(grep hidden-changed "$T/ws" 2>/dev/null | head -1 | jq -c '[(.payload.library | length), (.payload.browse | length)]')" "[0,0]"
+kill "$WSP" 2>/dev/null; wait "$WSP" 2>/dev/null
+check "GET reads it again" "$(get /hidden | jq -c '[has("error"), (.library | length)]')" "[false,0]"
+check "a Hide works at once" "$(post /hidden '{"scope":"library","hide":[{"key":"/lib/new","title":"N"}]}')" "200"
+check "…and its Undo" "$(post /library/undo '' ) $(jq -r .kind "$T/body") $(keys library)" "200 hide []"
+check "Hide, then Unhide" "$(post /hidden '{"scope":"browse","hide":[{"key":"n1","title":"N"},{"key":"n2","title":"N"}]}') $(post /hidden '{"scope":"browse","unhide":["n1"]}') $(keys browse)" '200 200 ["n2"]'
+check "the switcher lists the library again" "$("$DOTNET" "$DLL" switcher-list 2>/dev/null | jq -r '.hiddenUnread // false')" "false"
+stopbe; startbe
+check "the next start is quiet" "$(get /hidden | jq -c '[has("error"), (.browse | keys)]')" '[false,["n2"]]'
+S2=$(sha256sum < "$F")
+check "pressed again (another window): nothing set aside, the saved state answered" "$(post /hidden/start-over '') $(jq -c '[.keptAs, (.browse | keys)]' "$T/body") $(bads) $(sha256sum < "$F")" "200 [null,[\"n2\"]] 1 $S2"
+# repaired by hand after a page was told that it is damaged
+cp "$F" "$T/good"; cp "$T/torn" "$F"
+check "damaged again: GET says so" "$(told)" "[true,true,\"$WHERE\"]"
+cp "$T/good" "$F"
+check "repaired meanwhile: nothing set aside, what is hidden stays hidden" "$(post /hidden/start-over '') $(jq -c '[.keptAs, (.browse | keys)]' "$T/body") $(bads) $(sha256sum < "$F")" "200 [null,[\"n2\"]] 1 $S2"
+# names already taken for this second and the next ones
+now=$(date +%s); for i in $(seq 0 8); do echo "earlier $i" > "$D/hidden.json.bad-$(date -u -d "@$((now + i))" +%Y%m%dT%H%M%SZ)"; done
+n0=$(bads); E0=$(cat "$D"/hidden.json.bad-* | sha256sum); cp "$T/torn" "$F"
+code=$(post /hidden/start-over ''); kept=$(jq -r '.keptAs // "none"' "$T/body" 2>/dev/null); kept=${kept:-none}
+[[ $kept == *Z-2 ]] && ok "a name already taken gets a number ($kept)" || bad "a name already taken: $kept"
+check "…beside the earlier ones" "$code $(bads) $(sha256sum < "$D/$kept" 2>/dev/null)" "200 $((n0 + 1)) $S1"
+mv "$D/$kept" "$T/second" 2>/dev/null; check "every earlier one is as it was" "$(cat "$D"/hidden.json.bad-* | sha256sum)" "$E0"
+rm -f "$D"/hidden.json.bad-*
+# 8 processes and 8 requests at once, each hiding a card right after: the first sets it aside, none takes a later file for it
+cp "$T/torn" "$F"; pids=()
+for i in $(seq 1 8); do
+  ( "$DOTNET" "$DLL" hidden-start-over && "$DOTNET" "$DLL" hidden-edit browse hide "so-proc-$i" ) >> "$T/procs.log" 2>&1 & pids+=($!)
+  ( post /hidden/start-over '' >/dev/null; post /hidden "{\"scope\":\"browse\",\"hide\":[{\"key\":\"so-api-$i\",\"title\":\"A\"}]}" ) >/dev/null & pids+=($!)
+done
+for p in "${pids[@]}"; do wait "$p"; done
+check "16 at once: one set aside, whole, and every Hide after it landed" "$(bads) $(cat "$D"/hidden.json.bad-* 2>/dev/null | sha256sum) $(jq '.browse | length' "$F")" "1 $S1 16"
+rm -f "$D"/hidden.json.bad-*
+# an I/O error (reading /proc/self/mem at 0 is one): not damaged
+rm -f "$F"; ln -s /proc/self/mem "$F"
+check "an I/O error: GET says it isn't damaged" "$(told)" "[true,false,\"$WHERE\"]"
+check "…and start over is refused, the file left" "$(post /hidden/start-over '') $(jq -c '[.damaged, (.error | length > 20)]' "$T/body") $(bads) $(readlink "$F")" "409 [false,true] 0 /proc/self/mem"
+rm -f "$F"
+# without root's own way past permissions (this namespace's root has it)
+stopbe; SETPRIV="setpriv --bounding-set=-all"; startbe
+cp "$T/torn" "$F"; chmod 000 "$F"
+check "no permission: GET says it isn't damaged" "$(told)" "[true,false,\"$WHERE\"]"
+check "…and start over is refused with the reason, the file left" "$(post /hidden/start-over '') $(jq -c '[.damaged, (.error | test("denied"))]' "$T/body") $(bads)" "409 [false,true] 0"
+chmod 644 "$F"; check "…its bytes as they were" "$(sha256sum < "$F")" "$S1"
+# damaged, but the folder can't be written: refused, still damaged, so it can be tried again
+chmod 555 "$D"
+check "it can't be moved: refused with the reason, still damaged" "$(post /hidden/start-over '') $(jq -c '[.damaged, (.error | length > 20)]' "$T/body") $(bads) $(sha256sum < "$F")" "409 [true,true] 0 $S1"
+chmod 755 "$D"
+check "…and works once it can" "$(post /hidden/start-over '') $(bads)" "200 1"
 
 echo "== files"
 check "nothing under the library changed" "$(libsum)" "$LIB0"

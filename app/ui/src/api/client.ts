@@ -222,6 +222,20 @@ export type HiddenEntry = { title: string | null; source?: string | null; card?:
 // how many steps Undo can take back; of two answers the one with the higher `version` is the newer (AppOps.UndoDepth)
 export type UndoDepth = { depth: number; version: number };
 export type HiddenState = { library: Record<string, HiddenEntry>; browse: Record<string, HiddenEntry> };
+// API: GET /hidden and POST /hidden/start-over refused: `damaged` = the file doesn't parse, so starting over is a way on (any other
+// failure, no answer among them, doesn't say so); `file`: where it is
+export type HiddenUnreadAnswer = { error: string; damaged: boolean; file: string };
+export class HiddenUnreadError extends ApiError {
+  readonly damaged: string | null;
+  constructor(message: string, status: number, damaged: string | null) { super(message, status); this.damaged = damaged; }
+}
+async function hiddenAnswer<T>(path: string, r: Response): Promise<T> {
+  if (r.ok) return r.json();
+  const why = (await r.clone().json().catch(() => null)) as Partial<HiddenUnreadAnswer> | null, e = await apiError(path, r);
+  throw new HiddenUnreadError(e.message, e.status, why?.damaged === true && why.file ? why.file : null);
+}
+// API: POST /hidden/start-over: what is hidden now (nothing), and the name the damaged file is kept under (null: it could be read again)
+export type HiddenStartedOver = HiddenState & { keptAs: string | null; undo: UndoDepth };
 export type HideEntry = { key: string; title: string; source?: string; card?: Wallpaper };
 export interface Wallpaper {
   title: string; thumbnailUrl: string; animatedThumbnailUrl: string | null; pageUrl: string;
@@ -487,7 +501,9 @@ export const api = {
     failed: (TrashId & { title: string; reason: string; gone: boolean })[]; undo: UndoDepth }>("/library/trash/restore", { items } satisfies B.ServerHostTrashRestoreReq),
   // API: the cards hidden from a grid (Helpers/HiddenItems.cs): `hide` goes on the Undo stack, `unhide` doesn't; both answer
   // the whole state (WS `hidden-changed` carries it too)
-  hidden: (signal?: AbortSignal) => jget<HiddenState>("/hidden", signal),
+  hidden: async (signal?: AbortSignal) => hiddenAnswer<HiddenState>("/hidden", await fetch(`${API}/hidden`, { headers: authHeaders(), signal })),
+  startHiddenOver: async (signal?: AbortSignal) => hiddenAnswer<HiddenStartedOver>("/hidden/start-over",
+    await fetch(`${API}/hidden/start-over`, { method: "POST", headers: authHeaders({ "X-Liascape-Client": CLIENT_ID }), signal })),
   hide: (scope: HiddenScope, hide: HideEntry[]) => jpost<HiddenState & { undo: UndoDepth }>("/hidden", { scope, hide } satisfies B.ServerHostHiddenReq),
   unhide: (scope: HiddenScope, keys: string[]) => jpost<HiddenState>("/hidden", { scope, unhide: keys } satisfies B.ServerHostHiddenReq),
   libraryOps: () => jget<{ ops: LibraryOp[] }>("/library/ops").then((r) => r.ops),

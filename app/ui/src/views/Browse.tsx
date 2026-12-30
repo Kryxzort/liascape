@@ -2,6 +2,7 @@ import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState }
 import { useShallow } from "zustand/react/shallow";
 import { PRESET_TAG, browseRequestKey, filterOf, gridPainted, hiddenOnSources, onTellSeen, presetsOn, sawCard, sourceOf, useStore } from "../store";
 import { Card } from "../components/Card";
+import { HiddenUnread } from "../components/HiddenUnread";
 import { NoMatch, WorkshopFilterColumn } from "../components/WorkshopFilterColumn";
 import { facetsOf } from "../components/facets";
 import { TYPE_TAGS, knownTags, localMatcher, useFilterPanel, withoutType } from "../components/workshopFilter";
@@ -172,8 +173,7 @@ export const Browse = memo(function Browse({ onShowInLibrary }: { onShowInLibrar
     [local, weIdx, hidOn, hiddenHere, wallpapers]);
   // no card shows until the hidden ones are known, or the user says to show them all (store hiddenGate); the list loads behind
   // the words that say so. Guard: probe-intro browse:hiddenHang, browse:hiddenFail
-  const hiddenGate = useStore((s) => s.hiddenGate), showAllCards = useStore((s) => s.showAllCards), retryHidden = useStore((s) => s.retryHidden);
-  const hiddenRetry = useStore((s) => s.hiddenRetry);
+  const hiddenGate = useStore((s) => s.hiddenGate);
   const gated = hiddenGate !== "open";
   const hiddenErr = useLinger(hiddenGate === "failed" && view.length > 0 ? HIDDEN_UNREAD_WORDS : null, NOTE_OUT_MS, motion);
   const sorted = useMemo(() => (gated ? [] : hidOn ? hiddenCards : Object.keys(hiddenHere).length ? listed.filter((w) => !hiddenHere[w.pageUrl]) : listed),
@@ -391,8 +391,7 @@ export const Browse = memo(function Browse({ onShowInLibrary }: { onShowInLibrar
     <div className="scroll br-scroll" ref={smoothRef} onClick={onBgClick} onPointerDown={onMarquee}>
       {/* the Workshop's own load and cooldown line over the grid, while it shows alone (beside others its row says it) */}
       {wsAlone && <WsSetLoad />}
-      {hiddenErr.value && <NoMatch kind="hiddenError" text={hiddenErr.value} clear="Retry" onClear={() => void retryHidden()}
-        also={{ label: "Show them all", onClick: showAllCards }} note={hiddenRetry} leaving={hiddenErr.closing} />}
+      {hiddenErr.value && <HiddenUnread text={hiddenErr.value} leaving={hiddenErr.closing} />}
       {!gated && localAlone && match && !sorted.length && wallpapers.length > 0 && <NoMatch onClear={() => clearTags("weLocal")} />}
       {setEmpty && !gated && <NoMatch kind="set" text={noFavs ? "No favourites yet. Star a Workshop wallpaper in its sidebar and it shows here." : "Nothing here matches"} clear={setClear} onClear={clearOthers} />}
       {/* the Hidden row's ✓ with nothing (left) to show: say so, with the way back to the list. Guard: probe-hidden hide:filter */}

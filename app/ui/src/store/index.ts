@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import {
-  steamPageUrl, api, ApiError, type Source, type Wallpaper, type Theme, type LibraryItem, type PlaylistSettings, type WorkshopFilter, type SteamTodo,
+  steamPageUrl, api, ApiError, HiddenUnreadError, type Source, type Wallpaper, type Theme, type LibraryItem, type PlaylistSettings, type WorkshopFilter, type SteamTodo,
   type LibraryOp, type CacheCleared, type WsList, type WsListSort, type FavoritesState, type LinkTarget,
   type UndoDepth, type TrashId, type HiddenState, type HiddenEntry, type HiddenScope, type HideEntry, type ScreenView, type ScreensView, type BrowseLine, type BrowseSort,
 } from "../api/client";
@@ -258,6 +258,10 @@ interface State {
   hiddenGate: "wait" | "failed" | "open"; showAllCards(): void;
   // Retry on those words, and what came of it: tried and failed again (how often and why), or still trying
   retryHidden(): Promise<void>; hiddenRetry: string | null;
+  // where the list is while the last read of it said that the file is damaged; null = no such answer (a failure of another
+  // kind, no answer, a backend still starting): only a damaged file is offered starting over (components/HiddenUnread.tsx),
+  // and it happens only when the user presses it. Guard: probe-intro intro:hiddenDamaged
+  hiddenDamaged: string | null; startHiddenOver(): Promise<void>;
   hideCards(scope: HiddenScope, entries: HideEntry[]): Promise<void>;
   unhideCards(scope: HiddenScope, keys: string[], titles: string[]): Promise<void>;
   // the shown Browse source's Hidden row is ✓: Browse shows its hidden cards (no request), not the source's list
@@ -920,7 +924,7 @@ export const useStore = create<State>((set, get) => ({
   wsList: null, wsListSort: LS.get<WsListSort>("wsListSort", "lastupdated") === "toprated" ? "toprated" : "lastupdated", wsListNote: null, browseExtra: null,
   wsFavs: null, wsLibDetails: {}, localSort: (() => { const v = LS.get<unknown>("wsLocalSort", DEFAULT_LOCAL_SORT); return isLocalSort(v) ? v : DEFAULT_LOCAL_SORT; })(),
   weFilter: loadBrowseFilter(FILTER_KEY.weLocal), libFilter: loadBrowseFilter(FILTER_KEY.library), webFilter: loadBrowseFilter(FILTER_KEY.web),
-  hidden: NO_HIDDEN, hiddenGate: "wait", hiddenRetry: null,
+  hidden: NO_HIDDEN, hiddenGate: "wait", hiddenRetry: null, hiddenDamaged: null,
   filterCollapsed: LS.get<string[]>("browseFilterCollapsed", ["features"]),
   scenePropsFolded: LS.get<boolean>("scenePropsFolded", false) === true,
   // the docked filter panel closed; remembered
@@ -1080,8 +1084,21 @@ export const useStore = create<State>((set, get) => ({
     } catch (e) {
       // the count makes the same reason read as a new try. Guard: probe-intro intro:hiddenFail, browse:hiddenFail
       hiddenRetries++;
-      set({ hiddenRetry: `Tried again${hiddenRetries > 1 ? ` ${hiddenRetries} times` : ""}: ${whyFailed(e)}.` });
+      set({ hiddenRetry: `Tried again${hiddenRetries > 1 ? ` ${hiddenRetries} times` : ""}: ${whyFailed(e)}.`, hiddenDamaged: damagedOf(e) });
     } finally { clearTimeout(slow); retryingHidden = false; }
+  },
+  async startHiddenOver() {
+    if (startingHiddenOver) return;
+    startingHiddenOver = true;
+    const gen = hiddenGen, slow = setTimeout(() => set({ hiddenRetry: "Starting over…" }), HIDDEN_RETRY_SAY_MS);
+    try {
+      const h = await api.startHiddenOver(AbortSignal.timeout(BACKEND_DOWN_MS));
+      if (gen === hiddenGen) get().setHidden(h); // else its own broadcast, or a later change's, came first
+      set(undoOf(h.undo));
+      get().setStatus(h.keptAs ? `Started over: nothing is hidden. The old list is kept as ${h.keptAs}.` : "The list of hidden wallpapers can be read again.");
+    } catch (e) {
+      set({ hiddenRetry: `Couldn't start over: ${whyFailed(e)}.`, hiddenDamaged: damagedOf(e) });
+    } finally { clearTimeout(slow); startingHiddenOver = false; }
   },
   // Hide: the cards leave their grid at once (the store's copy first), then the backend keeps it and puts it on the Undo stack
   // (the top bar's Undo, as for a removal); a refusal puts back only the cards this Hide took (another Hide or Unhide that
@@ -2216,6 +2233,8 @@ let libraryAnswer: LibraryItem[] | null = null;
 // Retry on the hidden cards' failed read: one at a time, how many failed, and how long one is out before the page says so
 let retryingHidden = false, hiddenRetries = 0;
 const HIDDEN_RETRY_SAY_MS = 300;
+let startingHiddenOver = false;
+const damagedOf = (e: unknown) => (e instanceof HiddenUnreadError ? e.damaged : null);
 // Library reads in the order they were asked: one asked before the newest shown answers too late to show (a read held up
 // since a delete would take the item its Undo brought back off the page again). Guard: probe-hidden undo:heldReads
 let libraryGen = 0, libraryShown = 0;
@@ -2345,8 +2364,8 @@ async function readBackend(set: Setter, get: () => State): Promise<boolean> {
     throw e;
   });
   const curQ = askCurrent(), applyHidden = askHidden(), sGen = screensEvents, tGen = todoEvents;
-  let hiddenDown = false;
-  const hiddenRead = api.hidden().catch((e: unknown) => { hiddenDown = e instanceof TypeError; throw e; });
+  let hiddenDown = false, hiddenDamaged: string | null = null;
+  const hiddenRead = api.hidden().catch((e: unknown) => { hiddenDown = e instanceof TypeError; hiddenDamaged = damagedOf(e); throw e; });
   // the bar of the screen that will be selected (the first read brings the selection kept in screens.json): one read, and no
   // moment of All's list before it
   const screensRead = api.screens();
@@ -2374,6 +2393,7 @@ async function readBackend(set: Setter, get: () => State): Promise<boolean> {
   const hidden = r(hiddenRead).then((v) => land(() => {
     if (v) applyHidden(v.v);
     else if (!hiddenDown && get().hiddenGate === "wait") set({ hiddenGate: "failed" });
+    if (!v) set({ hiddenDamaged });
   }));
   const hiddenBound = alive.then(() => new Promise<void>((ok) => setTimeout(() => {
     if (get().hiddenGate === "wait") set({ hiddenGate: "failed" });

@@ -31,6 +31,12 @@ public static class FileLock
         return new Release(path);
     }
 
+    // whether the hold on `file` really has the lock (false: Hold gave up waiting), for a change that must not go on without it
+    public static bool Taken(string file)
+    {
+        lock (Gate) return Held.TryGetValue(Path.GetFullPath(file) + ".lock", out var h) && h.Fs != null;
+    }
+
     private static FileStream? Open(string path)
     {
         var sw = Stopwatch.StartNew();
