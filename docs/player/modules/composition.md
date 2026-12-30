@@ -15,9 +15,8 @@ compiles with no prelude.
 
 Directory resolution (`Catalogue::resolve_dir`): `LIASCAPE_TRANSITIONS_DIR`, then
 `~/.local/lib/liascape/transitions`, then a `transitions/` found walking up from the exe or from
-`CARGO_MANIFEST_DIR`; a candidate counts only with a `manifest.json`. Nothing resolves inside the
-`nix build .#liascape-player` sandbox (it builds `src/player` alone): tests skip, the runtime serves cuts
-(`Catalogue::empty`).
+`CARGO_MANIFEST_DIR`; a candidate counts only with a `manifest.json`. Nothing resolves where
+`src/player` stands alone, without the repo's `transitions/`: tests skip, the runtime serves cuts (`Catalogue::empty`).
 
 Uniforms are typed once at load from the manifest (`bool`, `int`, `ivec2`, `float`, `vec2`–`vec4`; anything else
 fails the load). A caller's param may be the manifest's array shape or a bare number/bool; a missing name falls

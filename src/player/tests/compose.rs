@@ -9,8 +9,8 @@
 //!
 //! Skips cleanly (prints `SKIP: ...`, returns) when either precondition is missing — same
 //! two conditions `tests/effects_all.rs` already skips on: no EGL device at all, or no
-//! `transitions/` directory resolves (true inside `nix build .#liascape-player`'s sandboxed
-//! check phase). Every test here needs a `Catalogue` even when it never actually draws an
+//! `transitions/` directory resolves (`src/player` standing alone, without the
+//! repo around it). Every test here needs a `Catalogue` even when it never actually draws an
 //! effect, because `Composer::compose_output`'s signature always takes one — so a
 //! missing `transitions/` skips every test in this file, not just the effect ones. Under
 //! `LIASCAPE_REQUIRE_GPU=1` either missing precondition fails instead (`common::skip_gpu`).

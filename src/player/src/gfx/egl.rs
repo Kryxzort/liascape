@@ -40,7 +40,7 @@
 //! requirement (`__EGL_VENDOR_LIBRARY_DIRS` pointing at a vendor's `egl_vendor.d`, or an
 //! equivalent default baked into the system's `libEGL.so.1`) is unaffected by this choice
 //! either way, and is exactly the condition [`Gfx::new_offscreen`] already turns into a
-//! clean `Err` rather than a crash when it's absent (the sandboxed `nix build` case).
+//! clean `Err` rather than a crash when it's absent (a machine without a GPU driver).
 
 use std::cell::Cell;
 use std::ffi::{CStr, c_void};
@@ -331,8 +331,7 @@ impl Gfx {
     ///
     /// Returns `Err` (never panics) for every failure mode, including "no GPU/EGL device
     /// available at all" — the case `tests/common::headless_gl` turns into a clean test
-    /// skip, and the case that must not fail `nix build .#liascape-player`'s sandboxed check
-    /// phase (no `/dev/dri` there).
+    /// skip, so the suite still runs on a machine without one (no `/dev/dri`).
     pub fn new_offscreen() -> Result<Gfx, String> {
         Gfx::new_offscreen_with(OffscreenOpts::default())
     }

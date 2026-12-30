@@ -5726,7 +5726,7 @@ fn i5_open_burst_is_capped_and_none_lost() {
 /// (`LIASCAPE_PLAYER_RENDER_WORKER`).
 #[test]
 fn t20d_hwdec_switch_never_stalls_the_loop() {
-    // SKIP (no EGL / no catalogue — e.g. the nix build sandbox, which has no ffmpeg either)
+    // SKIP (no EGL / no catalogue — e.g. a machine without a GPU, which may have no ffmpeg either)
     // before generating any clip.
     let Some(probe) = Serve::start() else {
         return;

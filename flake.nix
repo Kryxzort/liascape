@@ -214,9 +214,8 @@
           # liascape-switcher's text: the app's fonts and their fallbacks (src/bin/liascape-switcher/text.rs)
           pkgs.fontconfig
         ];
-        # The dropout detector's tests decode reference audio with ffmpeg (CPU only — they run
-        # in the sandbox; the GPU tests SKIP there without an EGL device).
-        nativeCheckInputs = [ pkgs.ffmpeg ];
+        # the suite is ours to run (scripts/test-player.sh): its timing tests would fail an install on a busy machine
+        doCheck = false;
         # feature `lwe` (default): liascape-scene-worker links LWE's core (build.rs; RUNPATH = this)
         LIASCAPE_LWE_CORE_DIR = "${lwe-core}";
         # libmpv's nvdec hwdec needs the NVIDIA proprietary driver's libcuda.so.1, which on
@@ -233,13 +232,13 @@
       };
 
       # 3c) liascape-tray (Rust): the tray icon, a StatusNotifierItem the backend starts (src/tray/, pure Rust: zbus).
-      # Its test runs its own dbus-daemon on a private bus.
       liascape-tray = pkgs.rustPlatform.buildRustPackage {
         pname = "liascape-tray";
         inherit version;
         src = ./src/tray;
         cargoLock.lockFile = ./src/tray/Cargo.lock;
-        nativeCheckInputs = [ pkgs.dbus ];
+        # its suite is ours to run too (scripts/test-tray.sh): it waits on real timers
+        doCheck = false;
       };
 
       # 4) Electron shell sources (plain JS; electron comes from nixpkgs (`electron` above), not the bundled

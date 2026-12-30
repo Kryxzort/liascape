@@ -16,7 +16,7 @@ use liascape_player::gfx::{Gfx, Tex, shader_cache};
 /// `LIASCAPE_REQUIRE_GPU`: set (any value but empty or `0`)
 /// for a run that is *supposed* to have a GPU — a missing GPU-test precondition (no EGL
 /// device, no `transitions/` catalogue) then fails the test loudly instead of printing
-/// `SKIP` and passing. Unset (the default, e.g. the sandboxed `nix build` check phase), they
+/// `SKIP` and passing. Unset (the default, e.g. a machine without a GPU), they
 /// skip as before. Not covered on purpose: preconditions that aren't the GPU's — the opt-in
 /// Wayland test (`LIASCAPE_PLAYER_TEST_WAYLAND`), a private PipeWire's binaries, python3 / the repo
 /// for `credits`; ffmpeg is never a skip (`ensure_clip` panics without it).
@@ -141,7 +141,7 @@ pub mod process_tmp;
 /// Create a real, surfaceless [`Gfx`] for a test, or skip cleanly.
 ///
 /// Returns `None` **only** when [`Gfx::new_offscreen`] fails (no EGL device at all — e.g.
-/// a sandboxed `nix build` check phase with no `/dev/dri`), printing `"SKIP: no EGL
+/// a machine or container with no `/dev/dri`), printing `"SKIP: no EGL
 /// device"` plus the reason so a skipped run still says why ([`skip_gpu`]: under
 /// `LIASCAPE_REQUIRE_GPU=1` it panics instead). On this machine (NVIDIA 595.84) it always
 /// succeeds, so tests that call this genuinely exercise the GPU here — they are not
@@ -159,7 +159,7 @@ pub fn headless_gl() -> Option<Gfx> {
 }
 
 /// The effect catalogue's directory, or skip ([`skip_gpu`]) — the `transitions/` assets
-/// aren't there (the `nix build` sandbox builds `src/player` alone).
+/// aren't there (`src/player` stands alone, without the repo around it).
 pub fn catalogue_dir() -> Option<std::path::PathBuf> {
     let dir = liascape_player::gfx::Catalogue::resolve_dir();
     if dir.is_none() {
@@ -427,7 +427,7 @@ pub fn drawn_png(name: &str, (w, h): (u32, u32), at: impl Fn(u32, u32) -> [u8; 3
 /// renames into place, so a half-written file is never picked up.
 ///
 /// Panics (failing the test, with ffmpeg's stderr) if `ffmpeg` is missing or fails —
-/// callers check [`headless_gl`] first, so the GPU-less `nix build` sandbox skips before
+/// callers check [`headless_gl`] first, so a machine without a GPU skips before
 /// ever getting here.
 #[allow(dead_code)]
 pub fn ensure_clip(name: &str, spec: ClipSpec) -> std::path::PathBuf {

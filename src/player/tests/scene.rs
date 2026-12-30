@@ -2472,7 +2472,7 @@ fn real_workers_keep_the_shader_cache_in_the_tests_dir() {
         "a test's worker put its shader text cache under the caller's XDG_CACHE_HOME\n{text}"
     );
     assert!(out.status.success(), "{text}");
-    // the child skips where no GPU can load a scene (the nix build sandbox): nothing was proved either way
+    // the child skips where no GPU can load a scene: nothing was proved either way
     if !text.contains("LWE_CACHE_GUARD_LOADED") && text.contains("SKIP:") {
         println!("SKIP: the child couldn't load a real scene here\n{text}");
         return;

@@ -164,6 +164,8 @@ nix run github:Kryxzort/liascape             # try it without installing
 nix profile install github:Kryxzort/liascape # install it
 ```
 
+The first install compiles Liascape on your PC, so give it a while.
+
 Or add it to your system config:
 
 ```nix

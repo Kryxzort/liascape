@@ -4,9 +4,8 @@
 //!
 //! Skips cleanly (prints `SKIP: ...` and returns) when either precondition is missing:
 //! no EGL device at all (`common::headless_gl`, mirrors `gfx_basic.rs`), or no
-//! `transitions/` directory can be resolved (`Catalogue::resolve_dir`) — the case inside
-//! `nix build .#liascape-player`'s sandboxed check phase, where `src/player` is built without
-//! its sibling `transitions/` directory present. Never fails the build over either —
+//! `transitions/` directory can be resolved (`Catalogue::resolve_dir`) — the case where
+//! `src/player` stands alone, without its sibling `transitions/` directory. Never fails over either —
 //! unless `LIASCAPE_REQUIRE_GPU=1` says this run must have both (`common::skip_gpu`).
 
 mod common;

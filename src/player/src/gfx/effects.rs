@@ -160,9 +160,8 @@ impl Catalogue {
     /// a directory that merely exists but is empty (or mid-rewrite) is skipped rather
     /// than handed to [`Catalogue::load`] to fail on.
     ///
-    /// Returns `None` if nothing above resolves — notably true inside `nix build
-    /// .#liascape-player`'s sandboxed check phase, where `src/player` is built without its
-    /// sibling `transitions/` directory present. Callers (every test in
+    /// Returns `None` if nothing above resolves — notably where `src/player` stands alone,
+    /// without its sibling `transitions/` directory. Callers (every test in
     /// `tests/effects_all.rs`) treat `None` as a clean skip, not a failure.
     pub fn resolve_dir() -> Option<PathBuf> {
         if let Ok(env_dir) = std::env::var("LIASCAPE_TRANSITIONS_DIR") {

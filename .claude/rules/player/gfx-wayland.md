@@ -54,7 +54,7 @@ measurements: `docs/player/modules/gfx-egl.md`, `docs/player/modules/composition
   re-compiled per frame, never a transparent frame. Guard `src/player/tests/compose.rs`
   `uncompilable_effect_draws_a_cut_not_black`.
 - `EffectProgram::draw` draws into whatever FBO/viewport is bound and restores no state; the caller owns the target.
-- When no catalogue resolves (the `nix build` sandbox has no `transitions/`), tests skip through
+- When no catalogue resolves (`src/player` built without the repo around it), tests skip through
   `tests/common::catalogue_dir`; the runtime still serves cuts (`Catalogue::empty`).
 
 ## Composition (`src/player/src/gfx/compose.rs`)

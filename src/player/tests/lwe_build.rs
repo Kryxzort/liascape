@@ -3,7 +3,7 @@
 //!
 //! The core tests SKIP without `LIASCAPE_LWE_CORE_DIR` (it is set by the devShell and the flake's
 //! package) and FAIL then under `LIASCAPE_REQUIRE_SCENES=1`; the repo tests SKIP when the crate is
-//! built alone (`nix build .#liascape-player` copies only `src/player`).
+//! built alone (the flake's package copies only `src/player`).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

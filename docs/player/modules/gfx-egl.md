@@ -34,8 +34,8 @@ lacking it says so.
 
 `khronos-egl` uses its `static` feature: `dynamic` `dlopen`s a bare `libEGL.so.1`, which nix's auto-rpath doesn't
 cover (only `-L` dirs a real link used get rpathed), while `static` runs pkg-config and emits a real link line
-that does. So nothing needs `LD_LIBRARY_PATH` or `__EGL_VENDOR_LIBRARY_DIRS` at build or test time — in the
-devShell or the `nix build` check phase. The cost: a system without `libEGL` fails in the dynamic linker before
+that does. So nothing needs `LD_LIBRARY_PATH` or `__EGL_VENDOR_LIBRARY_DIRS` at build or test time in the
+devShell, nor in a `nix build`. The cost: a system without `libEGL` fails in the dynamic linker before
 `main`; every later failure (no ICD, no GPU, `eglInitialize`) is a clean `Err`, which tests turn into
 `SKIP: no EGL device` (or a failure under `LIASCAPE_REQUIRE_GPU=1`).
 
