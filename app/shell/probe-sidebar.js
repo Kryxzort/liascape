@@ -81,6 +81,8 @@
 //   lib:volume           its volume slider persists the item's own volume
 //   lib:volume:notSaved  a save the backend refuses (the item's index.json can't be read: a link to /proc/self/mem, EIO) opens
 //                        the error modal with its "Not saved: …" words
+//   lib:volume:close     a volume set just before the sidebar closes is still there when it opens again: the close's library read,
+//                        asked before the save, doesn't put the old one back
 //   lib:still            a `library-item-changed` (two volume keybinds on the playing item) moves nothing and replays nothing;
 //                        the slider follows (guards against a morph replay on an item's update)
 //   lib:keys             ← → ↑ ↓ move the focus between cards, Enter applies, Escape closes
@@ -825,6 +827,18 @@ app.whenReady().then(async () => {
         fs.rmSync(idx, { force: true }); fs.renameSync(aside, idx);
         await post("/library/volume", { path: K[2], intValue: null });
       }
+    });
+
+    await cell("lib:volume:close", async () => {
+      try {
+        await page(`await m.openSide("k3"); await m.sleep(300);
+          const r = m.sideRow("volume")?.querySelector("input[type=range]"); if (!r) throw new Error("no volume row"); m.setValue(r, 37); m.key("Escape");`);
+        await sleep(1500); // closed, saved, the close's read in
+        const saved = (await libItemByTitle("k3"))?.volumeOverride;
+        if (saved !== 37) return [`the backend holds ${saved}, not the 37 set: proved nothing`];
+        const shown = await page(`await m.openSide("k3"); await m.sleep(300); return m.sideRow("volume")?.querySelector("input[type=range]")?.value ?? null;`);
+        return shown === "37" ? [] : [`opened again the slider says ${shown}, the backend holds 37`];
+      } finally { await post("/library/volume", { path: K[2], intValue: null }); await page(`await m.closeAll();`); }
     });
 
     await cell("lib:still", async () => {

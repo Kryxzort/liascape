@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "lint": "node lint/colours.mjs && node lint/trash-keep.mjs && node lint/playlist-bar.mjs && node lint/screen-edits.mjs && node lint/screen-snap.mjs && eslint . && knip",
+    "lint": "node lint/colours.mjs && node lint/trash-keep.mjs && node lint/playlist-bar.mjs && node lint/screen-edits.mjs && node lint/screen-snap.mjs && node lint/item-edits.mjs && eslint . && knip",
     "knip": "knip",
     "preview": "vite preview"
   },

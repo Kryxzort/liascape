@@ -114,6 +114,9 @@ for f in $FILES; do
     # a wallpaper's own values set per screen, in its sidebar
     app/ui/src/components/PerScreen.tsx|app/ui/src/components/itemPlace.ts)
       echo "  $f → nothing in the matrix (--probe probe-screens.js --only screens:item:)" >&2; runs probe-screens.js 'screens:item:' ;;
+    # a library read against what was just changed on an item (npm run lint checks it too)
+    app/ui/src/store/itemEdits.ts)
+      echo "  $f → nothing in the matrix (app/ui/lint/item-edits.mjs; --probe probe-sidebar.js --only lib:volume)" >&2; runs probe-sidebar.js 'lib:volume' ;;
     # whose playlist the bar shows: its chip, and the rules of every read and save of it (npm run lint checks them too)
     app/ui/src/components/BarTarget.tsx)
       echo "  $f → nothing in the matrix (--probe probe-screens.js screens:bar:)" >&2; runs probe-screens.js 'screens:bar:' ;;

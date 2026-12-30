@@ -26,6 +26,9 @@ and § Settings & state.
 ## The store mirrors backend-owned state
 - Every settings save posts the WHOLE `settings`; merge backend-made changes (WS `settings-changed` → `mergeSettings`) and post `get().settings` at fire time, not a snapshot.
 - `library-item-changed` carries only changed fields: spread them into the item (`itemChangedByBackend`), never default the missing ones.
+- A change of a library item the page makes goes in with `patchLibraryItem` (`unsaved` while its save still waits) and its save
+  through `saveItem`: a library read asked before the save answered never puts the old value back
+  (`app/ui/src/store/itemEdits.ts`). Guard: `app/ui/lint/item-edits.mjs` (in `npm run lint`), probe-sidebar `lib:volume:close`.
 - Every POST carries the page's `X-Liascape-Client` id (`CLIENT_ID`) so the page skips the echo of its own save (`playlist-changed`). A trash and an Undo send one for each bar they changed (`AppOps.SayBar`), so the bars of the other pages follow. Guards: `scripts/test-item-actions.sh` § bars told, probe-hidden `bar:elsewhere`.
 - The playlist bar is the carousel selection's (`barTarget()`: a screen's own, All's for All and for a screen following it). Every read, save, load, name and delete of it goes through `app/ui/src/store/playlistBar.ts` (`bars`), never a direct `/playlist/state`; a change of the store's list, settings or name ends with `bars.edited()`. Guard: `app/ui/lint/playlist-bar.mjs` (in `npm run lint`), probe-screens `screens:bar:*`, probe-plbar `bar:heldRead`, `bar:waitingEdit`, `bar:oldRead`, `bar:lateSave`, `bar:saveFails`.
   - An edit belongs to the bar shown when it was made (`barOf`); the old bar stays under its own name until the picked one's list is here.

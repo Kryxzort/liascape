@@ -104,6 +104,7 @@ export function ItemSide({ tab, w, lib, libTargets, hide, clearSel, onRemoved, o
   const applyItem = useStore((s) => s.applyItem);
   const openExternal = useStore((s) => s.openExternal);
   const patchItem = useStore((s) => s.patchLibraryItem);
+  const saveItem = useStore((s) => s.saveItem);
   const openOnSteam = useStore((s) => s.openOnSteam);
   // Settings levels (settingsLevel.ts): the sidebar's rows follow the level like the Settings page's rows do
   const level = useStore((s) => levelOf(s.settings?.settingsLevel));
@@ -203,10 +204,10 @@ export function ItemSide({ tab, w, lib, libTargets, hide, clearSel, onRemoved, o
   const saveFailed = (e: unknown) => useStore.getState().setError((e as Error).message);
   const saving = useRef(new Set<Promise<unknown>>());
   const track = (p: Promise<unknown>) => { const s = saving.current, q = p.catch(saveFailed).finally(() => { s.delete(q); }); s.add(q); };
-  const saveVolume = (v: number | null) => paths.forEach((t) => track(api.libraryVolume(t, v, place ?? undefined)));
-  const saveSpeed = (v: number | null) => paths.forEach((t) => track(api.librarySpeed(t, v, place ?? undefined)));
+  const saveVolume = (v: number | null) => paths.forEach((t) => track(saveItem(t, api.libraryVolume(t, v, place ?? undefined))));
+  const saveSpeed = (v: number | null) => paths.forEach((t) => track(saveItem(t, api.librarySpeed(t, v, place ?? undefined))));
   const patchValue = (field: "volume" | "speed", v: number | null) =>
-    libTargets.forEach((i) => patchItem(i.videoPath, savedAt(i, place, field, v, (field === "volume" ? volNow : spdNow).under)));
+    libTargets.forEach((i) => patchItem(i.videoPath, savedAt(i, place, field, v, (field === "volume" ? volNow : spdNow).under), true));
   // patch the store too (not just the backend) so the live WallpaperBg + cards reflect it immediately.
   const setVolume = (v: number) => {
     setVol(v); setVolOv(true);

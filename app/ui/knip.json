@@ -1,5 +1,5 @@
 {
   "$schema": "https://unpkg.com/knip@5/schema.json",
-  "entry": ["lint/colours.mjs", "lint/trash-keep.mjs", "lint/playlist-bar.mjs", "lint/screen-edits.mjs", "lint/screen-snap.mjs", "src/api/backend.check.ts", "src/api/backend.gen.ts"],
+  "entry": ["lint/colours.mjs", "lint/trash-keep.mjs", "lint/playlist-bar.mjs", "lint/screen-edits.mjs", "lint/screen-snap.mjs", "lint/item-edits.mjs", "src/api/backend.check.ts", "src/api/backend.gen.ts"],
   "project": ["src/**/*.{ts,tsx}", "lint/*.mjs"]
 }

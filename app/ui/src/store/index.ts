@@ -14,6 +14,7 @@ import { actionBlocked, isWorkshopItem } from "../components/subscribeMode";
 import { isLightBg } from "../themeLight";
 import { playlistBars } from "./playlistBar";
 import { screenEdits } from "./screenEdits";
+import { itemEdits } from "./itemEdits";
 import { DOWNLOAD_HELD } from "../components/downloadStatus";
 
 // what the item sidebar's picture shows (SideMedia's preview switch): the gif / webp, a video, the YouTube trailer, or the still
@@ -462,7 +463,10 @@ interface State {
   loadLibrary(): Promise<void>;
   // `browse`: asked on Browse (its card says why an item can't play)
   applyItem(path: string, browse?: boolean): Promise<void>;
-  patchLibraryItem(path: string, partial: Partial<LibraryItem>): void;
+  // `unsaved`: its save is still to go out, through saveItem
+  patchLibraryItem(path: string, partial: Partial<LibraryItem>, unsaved?: boolean): void;
+  // a save of what patchLibraryItem changed; a refused one reads the library again, so the page shows what holds
+  saveItem<T>(path: string, save: Promise<T>): Promise<T>;
   // the item sidebar's "Set per screen" / "Same everywhere"; throws when it couldn't be saved. Guard: probe-screens screens:item:*
   setPerScreen(path: string, on: boolean): Promise<void>;
   itemChangedByBackend(path: string, partial: Partial<LibraryItem>): void;
@@ -1465,11 +1469,21 @@ export const useStore = create<State>((set, get) => ({
     api.undoDepth().then((d) => set(undoOf(d)), () => {});
     const items = await api.library();
     if (!libraryNewest(gen)) return;
-    set({ libraryItems: keepSame(get().libraryItems, items), libraryRead: true });
+    set({ libraryItems: keepSame(get().libraryItems, itemsEdited.over(items, gen)), libraryRead: true });
   },
   // optimistic per-item patch (volume/speed override etc.) so consumers — incl. the live WallpaperBg —
   // reflect a change instantly without waiting for a full library reload.
-  patchLibraryItem(path, partial) { set((s) => ({ libraryItems: s.libraryItems.map((i) => i.videoPath === path ? { ...i, ...partial } : i) })); },
+  // Kept over a library read that doesn't know it yet (store/itemEdits.ts). Guard: lint/item-edits.mjs
+  patchLibraryItem(path, partial, unsaved = false) { itemsEdited.note(path, partial, libraryGen, unsaved); set((s) => ({ libraryItems: s.libraryItems.map((i) => i.videoPath === path ? { ...i, ...partial } : i) })); },
+  async saveItem(path, save) {
+    const answered = itemsEdited.saving(path);
+    try { const r = await save; answered(libraryGen); return r; }
+    catch (e) {
+      answered(null);
+      clearTimeout(refusedTimer); refusedTimer = setTimeout(() => { get().loadLibrary().catch(() => {}); }, 50); // once for a selection's
+      throw e;
+    }
+  },
   // API: `library-item-changed` — the backend changed an item itself (a volume keybind on a wallpaper with its
   // own volume, `VolumeKeyTarget`): the grid's copy — the sidebar reads it from there (else it would show — and its next
   // slider save restore — the old value)
@@ -1481,6 +1495,7 @@ export const useStore = create<State>((set, get) => ({
     if (lost) get().tell(`Same everywhere: ${title}. Undo brings back what its other screens had.`, { error: false, hold: true });
   },
   itemChangedByBackend(path, partial) {
+    itemsEdited.note(path, partial, libraryGen);
     const p = (i: LibraryItem) => (i.videoPath === path ? { ...i, ...partial } : i);
     set((s) => ({ libraryItems: s.libraryItems.map(p) }));
   },
@@ -2248,6 +2263,8 @@ const damagedOf = (e: unknown) => (e instanceof HiddenUnreadError ? e.damaged : 
 // Library reads in the order they were asked: one asked before the newest shown answers too late to show (a read held up
 // since a delete would take the item its Undo brought back off the page again). Guard: probe-hidden undo:heldReads
 let libraryGen = 0, libraryShown = 0;
+const itemsEdited = itemEdits(); // the items' changes a read may not know yet
+let refusedTimer: ReturnType<typeof setTimeout> | undefined;
 function libraryNewest(gen: number) { if (gen < libraryShown) return false; libraryShown = gen; return true; }
 // The Undo stack's count as the backend's answers carry it: a delete's, a Hide's and an Undo's own answer, and
 // /library/undo-depth for another page's changes. An answer older than the newest heard (its `version`) changes nothing.
@@ -2423,7 +2440,7 @@ async function readBackend(set: Setter, get: () => State): Promise<boolean> {
   // shows the library without it; without /hidden's answer the grids say that and show no card (hiddenGate).
   // Guard: probe-intro intro:sideHang, intro:steamLate, intro:hiddenLate, intro:hiddenHang, intro:hiddenFail
   const cards = Promise.all([r(libRead), hiddenDone, settings, themes]).then(([lib]) => land(() => {
-    if (lib) set({ ...(libraryNewest(libGen) ? { libraryItems: keepSame(get().libraryItems, lib.v) } : {}), libraryRead: true, libraryError: null });
+    if (lib) set({ ...(libraryNewest(libGen) ? { libraryItems: keepSame(get().libraryItems, itemsEdited.over(lib.v, libGen)) } : {}), libraryRead: true, libraryError: null });
   }));
   // what plays: the screens, the selection, its bar and its ring, together (playingPatch), after the cards, whose titles the
   // line names
