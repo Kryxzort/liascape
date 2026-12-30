@@ -597,6 +597,14 @@ function playStarting(set: (p: Partial<State>) => void, on: boolean) {
   else if (performance.now() - playAt >= PLAY_MIN_MS) end();
   else playHold = setTimeout(end, PLAY_MIN_MS - (performance.now() - playAt));
 }
+// What each target was given last: a playlist picked for a screen is read before it plays, and something asked for that screen (or
+// for All) meanwhile is newer, so the playlist gives up. → whether it is still the newest. Guard: probe-screens screens:pop:lateList
+let askedN = 0;
+const askedOn: Record<string, number> = {};
+function askedFor(target: string) {
+  const n = askedOn[target] = ++askedN;
+  return () => askedOn[target] === n && (askedOn.all ?? 0) <= n;
+}
 // why a screen's settings, or a Play from them, didn't go through: in them while they are open, else where every failure is said
 // (they close at a click beside them, often before the answer). Guard: probe-screens screens:pop:lateFailure
 let screenPopOpen = false;
@@ -607,6 +615,7 @@ function sayOnScreen(why: string) {
 // `target`: "all" or a screen's id; most recent wins, as for an apply. Guard: probe-screens screens:bar:own
 async function startPlay(get: () => State, set: (p: Partial<State>) => void, target: string, post: () => Promise<{ message: string }>, refused = (said: string) => get().setStatus(said)) {
   const covers = edits.taking(target);
+  askedFor(target);
   set({ playStartingOn: target }); playStarting(set, true);
   const seen = eventsFor(target), gen = ++playGen, mine = ++applies;
   // what the screen was given before this is saved before it: a return to All answered after the Play would end it (on All, any
@@ -1420,6 +1429,7 @@ export const useStore = create<State>((set, get) => ({
     }
   },
   async stop() {
+    askedFor("all");
     try { await api.stop(); } catch (e) { get().tell(`Couldn't stop: ${whyFailed(e)}`); return; } // Guard: probe-screens screens:status:stopFails
     set({ playingBy: {}, playingPath: null }); get().setStatus("Stopped");
   },
@@ -1533,6 +1543,7 @@ export const useStore = create<State>((set, get) => ({
       return;
     }
     const covers = edits.taking(target);
+    askedFor(target);
     // API: 409 with why not ("Left doesn't allow scenes")
     try { await edits.saved(target); await api.apply(path, target); } // the edits before it first, as in startPlay
     catch (e) {
@@ -1637,9 +1648,11 @@ export const useStore = create<State>((set, get) => ({
     });
   },
   async playOnScreen(id, name) {
+    const newest = askedFor(id);
     await edits.saved(id); // a return to All still on its way goes first
     let of = id; // whose bar the list is
     const bar = await (name === null ? bars.barFor(id).then((b) => (b.videoPaths.length ? b : bars.barFor(of = "all"))) : api.loadPlaylist(name)).catch(() => null);
+    if (!newest()) return;
     const why = !bar ? "Couldn't read the playlist" : !bar.videoPaths.length ? "That playlist is empty" : "";
     get().notify("screen", "");
     if (why) sayOnScreen(why);
@@ -1648,6 +1661,7 @@ export const useStore = create<State>((set, get) => ({
     if (name !== null) {
       bars.put(id, { videoPaths: bar.videoPaths, settings: bar.settings, name });
       try { await bars.saved(); } catch (e) { sayOnScreen(`Couldn't play "${name}": ${whyFailed(e)}`); return; }
+      if (!newest()) return;
     }
     await startPlay(get, set, id, () => api.playPlaylist(bar.videoPaths, bar.settings ?? DEFAULT_PS, id, of), sayOnScreen);
   },
@@ -1947,7 +1961,7 @@ export const useStore = create<State>((set, get) => ({
     // nothing to save there
     const x = get().screens?.screens.find((s) => s.id === id);
     if (x && ((!x.connected && !("x" in patch)) || (x.follows && ["volume", "muted", "speed", "fpsCap"].some((f) => f in patch)) || (x.part && "sceneFps" in patch))) return;
-    if ("follow" in patch) applies++; // newer than an apply still on its way
+    if ("follow" in patch) { applies++; askedFor(id); } // newer than an apply still on its way
     edits.edit(id, patch, how);
   },
   setScreens(sent, read) {

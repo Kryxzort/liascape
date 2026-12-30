@@ -61,6 +61,8 @@
 //                          row moving; back on All with a value unsaved: resting, nothing sent, no error
 //   screens:pop:followAll  Playlist's Follow All: that screen shows All's source again, the other unchanged
 //   screens:pop:playlist   a saved name plays there alone, also when the selection moves on; "Its own playlist" plays its own again
+//   screens:pop:lateList   Follow All chosen while the playlist chosen just before is still being read: it follows All, nothing plays there;
+//                          Stop pressed instead: nothing plays
 //   screens:pop:scenes     scenes off: every scene card dimmed with that screen's name, for it and for All, none for the other; a click
 //                          on one says why on the status line and sends nothing. screens-pop-scenes.png
 //   screens:pop:sceneFps   Scene frame rate on a follower: there while scenes play (Play scenes), the global's until set; a value is
@@ -1014,6 +1016,27 @@ app.whenReady().then(async () => {
         if (!(await waitFor(async () => { const s = await shown(); return !s.switching && !(await setup(s2)).follows && ["k3", "k4"].some((t) => base(s["VIRTUAL-2"].path) === base(pathOf(t))); }, 8000, 100))) v.push(`its own playlist again: ${J(await shown())}`);
         if (!(await waitFor(async () => (await now()) === "pop-list", 3000))) v.push(`its own playlist lost its name: ${J(await now())}`);
       } finally { await http("POST", `/screens/${s2}`, { follow: true }); }
+      return v;
+    });
+
+    await cell("screens:pop:lateList", async () => {
+      const v = []; const { s2 } = await two(true);
+      await http("POST", "/playlist/save", { name: "pop-late", playlist: { videoPaths: ["k3", "k4"].map(pathOf), settings: { switchWhenVideoEnds: false, intervalSeconds: 600 } } });
+      await load(); await spy(); await openPop(s2);
+      const choose = async (label) => { await clickAt(`${ROW("playlist")}.querySelector(".sel")`); await sleep(200); await clickAt(`[...document.querySelectorAll(".sel-pop .sel-opt")].find((o) => o.textContent === ${J(label)})`); };
+      await js(`window.__plays = 0; window.__held = false; const f = window.fetch; window.fetch = async (u, o) => { const p = new URL(String(u), location.href).pathname; if (p === "/playlist/play") window.__plays++;
+        if (p === "/playlist/load") { window.__held = true; await new Promise((r) => setTimeout(r, 2500)); window.__held = false; } return f(u, o); }; return true`);
+      await choose("pop-late"); await sleep(200); await choose("Follow All");
+      if (!(await js(`return window.__held`))) return ["the list was read before Follow All was chosen — proved nothing"];
+      if (!(await waitFor(async () => (await setup(s2)).follows, 2000))) v.push("Follow All wasn't saved");
+      await sleep(3500);
+      const n = await js(`return window.__plays`); if (n) v.push(`the list chosen before played after it (${n})`);
+      if (!(await setup(s2)).follows) v.push(`it has its own again: ${J(await shown())}`);
+      await js(`window.__plays = 0; return true`); await choose("pop-late"); await sleep(200); await closePop();
+      await clickAt(`document.querySelector(".topbar .glow-stop:not(.out)")`);
+      if (!(await js(`return window.__held`))) return [...v, "the list was read before Stop was pressed — proved nothing"];
+      await sleep(3500);
+      if (await js(`return window.__plays`)) v.push("the list chosen before Stop played after it");
       return v;
     });
 
