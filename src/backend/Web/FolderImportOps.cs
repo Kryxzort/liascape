@@ -336,7 +336,7 @@ public static class FolderImportOps
             var w = s.WatchedFolders.FirstOrDefault(x => Norm(x.Path) == p);
             if (w == null) s.WatchedFolders = [.. s.WatchedFolders, w = new WatchedFolder { Path = p, Copy = copy ?? s.CopyFilesInsteadOfSymlinking }];
             else if (copy is bool c) w.Copy = c;
-            if (skip != null) w.Skip = skip;
+            if (skip != null) { w.Skip = skip; w.Linked = []; }
         });
         Broadcast();
         FolderWatch.Reconcile();
@@ -354,37 +354,51 @@ public static class FolderImportOps
         var gone = new List<Forgotten>();
         using (LibraryStore.ReadScope())
             foreach (var i in items)
-                if (LibraryStore.GetMeta(i.VideoPath) is { } m && FolderScanner.SourceOf(m) is { } src && (m.WatchedFrom != null || BackAgain(m, src))) gone.Add(new(i.VideoPath, src, []));
+                if (LibraryStore.GetMeta(i.VideoPath) is { } m && FolderScanner.SourceOf(m) is { } src && (m.WatchedFrom != null || BackAgain(m, src)))
+                    gone.Add(new(i.VideoPath, src, ApiSecurity.RealPath(src) ?? src, []));
         if (gone.Count == 0) return gone;
         SettingsService.Update(s =>
         {
             foreach (var w in s.WatchedFolders)
             {
                 if (Norm(w.Path) is not { } root) continue;
-                var skip = w.Skip.ToHashSet(StringComparer.Ordinal);
-                var more = gone.Where(g => Under(root, [g.Source]).Count > 0 && skip.Add(g.Source)).ToList();
-                foreach (var g in more) g.Roots.Add(root);
-                if (more.Count > 0) w.Skip = [.. w.Skip, .. more.Select(g => g.Source)];
+                var skip = LeftOut(w);
+                List<string> own = [], linked = [];
+                foreach (var g in gone)
+                {
+                    var p = Under(root, [g.Source]).Count > 0 ? g.Source : g.Real;
+                    if (!skip.Add(p)) continue;
+                    g.Added.Add((root, p));
+                    (Under(root, [p]).Count > 0 ? own : linked).Add(p);
+                }
+                if (own.Count > 0) w.Skip = [.. w.Skip, .. own];
+                if (linked.Count > 0) w.Linked = [.. w.Linked, .. linked];
             }
         });
         Broadcast();
         return gone;
     }
-    // an item about to be deleted, its source, and the watched folders that skip it from this delete on
-    public sealed record Forgotten(string VideoPath, string Source, List<string> Roots);
+    // an item about to be deleted, its source, that one's real path, and what each watched folder leaves out from this delete on
+    public sealed record Forgotten(string VideoPath, string Source, string Real, List<(string Root, string Path)> Added);
+    // What a watched folder never imports, as its scan names it or by real path. A folder watched on its own may be linked into
+    // another, whose scan then finds its files under other names.
+    private static HashSet<string> LeftOut(WatchedFolder w) => [.. w.Skip, .. w.Linked];
+    private static bool Has(HashSet<string> left, string path, string? real) => left.Contains(path) || (real != null && left.Contains(real));
 
     // The delete is over: an item it left in the library is the folder's as before.
     public static void Remember(List<Forgotten> gone)
     {
         List<Forgotten> stay;
-        using (LibraryStore.ReadScope()) stay = gone.Where(g => g.Roots.Count > 0 && LibraryStore.GetMeta(g.VideoPath) != null).ToList();
+        using (LibraryStore.ReadScope()) stay = gone.Where(g => g.Added.Count > 0 && LibraryStore.GetMeta(g.VideoPath) != null).ToList();
         if (stay.Count == 0) return;
         SettingsService.Update(s =>
         {
             foreach (var w in s.WatchedFolders)
             {
-                var back = stay.Where(g => g.Roots.Contains(Norm(w.Path) ?? "")).Select(g => g.Source).ToHashSet(StringComparer.Ordinal);
-                if (back.Count > 0) w.Skip = w.Skip.Where(p => !back.Contains(p)).ToList();
+                var back = stay.SelectMany(g => g.Added).Where(a => a.Root == Norm(w.Path)).Select(a => a.Path).ToHashSet(StringComparer.Ordinal);
+                if (back.Count == 0) continue;
+                w.Skip = w.Skip.Where(p => !back.Contains(p)).ToList();
+                w.Linked = w.Linked.Where(p => !back.Contains(p)).ToList();
             }
         });
         Broadcast();
@@ -447,7 +461,7 @@ public static class FolderImportOps
         var idx = LibraryStore.LoadIndex(LibraryStore.Imported);
         var bySrc = new Dictionary<string, (string Key, LibMeta Meta)>(StringComparer.Ordinal);
         foreach (var (k, m) in idx) if (FolderScanner.SourceOf(m) is { } src) bySrc.TryAdd(src, (k, m));
-        var skip = w.Skip.ToHashSet(StringComparer.Ordinal);
+        var skip = LeftOut(w);
         var cutoff = DateTime.UtcNow - stable;
         bool unsettled = false;
         var fresh = new List<FolderScanner.Found>();
@@ -483,7 +497,7 @@ public static class FolderImportOps
                 again.Add(f);
                 continue;
             }
-            if (skip.Contains(f.Path) || f.InLibrary || f.Subscription || (f.Kind == "scene" && !s.AllowScenes)
+            if (Has(skip, f.Path, f.Real) || f.InLibrary || f.Subscription || (f.Kind == "scene" && !s.AllowScenes)
                 || ImportFailures.Hopeless(f.Path, f.Sig)) continue;
             if (f.Mtime > cutoff) { unsettled = true; continue; }
             fresh.Add(f);
@@ -516,7 +530,7 @@ public static class FolderImportOps
             if (fresh.Count > 0) Console.WriteLine($"watch: {root}: {fresh.Count} new");
             Interlocked.Add(ref _queued, fresh.Count);
             // a preset's base from this folder, unless the user deleted it here (its Skip)
-            string? BaseIn(string id) => scan.WeFolders.TryGetValue(id, out var d) && !skip.Contains(d) && !known.InSteam(d) ? d : null;
+            string? BaseIn(string id) => scan.WeFolders.TryGetValue(id, out var d) && !Has(skip, d, ApiSecurity.RealPath(d)) && !known.InSteam(d) ? d : null;
             try { await ImportAsync(ToTry(fresh, pass, failed), link: !w.Copy, _ => root, "watch", BaseIn, failed, pass, cutoff); }
             finally { EndIfIdle(); }
             if (PendingImports.Stopping) return false;

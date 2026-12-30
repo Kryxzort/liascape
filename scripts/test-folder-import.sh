@@ -21,6 +21,7 @@
 #          A file with no bytes stays out, untold, until it has some; one emptied to be written again keeps its item.
 #          One the user removes in any way (deleted, unsubscribed, the library cleared) stays out; one whose removal fails is
 #          still the folder's, its source not left out.
+#          The same when the outer folder reaches the inner one through a link.
 #  meanwhile: the library read while an import is putting its file in place: the half copy is never listed, the read never
 #          deletes the item's folder, the import comes in whole; an import that doesn't come in (its file gone, an index that
 #          can't be written) answers and logs why and leaves nothing behind.
@@ -675,6 +676,23 @@ rm "$LIB/.trash"; mv "$T/trash.aside" "$LIB/.trash" 2>/dev/null
 check "a removal that fails: the item stays, its folder not left out" "$FAILED $(has "Way K" && echo here) $(leftout | jq -c 'index("k")')" "1 1 here null"
 # last, so nothing here is asked of Steam after its Undo window
 post /library/watched "$(jq -nc --arg w "$WX" '{path: $w, remove: true}')" > /dev/null
+stopbe
+
+echo "== watch: a folder watched on its own and linked into another watched folder"
+startbe LIASCAPE_WATCH_DEBOUNCE_MS=300 LIASCAPE_WATCH_STABLE_MS=500 LIASCAPE_WATCH_RESCAN_MS=1500
+KI=$T/kin; KO=$T/kout; mkdir -p "$KI" "$KO"; vid "$KI/k1.mp4"; vid "$KI/k2.mp4"; wevid "$KI/kw" kwe; ln -s "$KI" "$KO/link"
+watch "$KI"; wait_for 10 has k1; wait_for 10 has k2; wait_for 10 has kwe; watch "$KO"
+vid "$KO/k3.mp4"; wait_for 10 has k3
+KS() { lib | jq -c '[.[].title | select(test("^k([0-9]|we)( |$)"))] | sort'; }
+check "one item each" "$(KS)" '["k1","k2","k3","kwe"]'
+post /library/delete "$(item k1)" > /dev/null; post /library/delete "$(item kwe)" > /dev/null
+vid "$KO/k4.mp4"; wait_for 10 has k4; sleep 2
+check "deleted ones never come back through the link" "$(KS)" '["k2","k3","k4"]'
+check "…Settings counts them for their own folder only" "$(api "$U/settings" | jq -c --arg a "$KI" --arg b "$KO" '[.watchedFolders[] | select(.path == $a or .path == $b) | [.path == $a, (.skip | length)]] | sort')" '[[false,0],[true,2]]'
+watch "$KI" true; sleep 2; check "…nor once their folder is watched no more" "$(KS)" '["k2","k3","k4"]'
+watch "$KI"; k1we() { has k1 && has kwe; }
+if wait_for 10 k1we; then ok "their folder removed and added again brings them back"; else bad "their folder removed and added again brings them back"; fi
+watch "$KI" true; watch "$KO" true
 stopbe
 
 echo "== failed: an import that doesn't end in the library is told, by name and reason, until a page has shown it"

@@ -39,9 +39,9 @@ public static class FolderScanner
     // its files changes (size + newest write time), Mtime its newest write (a watched folder waits until it settles).
     // InLibrary: the library has it already (the same source imported before, or the same Workshop id). Subscription: it is in
     // Steam's own Workshop folder (never imported). Preset: a Wallpaper Engine preset (Kind scene), BaseId its base's id.
-    // Lively: a Lively Wallpaper package (Path is its folder or its .zip, Folder false).
+    // Lively: a Lively Wallpaper package (Path is its folder or its .zip, Folder false). Real: its real path, from a scan.
     public sealed record Found(string Path, string Kind, string Title, bool Folder, string? WorkshopId, string Sig, DateTime Mtime, bool InLibrary,
-        bool Subscription = false, bool Preset = false, string? BaseId = null, LivelyPackage.Package? Lively = null);
+        bool Subscription = false, bool Preset = false, string? BaseId = null, LivelyPackage.Package? Lively = null, string? Real = null);
 
     // a Lively package that can't be imported, and why (LivelyPackage.Reasons)
     public sealed record Skip(string Path, string Title, string Reason);
@@ -159,13 +159,13 @@ public static class FolderScanner
                     if ((we != null ? we.WorkshopId : IdOf(dir, ReadProject(dir).Wid)) is { } wid) r.WeFolders.TryAdd(wid, dir);
                     if (we == null) r.Unsupported++;
                     else if (we.WorkshopId != null && !seenIds.Add(we.WorkshopId)) r.Duplicates++;
-                    else r.Items.Add(we);
+                    else r.Items.Add(we with { Real = real });
                 });
                 continue;
             }
             if (list.Any(LivelyPackage.IsInfo))
             {
-                Looking(dir, list.OfType<FileInfo>(), () => AddLively(r, dir, LivelyPackage.ReadFolder(dir), known));
+                Looking(dir, list.OfType<FileInfo>(), () => AddLively(r, dir, LivelyPackage.ReadFolder(dir), known, real));
                 continue;
             }
             // folders in name order (the stack pops them in reverse), a linked folder after every real one beside it: a folder
@@ -187,9 +187,9 @@ public static class FolderScanner
                 if (zip)
                     Looking(x.FullName, [new FileInfo(fr)], () =>
                     {
-                        if (LivelyPackage.ReadZip(x.FullName) is { Lively: true } p) AddLively(r, x.FullName, p, known);
+                        if (LivelyPackage.ReadZip(x.FullName) is { Lively: true } p) AddLively(r, x.FullName, p, known, fr);
                     });
-                else if (Identify(x.FullName, known) is { } f) r.Items.Add(f);
+                else if (Identify(x.FullName, known) is { } f) r.Items.Add(f with { Real = fr });
             }
         }
         r.Items.Sort((a, b) => string.Compare(a.Path, b.Path, StringComparison.OrdinalIgnoreCase));
@@ -197,9 +197,9 @@ public static class FolderScanner
         return r;
     }
 
-    private static void AddLively(Result r, string path, LivelyPackage.Read read, Known known)
+    private static void AddLively(Result r, string path, LivelyPackage.Read read, Known known, string? real = null)
     {
-        if (read.Ok is { } p && LivelyFound(path, p, known) is { } f) r.Items.Add(f);
+        if (read.Ok is { } p && LivelyFound(path, p, known) is { } f) r.Items.Add(f with { Real = real });
         else if (read.Reason is { } why) r.Skipped.Add(new Skip(path, read.Title, why));
     }
 

@@ -1117,6 +1117,7 @@ export interface WatchedFolder {
   path?: string;
   copy?: boolean;
   skip?: string[];
+  linked?: string[];
 }
 export interface WorkshopDownloaderOneOffRoute {
   route?: string | null;
