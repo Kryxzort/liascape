@@ -4142,9 +4142,17 @@ mute_facts() { echo "plays $(oget "$(src_on VIRTUAL-1).gain.mute"), $(oget "$(sr
 muted_all 0 || bad "precondition: unmuted, the app closed: $(mute_facts)"
 away; cli toggle-mute; back serve-gap2c.log "$o" "$w" "the app closed, the mute key while the player was away"
 waitfor 5000 muted_all -96 && ok "…muted: what plays and the next wallpapers, on both screens" || bad "muted while away, yet: $(mute_facts)"
+# the app opened on that player: it knows the mute too, so it lifts nothing and the tray shows it. Then the same for the unmute
+app_opens() { mark=$(wc -l < "$ALOG"); backend_up "$1"; waitfor $WAIT is_compared || bad "$1: the app opened, its playlists never compared"; sleep 1; }
+app_mute() { curl -sf -m 5 "$U/tray" | jq -c .muted; }
+app_opens backend-screens12b.log
+muted_all -96 && [ "$(app_mute)" = true ] && ok "…the app opened then: still muted, and it says so" || bad "the app opened on a muted player: $(mute_facts), it says muted: $(app_mute)"
+backend_down
 away; cli toggle-mute; back serve-gap2d.log "$o" "$w" "the same key again while it was away"
 waitfor 5000 muted_all 0 && ok "…heard again, on both screens" || bad "unmuted while away, yet: $(mute_facts)"
-backend_up backend-screens13.log; waitfor $WAIT eval '[ -n "$(scr_on VIRTUAL-2)" ]' || bad "precondition: the app opened without the tap, no VIRTUAL-2"
+app_opens backend-screens13.log
+muted_all 0 && [ "$(app_mute)" = false ] && ok "…the app opened then: still heard, and it says so" || bad "the app opened on an unmuted player: $(mute_facts), it says muted: $(app_mute)"
+waitfor $WAIT eval '[ -n "$(scr_on VIRTUAL-2)" ]' || bad "precondition: the app opened without the tap, no VIRTUAL-2"
 setting ".Volume = $v0 | .PauseWhenCovered = \"$cov0\""
 # both lists edited while the player is away, the app closed before it is back: the next app, or `liascape restore`, gives
 # each rotation its own (Helpers/MissedEdits.cs)
