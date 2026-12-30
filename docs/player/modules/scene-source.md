@@ -141,15 +141,15 @@ choose gaps by condition.
 - **Clicks** (`scene::pointer::Clicks`): each press or release waits for a frame that shows the one before it, so a quick
   click isn't lost; a pause drops them.
 - **Desktop pointer** (`signal/cursor.rs`, `signal/cursor_session.rs`): WE reads `GetCursorPos` over the whole
-  desktop each frame. `lia-cursor` reads it at the unpaused scenes' highest demand, parked when there are
-  none; the position goes through each output's desktop rect and the layer's fit unclamped (off the scene on other
-  monitors). The surface pointer then gives only buttons, each output's to the scenes it shows. Two sources:
+  desktop each frame. `lia-cursor` reads it at the unpaused scenes' highest demand; with none it sleeps
+  (`signal/wait.rs`). The position goes through each output's desktop rect and the layer's fit unclamped (off the scene
+  on other monitors). The surface pointer then gives only buttons, each output's to its scenes. Two sources:
   - **Hyprland** (`hyprland`): polls the read-only `cursorpos` request. Cost at 240 polls/s: `lia-cursor` ~1.4 % of
     a core, Hyprland ~0.6 %.
   - **Any other Wayland compositor** (`cursor-session`): one ext-image-copy-capture cursor session per output (Sway
     1.11+ / wlroots 0.19+) on its own connection; its `position` event is the hotspot in that output's pixels as the
-    user sees them, sent on each move over any window; nothing is captured. Parked, the thread still drains the socket
-    every 500 ms, so a later scene starts at the last known position. Limits: wlroots reports only a hardware-plane
+    user sees them, sent on each move over any window; nothing is captured. Asleep, the thread still drains its socket
+    (≤ twice a second): a later scene starts at the last position. Limits: wlroots reports only a hardware-plane
     cursor (none with `WLR_NO_HARDWARE_CURSORS=1`), and a session is silent until the first move after it is made.
     Nothing else gives a Sway client the global pointer without root (`cursor_session.rs`'s header). The probe's
     `reason` says why a compositor without `ext_image_copy_capture_manager_v1`, or hiding it from a sandboxed client,

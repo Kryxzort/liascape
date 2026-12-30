@@ -123,9 +123,11 @@ programs in [recipes.md](recipes.md); snapshot and supervisor in [persistence.md
   rule's own unmute condition. Guard: `tests/automute.rs::automute_release_holds_until_silence`.
 - While muted, new sources come up at `gain.automute = −96`. Spawn no process per stream. Guard:
   `tests/automute.rs::automute_spawns_no_processes`.
-- Let a Signal's thread sleep in `signal/wait.rs` (`Stop::wait`: its socket, a real deadline, its stop), never on a timeout
-  that only looks whether something happened. Guards: `signal/hypr.rs::an_idle_connection_never_wakes_the_thread`,
-  `signal/sway.rs::a_window_event_rereads_the_tree`.
+- Let a Signal's thread sleep in `signal/wait.rs` (`Stop::wait`: its socket, a real deadline, `Stop::wake`, its stop), never
+  on a timeout that only looks whether something happened. Guards:
+  `signal/hypr.rs::an_idle_connection_never_wakes_the_thread`, `signal/sway.rs::a_window_event_rereads_the_tree`,
+  `signal/cursor.rs::without_a_scene_the_thread_never_wakes`,
+  `signal/cursor_session.rs::parked_it_wakes_for_the_socket_and_not_for_every_event`.
 
 ## Command API (`src/player/src/api/`, `src/player/src/ctl.rs`)
 - Build a verb's reply from its `api::schema` struct (`handlers.rs` `reply`), never a `json!` beside it; a new verb gets

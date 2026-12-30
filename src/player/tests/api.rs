@@ -14608,6 +14608,22 @@ fn thread_sleeps(pid: u32, name: &str) -> u64 {
         .unwrap_or_else(|| panic!("no thread {name}"))
 }
 
+/// `lia-cursor` sleeps while no scene needs the pointer: three seconds without a wake-up come, which
+/// a half-second timeout never leaves (two are the kernel's, `signal/wait.rs` `assert_idle_for`).
+fn assert_cursor_thread_sleeps(srv: &Serve) {
+    let pid = srv.child.as_ref().unwrap().id();
+    let t = Instant::now();
+    loop {
+        let before = thread_sleeps(pid, "lia-cursor");
+        std::thread::sleep(Duration::from_secs(3));
+        let woke = thread_sleeps(pid, "lia-cursor") - before;
+        if woke <= 2 {
+            return;
+        }
+        assert!(t.elapsed() < Duration::from_secs(9), "{woke} wake-ups in 3 s with no scene");
+    }
+}
+
 /// The Hyprland source end to end against a fake instance (`$XDG_RUNTIME_DIR/hypr/<sig>/`):
 /// a socket2 event → one batched `j/monitors;j/clients` → `out:<c>.covered`. Only read-only
 /// requests are ever sent.
@@ -14715,7 +14731,8 @@ fn cover_from_a_fake_hyprland() {
 /// per-frame `GetCursorPos`: a scene gets the cursor wherever it is on the desktop — over the other
 /// output too (off the scene, not clamped, as WE's lies outside 0..1) — placed once and never a jump
 /// after; the surface's samples only give the buttons. The thread polls at the scene's rate, only
-/// `cursorpos`. A failing source falls back to the surface pointer, whose next sample is a jump.
+/// `cursorpos`; with the scene paused it sleeps, and starts again at the cursor's new place. A failing
+/// source falls back to the surface pointer, whose next sample is a jump.
 #[test]
 fn desktop_pointer_from_a_fake_hyprland() {
     use std::os::unix::net::UnixListener;
@@ -14792,6 +14809,19 @@ fn desktop_pointer_from_a_fake_hyprland() {
         w["pointer"] == json!([2400.0, 270.0, 0])
     });
     assert_eq!(w["pointer_jumps"], json!(j0), "moving onto another output is no jump: {w}");
+    // Paused: the thread sleeps, and asks at once when the scene plays again.
+    c.ok("set", json!({"path": "player.paused", "value": true}));
+    until(&mut c, "parked", &|_, p| p["rate_hz"] == json!(0.0));
+    assert_cursor_thread_sleeps(&srv);
+    let asked = requests.lock().unwrap().len();
+    *reply.lock().unwrap() = "300, 20".into();
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(requests.lock().unwrap().len(), asked, "no request with no scene");
+    c.ok("set", json!({"path": "player.paused", "value": false}));
+    until(&mut c, "the cursor's place after the pause", &|w, _| {
+        w["pointer"] == json!([900.0, 60.0, 0])
+    });
+    *reply.lock().unwrap() = "800, 90".into();
     // A press over VIRTUAL-1's surface (an enter): the buttons, at the desktop's position.
     c.ok(
         "headless.pointer",
@@ -14918,8 +14948,9 @@ impl Fixture {
 /// VIRTUAL-2 (320×180 right of it); a fullscreen window covers HEADLESS-1, and a virtual pointer
 /// moves over it — so no wallpaper surface could ever see these moves. The player (headless, its
 /// pointer source forced to `cursor-session` on that Sway) still places its scene at each one, the
-/// other output's too (off the scene, unclamped), moving onto it no jump. Sway going away falls back
-/// to the surface pointer.
+/// other output's too (off the scene, unclamped), moving onto it no jump. With the scene paused its
+/// thread sleeps, and a move made meanwhile is where the scene starts again. Sway going away falls
+/// back to the surface pointer.
 #[test]
 fn desktop_pointer_from_a_headless_sway() {
     let Some(mut srv) = Serve::start() else {
@@ -15055,6 +15086,16 @@ fn desktop_pointer_from_a_headless_sway() {
         json!(j0),
         "moving onto another output is no jump: {w}"
     );
+    // Paused: the thread sleeps; the move made meanwhile is there when the scene plays again, with no
+    // other move after it.
+    c.ok("set", json!({"path": "player.paused", "value": true}));
+    until(&mut c, "parked", &|_, p| p["rate_hz"] == json!(0.0));
+    assert_cursor_thread_sleeps(&srv);
+    move_to(300, 20);
+    c.ok("set", json!({"path": "player.paused", "value": false}));
+    until(&mut c, "the cursor's place after the pause", &|w, _| {
+        w["pointer"] == json!([900.0, 60.0, 0])
+    });
     // Sway goes away: back to the surface pointer, whose next sample is a jump.
     drop(cover);
     drop(ptr);

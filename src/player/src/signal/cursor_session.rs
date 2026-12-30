@@ -17,9 +17,10 @@
 //!   `position` is mapped to the desktop (logical px, Hyprland's `cursorpos` space) through that
 //!   output's xdg-output rect ([`session_to_desktop`]); the newest one is the reading.
 //! - **Rate:** like the Hyprland poll — at the fastest unpaused scene's rate the thread reads
-//!   what arrived and publishes the newest position; parked (no scene) it still drains the socket
-//!   every `IDLE` without publishing, so the compositor's queue never grows and a scene that
-//!   comes later starts at the last known position.
+//!   what arrived and publishes the newest position; parked (no scene) it sleeps until a scene
+//!   needs it or the socket has something (`park`), and still drains that without publishing, at
+//!   most every `HOLD`: the compositor's queue never grows, a scene that comes later starts at the
+//!   last known position, a still pointer wakes nothing and a moving one no more than twice a second.
 //! - **Limits:** wlroots reports only a cursor on a hardware cursor plane — with software cursors
 //!   (`WLR_NO_HARDWARE_CURSORS=1`) no position comes; a session reports nothing before the first
 //!   move after it is made. No reading → the surface pointer, as before. A compositor without the
@@ -28,8 +29,8 @@
 //! Guard: `tests/api.rs::desktop_pointer_from_a_headless_sway` (a private headless Sway, the
 //! moves over a fullscreen window). See `docs/player/modules/scene-source.md` § Assets, properties, inputs.
 
+use std::os::fd::{AsFd, BorrowedFd};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use smithay_client_toolkit as sctk;
@@ -50,7 +51,12 @@ use sctk::reexports::protocols::ext::image_copy_capture::v1::client::{
 use sctk::registry::{ProvidesRegistryState, RegistryState};
 use sctk::seat::{Capability, SeatHandler, SeatState};
 
-use super::cursor::{Desktop, IDLE, RETRY};
+use super::cursor::{Desktop, RETRY};
+use super::wait::Stop;
+
+/// While parked, the socket is left alone this long after a read: a moving pointer sends an event
+/// per move, up to thousands a second, and nobody needs them yet.
+const HOLD: Duration = Duration::from_millis(500);
 
 /// A session's `position` (output pixels as the user sees them) → the desktop (logical px), for
 /// an output at `rect` = `[x, y, w, h]` (logical) drawn at `pixels`. The inverse of
@@ -89,9 +95,8 @@ fn geometry(i: &OutputInfo) -> Option<([f64; 4], (f64, f64))> {
 }
 
 /// Start `lia-cursor` on the compositor `WAYLAND_DISPLAY` names.
-pub fn spawn(feed: Desktop, stop: Arc<AtomicBool>) -> std::io::Result<()> {
-    let f = feed.clone();
-    super::cursor::spawn_thread(&feed, move || run(&f, &stop))
+pub fn spawn(feed: Desktop, stop: Arc<Stop>) -> std::io::Result<()> {
+    super::cursor::spawn_thread(move || run(&feed, &stop))
 }
 
 /// Why a connection ended: `Fatal` = the compositor lacks the protocol (no retry).
@@ -100,8 +105,8 @@ enum End {
     Retry(String),
 }
 
-fn run(feed: &Desktop, stop: &AtomicBool) {
-    while !stop.load(Ordering::Relaxed) {
+fn run(feed: &Desktop, stop: &Stop) {
+    while !stop.stopped() {
         match Session::connect().and_then(|mut s| s.serve(feed, stop)) {
             Ok(()) => return,
             Err(End::Fatal(e)) => {
@@ -110,11 +115,20 @@ fn run(feed: &Desktop, stop: &AtomicBool) {
             }
             Err(End::Retry(e)) => feed.fail(e),
         }
-        let end = Instant::now() + RETRY;
-        while !stop.load(Ordering::Relaxed) && Instant::now() < end {
-            std::thread::park_timeout(end.saturating_duration_since(Instant::now()));
+        stop.pause(RETRY);
+    }
+}
+
+/// Sleep until a scene needs the pointer, the stop, or something to read on `sock`, which is not
+/// looked at before `held`.
+fn park(feed: &Desktop, stop: &Stop, sock: BorrowedFd, held: Instant) -> std::io::Result<()> {
+    while !stop.stopped() && feed.rate() <= 0.0 {
+        let hold = Instant::now() < held;
+        if stop.wait((!hold).then_some(sock), hold.then_some(held))? {
+            break;
         }
     }
+    Ok(())
 }
 
 struct Session {
@@ -169,9 +183,9 @@ impl Session {
         Ok(Session { queue, st })
     }
 
-    fn serve(&mut self, feed: &Desktop, stop: &AtomicBool) -> Result<(), End> {
+    fn serve(&mut self, feed: &Desktop, stop: &Stop) -> Result<(), End> {
         let mut next = Instant::now();
-        while !stop.load(Ordering::Relaxed) {
+        while !stop.stopped() {
             let hz = feed.rate();
             let t0 = Instant::now();
             self.drain().map_err(End::Retry)?;
@@ -179,7 +193,8 @@ impl Session {
                 feed.invalidate();
             }
             if hz <= 0.0 {
-                std::thread::park_timeout(IDLE);
+                park(feed, stop, self.queue.as_fd(), t0 + HOLD)
+                    .map_err(|e| End::Retry(format!("waiting for the compositor: {e}")))?;
                 next = Instant::now();
                 continue;
             }
@@ -218,8 +233,9 @@ impl Session {
         self.st.sync(&qh);
         self.queue
             .dispatch_pending(&mut self.st)
-            .map(|_| ())
-            .map_err(|e| format!("Wayland dispatch: {e}"))
+            .map_err(|e| format!("Wayland dispatch: {e}"))?;
+        // A request left in the buffer would wait for the next drain, which may wait for its answer
+        self.queue.flush().map_err(err)
     }
 }
 
@@ -471,7 +487,61 @@ sctk::delegate_dispatch2!(St);
 
 #[cfg(test)]
 mod tests {
+    use super::super::wait::tests::{Watched, wait_for};
     use super::*;
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixStream;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    /// Parked, only the socket wakes the thread, and a stream of events no more often than `HOLD`.
+    #[test]
+    fn parked_it_wakes_for_the_socket_and_not_for_every_event() {
+        let stop = Stop::new().unwrap();
+        let feed = Desktop::new(stop.clone());
+        let (mut ours, mut theirs) = UnixStream::pair().unwrap();
+        ours.set_nonblocking(true).unwrap();
+        let reads = Arc::new(AtomicU32::new(0));
+        let (f, s, r) = (feed.clone(), stop.clone(), reads.clone());
+        let thread = Watched::spawn(move || {
+            while !s.stopped() {
+                park(&f, &s, ours.as_fd(), Instant::now() + HOLD).unwrap();
+                if ours.read(&mut [0u8; 4096]).is_ok() {
+                    r.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        });
+        // Past the first hold
+        std::thread::sleep(HOLD + Duration::from_millis(100));
+        thread.assert_idle_for(HOLD * 6);
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+
+        let t = Instant::now();
+        for _ in 0..200 {
+            theirs.write_all(b"move").unwrap();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        wait_for("a read", || reads.load(Ordering::SeqCst) > 0);
+        let n = reads.load(Ordering::SeqCst);
+        let most = 1 + t.elapsed().as_millis().div_ceil(HOLD.as_millis()) as u32;
+        assert!(n <= most, "{n} reads in {:?}", t.elapsed());
+
+        stop.stop();
+        thread.assert_ends();
+    }
+
+    /// A scene is served at once, also while the socket is left alone.
+    #[test]
+    fn a_scene_ends_the_park_within_the_hold() {
+        let stop = Stop::new().unwrap();
+        let feed = Desktop::new(stop.clone());
+        let (ours, _theirs) = UnixStream::pair().unwrap();
+        let (f, s) = (feed.clone(), stop.clone());
+        let held = Instant::now() + Duration::from_secs(3600);
+        let thread = Watched::spawn(move || park(&f, &s, ours.as_fd(), held).unwrap());
+        thread.assert_idle();
+        feed.set_rate(60.0);
+        thread.assert_ends();
+    }
 
     #[test]
     fn only_the_owning_seat_takes_the_pointer_back() {

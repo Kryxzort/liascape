@@ -15,8 +15,9 @@
 //!   the surface.
 //! - **Rate:** like WE (one read per frame), the thread polls at the fastest rate of the scenes
 //!   it serves ([`Desktop::set_rate`]: the highest `demand_hz` of the unpaused scenes); no scene
-//!   → it parks (no request at all). A reading is published only when the position changed, so
-//!   the loop's per-iteration check is one atomic load.
+//!   → it sleeps until one does (no request, no timeout: [`Desktop::set_rate`] wakes it). A reading
+//!   is published only when the position changed, so the loop's per-iteration check is one atomic
+//!   load.
 //! - **Fallback:** until the first reading (or after a failure: no socket, a dead compositor) the
 //!   runtime keeps the surface pointer (`wl_pointer` over the wallpaper's own surface, entries
 //!   as jumps — the behaviour before). It retries every [`RETRY`].
@@ -24,16 +25,15 @@
 //! See `docs/player/modules/scene-source.md` § Assets, properties, inputs.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::hypr;
+use super::wait::Stop;
 
 /// Retry after a failed request.
 pub const RETRY: Duration = Duration::from_secs(2);
-/// How long the idle thread parks between checks of the rate (a rate set unparks it at once).
-pub const IDLE: Duration = Duration::from_millis(500);
 /// The fastest the thread ever polls.
 pub const MAX_HZ: f64 = 1000.0;
 
@@ -56,7 +56,8 @@ struct Inner {
     version: AtomicU64,
     rate_bits: AtomicU64,
     st: Mutex<Status>,
-    thread: OnceLock<std::thread::Thread>,
+    /// Wakes the thread that sleeps while the rate is 0.
+    thread: Option<Arc<Stop>>,
 }
 
 /// What the `lia-cursor` thread publishes and the runtime reads.
@@ -64,6 +65,14 @@ struct Inner {
 pub struct Desktop(Arc<Inner>);
 
 impl Desktop {
+    /// The feed of a thread that sleeps in `thread`'s waits.
+    pub(crate) fn new(thread: Arc<Stop>) -> Desktop {
+        Desktop(Arc::new(Inner {
+            thread: Some(thread),
+            ..Inner::default()
+        }))
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Status> {
         self.0.st.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -92,9 +101,9 @@ impl Desktop {
         };
         let old = self.0.rate_bits.swap(hz.to_bits(), Ordering::AcqRel);
         if old != hz.to_bits()
-            && let Some(t) = self.0.thread.get()
+            && let Some(t) = &self.0.thread
         {
-            t.unpark();
+            t.wake();
         }
     }
 
@@ -174,31 +183,28 @@ fn pick(dirs: &[PathBuf]) -> Result<&Path, String> {
         })
 }
 
-/// Start `lia-cursor` running `f`, which [`Desktop::set_rate`] unparks.
-pub(crate) fn spawn_thread(
-    feed: &Desktop,
-    f: impl FnOnce() + Send + 'static,
-) -> std::io::Result<()> {
-    let h = std::thread::Builder::new()
+/// Start `lia-cursor` running `f`.
+pub(crate) fn spawn_thread(f: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+    std::thread::Builder::new()
         .name("lia-cursor".into())
-        .spawn(f)?;
-    let _ = feed.0.thread.set(h.thread().clone());
-    Ok(())
+        .spawn(f)
+        .map(|_| ())
 }
 
 /// Start `lia-cursor` polling Hyprland instance `sig`'s `cursorpos`.
-pub fn spawn_hyprland(sig: &str, feed: Desktop, stop: Arc<AtomicBool>) -> std::io::Result<()> {
+pub fn spawn_hyprland(sig: &str, feed: Desktop, stop: Arc<Stop>) -> std::io::Result<()> {
     let dirs = hypr::dirs(sig);
-    let f = feed.clone();
-    spawn_thread(&feed, move || run(&dirs, &f, &stop))
+    spawn_thread(move || run(&dirs, &feed, &stop))
 }
 
-fn run(dirs: &[PathBuf], feed: &Desktop, stop: &AtomicBool) {
+fn run(dirs: &[PathBuf], feed: &Desktop, stop: &Stop) {
     let mut next = Instant::now();
-    while !stop.load(Ordering::Relaxed) {
+    while !stop.stopped() {
         let hz = feed.rate();
         if hz <= 0.0 {
-            std::thread::park_timeout(IDLE);
+            if stop.wait(None, None).is_err() {
+                stop.pause(RETRY);
+            }
             next = Instant::now();
             continue;
         }
@@ -211,10 +217,7 @@ fn run(dirs: &[PathBuf], feed: &Desktop, stop: &AtomicBool) {
             Ok(p) => feed.publish(p, t0.elapsed()),
             Err(e) => {
                 feed.fail(e);
-                let end = Instant::now() + RETRY;
-                while !stop.load(Ordering::Relaxed) && Instant::now() < end {
-                    std::thread::park_timeout(end.saturating_duration_since(Instant::now()));
-                }
+                stop.pause(RETRY);
                 next = Instant::now();
                 continue;
             }
@@ -281,7 +284,7 @@ pub struct PointerRt {
     /// Why the surface is used (no global source), or the thread couldn't start.
     pub reason: Option<String>,
     pub feed: Option<Desktop>,
-    stop: Option<Arc<AtomicBool>>,
+    stop: Option<Arc<Stop>>,
     /// The feed version last forwarded.
     pub seen: u64,
     /// Desktop positions were in use at the last iteration.
@@ -303,13 +306,7 @@ pub struct PointerRt {
 impl Drop for PointerRt {
     fn drop(&mut self) {
         if let Some(s) = &self.stop {
-            s.store(true, Ordering::Relaxed);
-        }
-        if let Some(f) = &self.feed {
-            f.set_rate(0.0);
-            if let Some(t) = f.0.thread.get() {
-                t.unpark();
-            }
+            s.stop();
         }
     }
 }
@@ -335,34 +332,30 @@ impl PointerRt {
 
     pub fn start(choice: Choice) -> PointerRt {
         let mut p = PointerRt::idle();
-        match choice {
-            Choice::Surface(why) => p.reason = Some(why),
-            Choice::Hyprland(sig) => {
-                let feed = Desktop::default();
-                let stop = Arc::new(AtomicBool::new(false));
-                match spawn_hyprland(&sig, feed.clone(), stop.clone()) {
-                    Ok(()) => {
-                        p.source = "hyprland";
-                        p.reason = None;
-                        p.feed = Some(feed);
-                        p.stop = Some(stop);
-                    }
-                    Err(e) => p.reason = Some(format!("can't start lia-cursor: {e}")),
-                }
+        let (source, sig) = match choice {
+            Choice::Surface(why) => {
+                p.reason = Some(why);
+                return p;
             }
-            Choice::CursorSession => {
-                let feed = Desktop::default();
-                let stop = Arc::new(AtomicBool::new(false));
-                match super::cursor_session::spawn(feed.clone(), stop.clone()) {
-                    Ok(()) => {
-                        p.source = "cursor-session";
-                        p.reason = None;
-                        p.feed = Some(feed);
-                        p.stop = Some(stop);
-                    }
-                    Err(e) => p.reason = Some(format!("can't start lia-cursor: {e}")),
-                }
+            Choice::Hyprland(sig) => ("hyprland", Some(sig)),
+            Choice::CursorSession => ("cursor-session", None),
+        };
+        let started = Stop::new().and_then(|stop| {
+            let feed = Desktop::new(stop.clone());
+            match &sig {
+                Some(sig) => spawn_hyprland(sig, feed.clone(), stop.clone())?,
+                None => super::cursor_session::spawn(feed.clone(), stop.clone())?,
             }
+            Ok((feed, stop))
+        });
+        match started {
+            Ok((feed, stop)) => {
+                p.source = source;
+                p.reason = None;
+                p.feed = Some(feed);
+                p.stop = Some(stop);
+            }
+            Err(e) => p.reason = Some(format!("can't start lia-cursor: {e}")),
         }
         p
     }
@@ -392,7 +385,68 @@ impl PointerRt {
 
 #[cfg(test)]
 mod tests {
+    use super::super::wait::tests::{Watched, wait_for};
     use super::*;
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixListener;
+
+    /// Several of the half-second timeouts an idle thread must not have.
+    const QUIET: Duration = Duration::from_secs(3);
+
+    /// A Hyprland that answers every request with `reply`.
+    fn fake_hyprland(name: &str) -> (PathBuf, Arc<Mutex<String>>, Arc<AtomicU64>) {
+        let dir = std::env::temp_dir().join(format!("lia-cursor-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let l = UnixListener::bind(dir.join(".socket.sock")).unwrap();
+        let (reply, asked) = (Arc::new(Mutex::new(String::new())), Arc::new(AtomicU64::new(0)));
+        let (r, n) = (reply.clone(), asked.clone());
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let Ok(mut c) = c else { return };
+                let _ = c.read(&mut [0u8; 64]);
+                n.fetch_add(1, Ordering::SeqCst);
+                let _ = c.write_all(r.lock().unwrap().as_bytes());
+            }
+        });
+        (dir, reply, asked)
+    }
+
+    /// With no scene the thread sleeps for good and asks nothing; each scene that comes wakes it for
+    /// a fresh position, and the stop ends it asleep.
+    #[test]
+    fn without_a_scene_the_thread_never_wakes() {
+        let (dir, reply, asked) = fake_hyprland("idle");
+        let stop = Stop::new().unwrap();
+        let feed = Desktop::new(stop.clone());
+        let (dirs, f, s) = (vec![dir.clone()], feed.clone(), stop.clone());
+        let thread = Watched::spawn(move || run(&dirs, &f, &s));
+        for (text, pos) in [("100, 50", (100.0, 50.0)), ("200, 60", (200.0, 60.0))] {
+            let before = asked.load(Ordering::SeqCst);
+            thread.assert_idle_for(QUIET);
+            assert_eq!(asked.load(Ordering::SeqCst), before, "a request with no scene");
+            *reply.lock().unwrap() = text.into();
+            feed.set_rate(60.0);
+            wait_for("the scene's position", || feed.usable() == Some(pos));
+            feed.set_rate(0.0);
+            // The poll it may be in
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        stop.stop();
+        thread.assert_ends();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn dropping_the_runtimes_side_ends_a_sleeping_thread() {
+        let p = PointerRt::start(Choice::Hyprland("no-such-instance".into()));
+        let feed = p.feed.clone().expect("the thread runs");
+        // Asleep by then: dropped earlier, it sees the stop without being woken
+        std::thread::sleep(Duration::from_millis(200));
+        drop(p);
+        // The thread's own clone goes with it
+        wait_for("the thread's end", || Arc::strong_count(&feed.0) == 1);
+    }
 
     #[test]
     fn an_invalidated_reading_is_no_longer_usable() {
