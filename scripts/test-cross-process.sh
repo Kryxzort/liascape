@@ -51,7 +51,8 @@ mkdir -p "$T/bin"; printf '#!/bin/sh\nexit 1\n' > "$T/bin/liascape-player"; chmo
 export LIASCAPE_PLAYER_BIN=$T/bin/liascape-player
 export XDG_RUNTIME_DIR=$T/rt XDG_STATE_HOME=$T/st DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
 unset LIASCAPE_PLAYER_SOCKET LD_LIBRARY_PATH WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK LIASCAPE_UI_DIR LIASCAPE_PORT
-cleanup() { rc=$?; [ -n "$BP" ] && kill "$BP" 2>/dev/null; lp_tmp_done "$T" liascape-xp- "$rc"; }
+# (a stopped serve leaves a previews worker behind, which would go on in the checkout once the temp folder is gone)
+cleanup() { rc=$?; [ -n "$BP" ] && kill "$BP" 2>/dev/null; pkill -f "$T/backend/.*previews-worker"; lp_tmp_done "$T" liascape-xp- "$rc"; }
 BP=""
 trap cleanup EXIT
 pass=0; fail=0
@@ -77,6 +78,12 @@ done
 CF=$XDG_CONFIG_HOME/liascape
 same() { [ "$2" = "$3" ] && ok "$1" || bad "$1: got '$2', expected '$3'"; }
 aside() { find "$CF" -maxdepth 1 -name 'settings.json.bad-*' | sort; }
+start_serve() { # its log goes on where the last one's ended
+  rm -f "$CF/serve.port"
+  "$DOTNET" "$DLL" serve >> "$T/backend.log" 2>&1 & BP=$!
+  for _ in $(seq 1 200); do [ -s "$CF/serve.port" ] && break; kill -0 $BP 2>/dev/null || break; sleep 0.1; done
+}
+stop_serve() { kill "$BP" 2>/dev/null; wait "$BP" 2>/dev/null; BP=""; }
 damaged() { # $1 = what it is, $2 = the file's text; then a CLI save
   rm -f "$SJ" "$CF"/settings.json.bad-*
   printf '%s' "$2" > "$SJ"
@@ -91,8 +98,7 @@ rm -f "$SJ" "$CF"/settings.json.bad-*
 "$DOTNET" "$DLL" volume-down >>"$T/cli.log" 2>&1
 same "no settings yet: nothing is set aside" "$(aside | wc -l) $(jq -r .Volume "$SJ")" "0 95"
 printf '%s' '{"Volume":30,"Theme":"Nord",}' > "$SJ"
-"$DOTNET" "$DLL" serve > "$T/backend.log" 2>&1 & BP=$!
-for _ in $(seq 1 200); do [ -s "$CF/serve.port" ] && break; kill -0 $BP 2>/dev/null || break; sleep 0.1; done
+start_serve
 api() { curl -s -m 20 -H "X-Liascape-Token: $(cat "$CF/serve.token")" -H 'Content-Type: application/json' "http://127.0.0.1:$(cat "$CF/serve.port")$1" "${@:2}"; }
 health() { api /health/features | jq -r '.features[] | select(.id == "settings-file") | .reason'; }
 same "a backend started on a damaged file leaves it as it is" "$(cat "$SJ")" '{"Volume":30,"Theme":"Nord",}'
@@ -102,7 +108,47 @@ same "/settings on it answers 200" "$(api /settings -o /dev/null -w '%{http_code
 same "…saves the change" "$(jq -r .Volume "$SJ")" "44"
 same "…and keeps the damaged file whole" "$(aside | wc -l) $(cat $(aside) /dev/null)" '1 {"Volume":30,"Theme":"Nord",}'
 case "$(health)" in *"set aside as $(basename "$(aside)")"*) ok "…named in the feature health" ;; *) bad "…the feature health says: $(health)" ;; esac
-kill "$BP" 2>/dev/null; wait "$BP" 2>/dev/null
+stop_serve
+
+# nothing told: settings.json can hold private values, so what is said of a damaged one is the kind of fault and its line, never
+# a word of the file (the JSON reader's own message quotes it); the file set aside is the user's alone, and one damaged file
+# makes one, however many starts, reads and saves follow
+rm -f "$SJ" "$CF"/settings.json.bad-*; : > "$T/backend.log"
+SECRET=tokS3CRETabc123
+printf '{"Volume":30,\n"Theme":%s}' "$SECRET" > "$SJ"; chmod 644 "$SJ"
+start_serve
+H1=$(health); stop_serve
+start_serve
+H2=$(health)
+same "two starts and a read on a damaged file set nothing aside" "$(aside | wc -l) $(cat "$SJ" | wc -c)" "0 $(printf '{"Volume":30,\n"Theme":%s}' "$SECRET" | wc -c)"
+for v in 41 42 43; do api /settings -o /dev/null -d "{\"volume\":$v}"; done
+H3=$(health); stop_serve
+start_serve; stop_serve
+same "three saves and two more starts: one file set aside, the last save kept" "$(aside | wc -l) $(jq -r .Volume "$SJ")" "1 43"
+same "…readable by the user alone, whatever the damaged one was" "$(stat -c %a $(aside)) $(stat -c %a "$SJ")" "600 600"
+case "$H1" in *"can't be read (not valid JSON at line 2)"*) ok "the feature health says what kind of fault, and its line" ;; *) bad "the feature health says: $H1" ;; esac
+printf '{"Volume":30,\n"Theme":%s}' "$SECRET" > "$SJ"; chmod 644 "$SJ"
+"$DOTNET" "$DLL" volume-down >"$T/told.log" 2>&1
+same "damaged anew: a second one, the first as it was" "$(aside | wc -l) $(cat $(aside) | grep -c "$SECRET")" "2 2"
+same "…readable by the user alone from the CLI too" "$(stat -c %a $(aside) | sort -u)" "600"
+grep -q "settings.json can't be read (not valid JSON at line 2); set aside as" "$T/told.log" && ok "…the CLI says so" || bad "…the CLI said: $(cat "$T/told.log")"
+same "no word of the file in the CLI's output, the backend's log or the feature health" \
+  "$(cat "$T/told.log" "$T/backend.log" - <<<"$H1$H2$H3" | grep -ciE "s3cret|tokS")" "0"
+for c in "a value of the wrong kind at line 2|{\"Theme\":\"x\",\n\"Volume\":\"loud\"}" "it's empty|" "it holds nothing|null"; do
+  rm -f "$CF"/settings.json.bad-*; printf "${c#*|}" > "$SJ"
+  "$DOTNET" "$DLL" volume-down >"$T/told.log" 2>&1
+  grep -qF "settings.json can't be read (${c%%|*}); set aside as" "$T/told.log" && ok "told as: ${c%%|*}" || bad "told as ${c%%|*}? it said: $(cat "$T/told.log")"
+done
+# a disk that can't take the fresh file: the damaged one stays where it is, and tries again set nothing aside
+rm -f "$CF"/settings.json.bad-*; printf '{"Theme":%s}' "$SECRET" > "$SJ"
+for _ in 1 2; do (trap '' XFSZ; ulimit -f 0; DOTNET_EnableWriteXorExecute=0 DOTNET_EnableDiagnostics=0 "$DOTNET" "$DLL" volume-down 2>&1 | cat) > /dev/null; done
+same "a save that can't write the fresh file leaves the damaged one in place" "$(aside | wc -l) $(cat "$SJ" 2>/dev/null)" "0 {\"Theme\":$SECRET}"
+# an editor that writes in place: half a file under its hand is no damaged one
+rm -f "$SJ"; printf '{"Volume":30,"Theme":"No' > "$SJ"
+(sleep 0.6; printf 'rd"}' >> "$SJ") &
+"$DOTNET" "$DLL" volume-down >>"$T/cli.log" 2>&1; wait $!
+same "a file still being written is waited for, never set aside" "$(aside | wc -l) $(jq -c '[.Volume, .Theme]' "$SJ")" '0 [25,"Nord"]'
+rm -f "$CF"/settings.json.bad-*
 
 # apply, the app closed: the wallpaper goes on every screen, as the running app's /apply and a Play do: a screen with a
 # wallpaper of its own, connected or not, follows All again

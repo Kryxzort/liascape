@@ -15,7 +15,8 @@ namespace Liascape.Helpers;
 // an older build's daemon) is retried before the caller's fallback.
 public static class AtomicFile
 {
-    public static void WriteAllText(string path, string text)
+    // `before`: run once the new file is written whole, right before it is renamed in; one that throws leaves `path` as it was
+    public static void WriteAllText(string path, string text, Action? before = null)
     {
         var dir = Path.GetDirectoryName(Path.GetFullPath(path))!;
         Directory.CreateDirectory(dir);
@@ -24,6 +25,7 @@ public static class AtomicFile
         try
         {
             File.WriteAllText(tmp, text);
+            before?.Invoke();
             File.Move(tmp, path, overwrite: true);
         }
         finally { try { if (File.Exists(tmp)) File.Delete(tmp); } catch { } }
@@ -32,7 +34,7 @@ public static class AtomicFile
     // Like WriteAllText, but the file is the user's alone (0600) from the moment it exists: the temp file is created 0600
     // and the rename keeps that mode — never a window where another user could read it (settings.json, the secret
     // store's fallback file: .claude/rules/backend/api.md § Security).
-    public static void WritePrivate(string path, string text)
+    public static void WritePrivate(string path, string text, Action? before = null)
     {
         var dir = Path.GetDirectoryName(Path.GetFullPath(path))!;
         Directory.CreateDirectory(dir);
@@ -48,6 +50,7 @@ public static class AtomicFile
 #pragma warning restore CA1416
             using (var w = new StreamWriter(fs, new System.Text.UTF8Encoding(false)))
                 w.Write(text);
+            before?.Invoke();
             File.Move(tmp, path, overwrite: true);
         }
         finally { try { if (File.Exists(tmp)) File.Delete(tmp); } catch { } }

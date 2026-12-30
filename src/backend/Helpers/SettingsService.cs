@@ -15,7 +15,7 @@ public static class SettingsService
     // Every request, the adapter and the CLI read this file while another of them writes it. Defaults read mid-write would
     // be applied live and saved back over everything by the next writer (`/settings`' `prev` = the defaults), so a save
     // is atomic and a read retries a file that doesn't parse (AtomicFile; a writer that isn't this code); a file still
-    // unreadable, or none, reads as the defaults (a save sets it aside first: KeepDamaged). Guard: the UI matrix's race:settingsSaveLoad.
+    // unreadable, or none, reads as the defaults (a save sets it aside first: DamagedFile). Guard: the UI matrix's race:settingsSaveLoad.
     public static AppSettings Load()
     {
         try { return AtomicFile.ReadJson<AppSettings>(ConfigPath) ?? new AppSettings(); }
@@ -23,48 +23,27 @@ public static class SettingsService
     }
 
     // private: every write is a field-level Update or Patch (a whole copy loaded earlier reverts what changed since)
-    private static void Save(AppSettings settings)
+    // `fault`: why the file there couldn't be read, by the read these settings were made from; it is set aside whole, never written
+    // over with the defaults that read gave: it holds every setting, the last session and the watched folders. One that can't be
+    // set aside refuses the save. Guard: scripts/test-cross-process.sh § damaged settings
+    private static void Save(AppSettings settings, string? fault)
     {
         // the caller's copy too: Patch's `Cur` drives the live apply, so the playing rotation gets the stored maximum
         settings.NormalizeRotation();
-        KeepDamaged();
         // atomic + 0600 from its creation (.claude/rules/backend/api.md § Security)
-        AtomicFile.WritePrivate(ConfigPath, JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true }));
+        AtomicFile.WritePrivate(ConfigPath, JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true }),
+            fault == null ? null : () => DamagedFile.SetAside(ConfigPath, fault, ConfigPath, ownerOnly: true));
     }
 
     public static string FilePath => ConfigPath;
-
-    // Before a save (under the locks): a file that can't be read as the settings (a hand edit's typo, one a power cut left
-    // empty) is set aside whole as settings.json.bad-<time>, never written over with the defaults Load gave for it: it holds
-    // every setting, the last session and the watched folders. One that can't be set aside either refuses the save.
-    // Guard: scripts/test-cross-process.sh § damaged settings
-    private static void KeepDamaged()
-    {
-        if (Damaged() is not { } why) return;
-        var aside = $"{ConfigPath}.bad-{DateTime.UtcNow:yyyyMMdd'T'HHmmss'Z'}";
-        for (int n = 2; File.Exists(aside); n++) aside = $"{ConfigPath}.bad-{DateTime.UtcNow:yyyyMMdd'T'HHmmss'Z'}-{n}";
-        try { File.Move(ConfigPath, aside); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        { throw new IOException($"settings.json can't be read ({why}) and couldn't be set aside ({e.Message}): nothing saved", e); }
-        Console.Error.WriteLine($"settings: settings.json can't be read ({why}); set aside as {Path.GetFileName(aside)}, and fresh settings started");
-    }
-
-    // why the settings file there is can't be read, null when it can or there is none
-    private static string? Damaged()
-    {
-        try { return AtomicFile.ReadJson<AppSettings>(ConfigPath) == null && File.Exists(ConfigPath) ? "it holds no settings" : null; }
-        catch (Exception e) { return e.Message; }
-    }
 
     // What Settings' feature summary says about a damaged settings file (FeatureHealth), null when there is none: the file
     // itself until the next save, and the ones set aside until the user deletes them.
     public static string? DamageReason()
     {
         var why = new List<string>();
-        if (Damaged() is { } now) why.Add($"settings.json can't be read ({now}), so the default settings are in use: the next change sets the file aside");
-        var aside = new List<string>();
-        try { aside.AddRange(Directory.EnumerateFiles(AppDirs.Config, "settings.json.bad-*").Select(f => Path.GetFileName(f)).Order(StringComparer.Ordinal)); }
-        catch { } // no folder yet: nothing set aside
+        if (DamagedFile.Read<AppSettings>(ConfigPath).Fault is { } now) why.Add($"settings.json can't be read ({now}), so the default settings are in use: the next change sets the file aside");
+        var aside = DamagedFile.Aside(AppDirs.Config, f => f == "settings.json");
         if (aside.Count > 0) why.Add($"a settings.json that couldn't be read was set aside as {string.Join(", ", aside)} and fresh settings started: "
             + "fix it and put it back as settings.json (with Liascape closed) to get your settings back, or delete it");
         return why.Count == 0 ? null : string.Join(". ", why);
@@ -90,9 +69,10 @@ public static class SettingsService
         lock (PatchLock)
         {
             using var _ = FileLock.Hold(ConfigPath); // and every other liascape process (the CLI)
-            var s = Load();
+            var (saved, fault) = DamagedFile.ReadToWrite<AppSettings>(ConfigPath);
+            var s = saved ?? new AppSettings();
             mutate(s);
-            Save(s);
+            Save(s, fault);
             return s;
         }
     }
@@ -125,14 +105,15 @@ public static class SettingsService
         lock (PatchLock)
         {
             using var _ = FileLock.Hold(ConfigPath);
-            var prev = Load();
+            var (saved, fault) = DamagedFile.ReadToWrite<AppSettings>(ConfigPath);
+            var prev = saved ?? new AppSettings();
             var s = Merge(prev, body);
             s.LastSession = prev.LastSession;
             s.SteamId = prev.SteamId;
             s.SteamAccountName = prev.SteamAccountName;
             s.SteamSignInRejected = prev.SteamSignInRejected;
             s.WatchedFolders = prev.WatchedFolders; // /library/watched edits it (Web/FolderWatch.cs)
-            Save(s);
+            Save(s, fault);
             return (prev, s);
         }
     }
