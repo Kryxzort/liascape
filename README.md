@@ -46,7 +46,7 @@ Everything's thought of.
 
 Show the same wallpaper on all of them, spread one picture across them, or give each its own wallpaper or playlist.
 Pick a screen at the top of the window, and whatever you click in your library goes there.
-Click its picture to name it, set its volume, speed, fit and scene frame rate, keep scenes off it, or drag your screens into the order they stand in.
+Click its picture to name it, set its volume, speed, fit and scene frame rate, or keep scenes off it. All's picture opens the settings for all of them, where you drag your screens into the order they stand in.
 A wallpaper can have its own volume, speed and scene options on each screen too: right-click it and pick "Set per screen".
 
 ### Filter through wallpapers
@@ -119,7 +119,7 @@ The rest you'll learn by using Liascape.
 
 ## Install
 
-As with any other application, Liascape depends on 24 packages (and 378 more that npm and Cargo fetch for you while it builds).
+As with any other application, Liascape depends on 24 packages (and 422 more that npm and Cargo fetch for you while it builds).
 
 **You'll need:**
 - A Wayland compositor that supports wlr-layer-shell, such as Hyprland, Sway or KDE Plasma. GNOME doesn't (deserved af, stop using GNOME), so Liascape can't draw a wallpaper there.
@@ -208,7 +208,7 @@ sudo apt install build-essential pkg-config cargo rustc libclang-dev libwayland-
   libxkbcommon-dev pulseaudio-utils dotnet-sdk-10.0 nodejs npm
 ```
 
-Liascape needs Rust 1.85 or newer. If your release's `rustc` is older, install Rust with [rustup](https://rustup.rs) instead.
+Liascape needs Rust 1.88 and Node.js 22.12, or newer. If your release's `rustc` is older, install Rust with [rustup](https://rustup.rs) instead; if its `nodejs` is, get Node.js from [nodejs.org](https://nodejs.org/en/download).
 
 There's no Electron package here, so the install script brings Liascape's own copy of Electron 45 (about 300 MB), the
 way Discord and VS Code bring theirs. If you already have an `electron45` binary on your `PATH`, it uses that instead.
