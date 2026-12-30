@@ -41,6 +41,9 @@
 //   bar:leaving      a tile leaving the bar for a delete, made here or outside the page, keeps its title and picture in every
 //                    frame of its exit; a saved playlist that names a deleted wallpaper, loaded, leaves no empty tile and
 //                    Undo puts it where that playlist has it. Shot hidden-bar-leaving.png
+//   bar:twice        one wallpaper deleted twice. k1 again while its first delete is still on its way: that one failing never
+//                    shows its tile again, and Undo puts it back where it was. k2 deleted, undone before that delete's answer,
+//                    k3 taken off the bar, k2 deleted and undone again: it is on the bar, shown and saved, before and after the late answer
 //   undo:heldReads   every answer to the page's GET /library and /library/undo-depth held back: a delete of two cards at once
 //                    and of one each bring up the top bar's Undo, and Undo takes it away again; then the held answers
 //                    arrive, the oldest last (Undo to offer, the cards gone): no Undo comes back and no card leaves. While they are
@@ -1277,6 +1280,63 @@ app.whenReady().then(async () => {
         await undo(); await both(["k1", "s1", "k2"], "that one's Undo");
         return v;
       } finally {
+        await undoAll();
+        await http("POST", "/playlist/state", was ?? { videoPaths: [] });
+      }
+    });
+
+    await cell("bar:twice", async () => {
+      const BAR = ["k1", "s1", "k2", "k3"], v = [], was = (await http("GET", "/playlist/state")).json, lib = (await http("GET", "/library")).json;
+      const pathOf = (t) => lib.find((x) => x.title === t)?.videoPath;
+      const saved = async () => ((await http("GET", "/playlist/state")).json?.videoPaths ?? []).map((p) => lib.find((x) => x.videoPath === p)?.title ?? p);
+      const onDisk = async (t) => (await http("GET", "/library")).json.some((x) => x.title === t);
+      const both = async (want, what) => {
+        const ok = await waitFor(async () => J(await barShown()) === J(want) && J(await saved()) === J(want), 6000);
+        console.log(`        ${what}: shown ${J(await barShown())}, saved ${J(await saved())}`);
+        if (!ok) v.push(`${what}: the bar shows ${J(await barShown())}, saved ${J(await saved())}, want ${J(want)}`);
+        return ok;
+      };
+      const undoNow = async (what) => { const u = await waitFor(undoBtn, 6000); if (u) await clickAt(u.x, u.y); else v.push(`${what}: no Undo`); return !!u; };
+      try {
+        await http("POST", "/playlist/state", { ...(was ?? {}), videoPaths: BAR.map(pathOf) });
+        await load(); await tab("Library");
+        if (!(await waitFor(async () => J(await barShown()) === J(BAR), 4000))) return [`the bar shows ${J(await barShown())}, want ${J(BAR)} — proved nothing`];
+        // k1's first delete held, to fail; its second done, its answer held
+        await js(`window.__realTrash = true; window.__reqFail = "the probe's disk is full"; window.__reqLate = true; window.__reqGo = null; window.__trashGo = null; true`);
+        await delCard("k1");
+        if (!(await waitFor(() => js(`!!window.__reqGo`), 4000))) return ["the first delete was never asked — proved nothing"];
+        await js(`window.__first = window.__reqGo; window.__reqFail = null; window.__reqLate = false; window.__trashLate = true; true`);
+        await delCard("k1");
+        if (!(await waitFor(() => js(`!!window.__trashGo`), 8000)) || await onDisk("k1")) return ["the second delete never reached the backend — proved nothing"];
+        if (!(await waitFor(() => js(`!document.querySelector('.pl-item[data-title="k1"]')`), 4000))) return ["k1's tile never left — proved nothing"];
+        await js(`window.__again = 0; window.__see = new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes) if (n.nodeType === 1 && (n.matches('.pl-item[data-title="k1"]') || n.querySelector('.pl-item[data-title="k1"]'))) window.__again++; });
+          window.__see.observe(document.body, { childList: true, subtree: true }); window.__first(); true`);
+        if (!(await waitFor(async () => (await modalText())?.startsWith("Couldn't delete k1"), 4000))) v.push("the first delete's failure was never said — proved nothing");
+        if (await modalText() !== null) await dismissModal();
+        await js(`window.__trashLate = false; window.__trashGo(); true`);
+        await both(["s1", "k2", "k3"], "k1 deleted again while its first delete fails");
+        const again = await js(`(window.__see.disconnect(), window.__again)`);
+        if (again) v.push(`k1's tile came back ${again} time(s) while its second delete was under way`);
+        if (await undoNow("k1")) await both(BAR, "k1's Undo");
+        if (!(await waitFor(async () => (await titles()).includes("k1") && !(await undoBtn()), 6000))) return [...v, "k1 never came back to the Library — the rest unproved"];
+        // k2's first delete done, its answer held until everything else is over
+        await js(`window.__trashLate = true; window.__trashGo = null; true`);
+        await delCard("k2");
+        if (!(await waitFor(() => js(`!!window.__trashGo`), 8000))) return [...v, "k2's delete never reached the backend — proved nothing"];
+        await js(`window.__first = window.__trashGo; window.__trashLate = false; true`);
+        if (!(await waitFor(async () => !(await titles()).includes("k2"), 6000)) || !(await undoNow("k2's first delete"))) return [...v, "the page never heard of k2's delete — proved nothing"];
+        if (!(await waitFor(async () => (await titles()).includes("k2") && !(await undoBtn()), 6000))) return [...v, "k2 never came back to the Library — proved nothing"];
+        await both(BAR, "k2 undone before its delete's answer");
+        await offBar("k3"); await both(["k1", "s1", "k2"], "k3 taken off the bar");
+        await delCard("k2"); await both(["k1", "s1"], "k2 deleted again");
+        if (await undoNow("k2's second delete")) await both(["k1", "s1", "k2"], "k2's second Undo");
+        const reads = await js(`window.__st.libs`);
+        await js(`window.__first(); true`);
+        if (!(await waitFor(() => js(`window.__st.libs > ${reads}`), 6000))) v.push("the first delete's late answer asked for no library read — proved nothing");
+        await both(["k1", "s1", "k2"], "the first delete's answer in at last");
+        return v;
+      } finally {
+        await js(`window.__see?.disconnect(); window.__reqFail = null; window.__reqLate = false; window.__trashLate = false; window.__first?.(); window.__reqGo?.(); window.__trashGo?.(); true`).catch(() => {});
         await undoAll();
         await http("POST", "/playlist/state", was ?? { videoPaths: [] });
       }

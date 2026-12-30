@@ -1537,7 +1537,7 @@ export const useStore = create<State>((set, get) => ({
   async undo() {
     let r;
     // an edit made just before is saved first, or nothing is undone: saved after the Undo, its list would be without what came back
-    try { await bars.saved(); r = await api.undo(); }
+    try { r = await bars.undo(() => api.undo()); }
     catch (e) { // said where a refused one is, below. Guard: probe-hidden bar:failed
       const why = `Couldn't undo: ${whyFailed(e)}`;
       get().setStatus(why, true, true); get().notify("undo", why, 6000, true);
@@ -1574,6 +1574,7 @@ export const useStore = create<State>((set, get) => ({
   async restoreTrashed(ids, playlists) {
     await bars.saved();
     const r = await api.restoreTrashed(ids, playlists);
+    bars.restored(r.restored.map((i) => i.videoPath));
     set(undoOf(r.undo));
     if (r.restored.length) {
       unsubAsked.clear(); // as undo

@@ -9,9 +9,21 @@ const tick = () => new Promise((r) => setImmediate(r));
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function world(disk) {
-  const w = { disk: structuredClone(disk), at: "all", on: { of: "all", ...bar(disk.all) }, calls: [], sent: [], tried: [], told: [] };
+  const w = { disk: structuredClone(disk), at: "all", on: { of: "all", ...bar(disk.all) }, calls: [], sent: [], tried: [], told: [], seen: [] };
   // `old`: the request is worked on at once and only its answer is late (a slow read carries what was there when it was asked)
   // `noSave` / `noRead`: such a request fails at once with this error
+  // the backend's trash: `del` takes an item off every bar, `undel` puts it where it was; a save that names a trashed one is
+  // kept without it, its place noted (AppOps.SaveSent, KeepPlaces)
+  const trashed = new Map();
+  w.del = (p) => { const at = {}; for (const of in w.disk) { const l = [...w.disk[of]], i = l.indexOf(p); if (i >= 0) { at[of] = i; w.disk[of] = l.filter((x) => x !== p); } } trashed.set(p, at); };
+  w.undel = (p) => { for (const [of, i] of Object.entries(trashed.get(p))) w.disk[of] = [...w.disk[of]].toSpliced(i, 0, p); trashed.delete(p); };
+  // the top bar's Undo of `p`; its answer waits for `late`
+  w.undo = async (p, late) => {
+    const post = async () => { w.undel(p); await late; return { kind: "trash", paths: [p] }; };
+    await (w.b.undo ? w.b.undo(post) : w.b.saved().then(post)); await w.b.sync();
+  };
+  // a delete of `p` that goes through, whole
+  w.gone = async (p) => { const t = await w.b.trashStart(new Set([p])); w.del(p); const end = w.b.trashEnd(t, new Set()); await w.rest(); await end; };
   const call = (kind, of, work) => new Promise((ok, no) => {
     const down = kind === "save" ? w.noSave : w.noRead;
     if (kind === "save") w.tried.push(of);
@@ -21,10 +33,10 @@ function world(disk) {
     w.calls.push(c);
   });
   w.b = playlistBars({
-    target: () => w.at, shown: () => w.on, show: (b) => { w.on = b; },
+    target: () => w.at, shown: () => w.on, show: (b) => { w.on = b; w.seen.push(b.videoPaths.join("")); },
     read: (of) => call("read", of, () => structuredClone(w.disk[of] === undefined ? null : { ...bar(w.disk[of], w.names?.[of] ?? null), settings: w.sets?.[of] ?? null })),
     save: (of, b) => call("save", of, () => { // what it leaves out stays as saved
-      if (b.videoPaths) w.disk[of] = b.videoPaths;
+      if (b.videoPaths) { b.videoPaths.forEach((p, i) => { if (trashed.has(p)) trashed.get(p)[of] = i; }); w.disk[of] = b.videoPaths.filter((p) => !trashed.has(p)); }
       if ("name" in b) (w.names ??= {})[of] = b.name;
       if ("settings" in b) (w.sets ??= {})[of] = b.settings;
       w.sent.push([of, b.videoPaths?.join("") ?? null]); }),
@@ -187,17 +199,17 @@ const CASES = {
     w.b.put("all", bar("nm", "N")); await c.go(); await w.rest();
     return [[shown(w), "all:nm"], [w.disk.all, ["n", "m"]]];
   },
-  async "a delete: an edit just before it is saved whole first, and a save during it hasn't the deleted item"() {
+  async "a delete: an edit just before it is saved whole first, and one during it leaves the item to the backend"() {
     const w = world({ all: "abcd" });
     w.edit("abc"); const p = w.b.trashStart(new Set(["b"])); await tick();
     const off = shown(w); await w.next("save", "all").go(); const t = await p, before = J(w.disk.all);
-    w.edit("a"); w.disk.all = ["a", "c"]; await pause(SAVE_MS + 10); await w.next("save", "all").go();
+    w.edit("a"); w.del("b"); await pause(SAVE_MS + 10); await w.next("save", "all").go();
     const end = w.b.trashEnd(t, new Set()); await w.rest(); await end;
-    return [[off, "all:ac"], [before, J(["a", "b", "c"])], [shown(w), "all:a"]];
+    return [[off, "all:ac"], [before, J(["a", "b", "c"])], [shown(w), "all:a"], [w.sent.at(-1), ["all", "ab"]], [w.disk.all, ["a"]]];
   },
   async "a delete that fails after a switch: the item is back on the bar it was on, and on the one shown meanwhile"() {
     const w = world({ all: "abc", X: "xby" });
-    const t = await w.b.trashStart(new Set(["b"])); w.edit("ac"); // an edit now saves the bar without b
+    const t = await w.b.trashStart(new Set(["b"])); w.edit("ac"); // an edit while b is off it
     void w.pick("X"); await w.rest(); const mid = shown(w);
     w.edit("yx"); await w.rest(); // X's too
     const end = w.b.trashEnd(t, new Set(["b"])); await w.rest(); await end; await w.rest();
@@ -212,7 +224,7 @@ const CASES = {
   async "a delete whose request failed: the items are back at once, in their places around an edit made meanwhile, and saved"() {
     const w = world({ all: "abcd" });
     const t = await w.b.trashStart(new Set(["b"])), off = shown(w);
-    w.edit("ac"); await pause(SAVE_MS + 10); await w.next("save", "all").go(); // the bar without b, d taken off
+    w.edit("ac"); await pause(SAVE_MS + 10); await w.next("save", "all").go(); // d taken off while b is
     const end = w.b.trashFailed(t, async () => new Set("abc")), back = shown(w); await w.rest(); await end; await w.rest();
     return [[off, "all:acd"], [back, "all:abc"], [shown(w), "all:abc"], [w.disk.all, ["a", "b", "c"]]];
   },
@@ -255,6 +267,63 @@ const CASES = {
     w.lib("abcxy"); await w.rest(); await end; await w.rest(); const all = shown(w);
     void w.pick("X"); await w.rest();
     return [[all, "all:ac"], [shown(w), "X:xy"], [w.sent, []], [w.disk, { all: ["a", "c"], X: ["x", "y"] }]];
+  },
+  // ---- one item deleted twice
+  async "deleted, undone before that delete's answer, the bar edited, deleted and undone again: it is on the bar, whatever the late answer says"() {
+    const out = [];
+    for (const of of ["all", "X"]) for (const lost of [false, true]) {
+      const w = world({ all: "abc", X: "abc" }); if (of === "X") { void w.pick("X"); await w.rest(); }
+      const t = await w.b.trashStart(new Set(["b"])); w.del("b");
+      const u = w.undo("b"); await w.rest(); await u; const back = shown(w);
+      w.edit([...w.on.videoPaths, "d"]); await w.rest();
+      await w.gone("b"); const off = shown(w);
+      const u2 = w.undo("b"); await w.rest(); await u2;
+      const end = lost ? w.b.trashFailed(t, async () => new Set("abcd")) : w.b.trashEnd(t, new Set()); await w.rest(); await end; await w.rest();
+      out.push([back, `${of}:abc`], [off, `${of}:acd`], [shown(w), `${of}:abcd`], [[...w.disk[of]].join(""), "abcd"]);
+    }
+    return out;
+  },
+  async "deleted again after an edit, while its first delete is still to fail, and undone: it is on every bar it was on"() {
+    const w = world({ all: "abc", X: "xby" }), t = await w.b.trashStart(new Set(["b"]));
+    w.edit("acd"); void w.pick("X"); await w.rest(); w.edit("xyz"); await w.rest();
+    await w.gone("b"); const off = J(Object.values(w.disk).map((l) => [...l].join("")));
+    const u = w.undo("b"); await w.rest(); await u;
+    const end = w.b.trashFailed(t, async () => new Set("abcdxyz")); await w.rest(); await end; await w.rest();
+    return [[off, J(["acd", "xyz"])], [shown(w), "X:xbyz"], [Object.values(w.disk).map((l) => [...l].join("")), ["abcd", "xbyz"]]];
+  },
+  async "deleted again while its first delete fails: it stays off the bar until the second ends, which alone says whether it is back"() {
+    const out = [];
+    for (const lost of [false, true]) for (const second of ["goes", "stays"]) {
+      const w = world({ all: "abc" }), set = new Set(["b"]);
+      const t1 = await w.b.trashStart(set), t2 = await w.b.trashStart(set); w.seen.length = 0;
+      const e1 = lost ? w.b.trashFailed(t1, async () => new Set("abc")) : w.b.trashEnd(t1, set); await w.rest(); await e1; await w.rest();
+      const mid = shown(w), flashed = w.seen.some((l) => l.includes("b"));
+      if (second === "goes") w.del("b");
+      const e2 = w.b.trashEnd(t2, second === "goes" ? new Set() : set); await w.rest(); await e2; await w.rest(); const last = shown(w);
+      if (second === "goes") { const u = w.undo("b"); await w.rest(); await u; }
+      out.push([mid, "all:ac"], [flashed, false], [last, second === "goes" ? "all:ac" : "all:abc"], [shown(w), "all:abc"], [[...w.disk.all].join(""), "abc"]);
+    }
+    return out;
+  },
+  async "…the second one failing first: it is back once the first has failed too"() {
+    const w = world({ all: "abc" }), set = new Set(["b"]);
+    const t1 = await w.b.trashStart(set), t2 = await w.b.trashStart(set);
+    const e2 = w.b.trashEnd(t2, set); await w.rest(); await e2; await w.rest(); const mid = shown(w);
+    const e1 = w.b.trashFailed(t1, async () => new Set("abc")); await w.rest(); await e1; await w.rest();
+    return [[mid, "all:ac"], [shown(w), "all:abc"], [[...w.disk.all].join(""), "abc"]];
+  },
+  async "an edit made while the Undo is answered keeps what it brings back"() {
+    const w = world({ all: "abc" }); await w.gone("b");
+    let go; const u = w.undo("b", new Promise((ok) => { go = ok; })); await tick();
+    w.edit("acd"); await w.rest(); const mid = [...w.disk.all].join(""); go(); await w.rest(); await u; await w.rest();
+    return [[mid, "acd"], [shown(w), "all:abcd"], [[...w.disk.all].join(""), "abcd"]];
+  },
+  async "one restored from the trash's list, taken off the bar, then deleted and undone: the Undo doesn't put it on the bar again"() {
+    const w = world({ all: "abc" }); await w.gone("b");
+    w.undel("b"); w.b.restored?.(["b"]); void w.b.sync(); await w.rest(); const back = shown(w);
+    w.edit("ac"); await w.rest(); await w.gone("b"); w.seen.length = 0;
+    const u = w.undo("b"); await w.rest(); await u; await w.rest();
+    return [[back, "all:abc"], [w.seen.some((l) => l.includes("b")), false], [shown(w), "all:ac"], [[...w.disk.all].join(""), "ac"]];
   },
   async "a delete that went through: every bar as the backend left it, nothing saved over it"() {
     const w = world({ all: "abc", X: "xby" });

@@ -1,4 +1,4 @@
-import { afterFailedTrash } from "./trashKeep.ts";
+import { afterFailedTrash, keepFailed } from "./trashKeep.ts";
 import type { PlaylistSettings } from "../api/client.ts";
 
 // Whose playlist the bar shows, and every read and save of it. "all" or a screen's id: each screen with its own wallpaper has a
@@ -59,7 +59,12 @@ export function playlistBars(host: BarHost, saveMs = 200, retry = { first: 1000,
   let loading: { of: string; done: Promise<void> } | null = null;
   const trashes = new Set<Trash>();
   let deletes = 0;
-  const went = new Map<string, number>(); // the newest delete each item went with
+  // The newest delete of an item that is settled: it went with it, or an Undo asked after it brought it back. That one and
+  // every older one have no say about the item any more, however late they answer
+  const over = new Map<string, number>();
+  const settle = (p: string, n: number) => { over.set(p, Math.max(n, over.get(p) ?? 0)); };
+  const holds = (t: Trash, p: string) => t.gone.has(p) && (over.get(p) ?? 0) < t.n;
+  const took = new Map<string, Trash>(); // the delete each item went with, for its places on the bars once an Undo brings it back
 
   function changed(of: string, items: boolean) { const t = track(of); t.edits++; if (items) t.itemEdits++; }
   let retryTimer: ReturnType<typeof setTimeout> | undefined, wait = retry.first; // runs only while a failed save is kept
@@ -109,7 +114,12 @@ export function playlistBars(host: BarHost, saveMs = 200, retry = { first: 1000,
     if (timer === undefined) return;
     clearTimeout(timer); timer = undefined;
     const { of, videoPaths, settings, name } = host.shown();
-    send(of, { videoPaths, settings, name });
+    // what a delete under way took off it is saved too, where it was: whether it goes is the backend's to say, which leaves
+    // out what is in its trash and keeps that place for the Undo. Saved without it, an item that stays or that an Undo has
+    // already brought back would be off the playlist for good
+    let whole = videoPaths;
+    for (const t of trashes) whole = placed(t, of, whole, new Set([...t.gone].filter((p) => holds(t, p))));
+    send(of, { videoPaths: whole, settings, name });
   }
   // the shown bar was changed in the store: saved once the edits pause. `items` false: only its settings or name
   function edited(items = true) { changed(host.shown().of, items); clearTimeout(timer); timer = setTimeout(flush, saveMs); }
@@ -137,9 +147,15 @@ export function playlistBars(host: BarHost, saveMs = 200, retry = { first: 1000,
     return { of, n, edits, itemEdits, bar: kept ? { ...(bar ?? { videoPaths: [], settings: null, name: null }), ...kept } : bar };
   }
   function without(t: Trash, of: string, paths: string[], name: string | null) {
-    if (!paths.some((p) => t.gone.has(p))) return paths;
-    if (!t.bars.has(of)) t.bars.set(of, { before: paths, name: name || "", loads: track(of).loads });
-    return paths.filter((p) => !t.gone.has(p));
+    if (!paths.some((p) => holds(t, p))) return paths;
+    const { loads } = track(of);
+    if (t.bars.get(of)?.loads !== loads) t.bars.set(of, { before: paths, name: name || "", loads });
+    return paths.filter((p) => !holds(t, p));
+  }
+  // `paths` with these items where `t` took them off `of`'s bar, unless another playlist was loaded into it since
+  function placed(t: Trash, of: string, paths: string[], items: ReadonlySet<string>) {
+    const b = t.bars.get(of);
+    return b && b.loads === track(of).loads ? keepFailed(b.before, paths, items) : paths;
   }
   // false: some of it is older than an edit made since, so the bar has to be read again
   function take(a: Answer): boolean {
@@ -212,15 +228,31 @@ export function playlistBars(host: BarHost, saveMs = 200, retry = { first: 1000,
     await allSettled();
     return t;
   }
+  // What a delete that failed puts back: not what was deleted again or undone since, nor what another delete still under way
+  // holds. That one gets the places instead: it never saw the items on the bars, and puts them back should it fail too
+  function stayed(t: Trash, failed: ReadonlySet<string>): Set<string> {
+    const back = new Set([...failed].filter((p) => holds(t, p)));
+    for (const x of trashes) {
+      const theirs = new Set([...back].filter((p) => x !== t && holds(x, p)));
+      if (!theirs.size) continue;
+      for (const [of, b] of t.bars) {
+        const own = x.bars.get(of);
+        if (!own || own.loads < b.loads) x.bars.set(of, { ...b });
+        else if (own.loads === b.loads) own.before = keepFailed(b.before, own.before, theirs);
+      }
+      for (const p of theirs) back.delete(p);
+    }
+    return back;
+  }
   // …its request failed: its items are back on the shown bar at once, around what was edited since, until `trashEnd` knows which
   // did go
   function trashBack(t: Trash) {
     trashes.delete(t);
-    const s = host.shown(), b = t.bars.get(s.of), r = b && afterFailedTrash(b.before, s.videoPaths, t.gone, track(s.of).loads === b.loads);
+    const back = stayed(t, t.gone), s = host.shown(), b = t.bars.get(s.of), r = b && afterFailedTrash(b.before, s.videoPaths, back, track(s.of).loads === b.loads);
     if (r?.save) { host.show({ ...s, videoPaths: r.bar }); edited(); }
   }
   // …and once `library` says what it holds, `trashEnd` with those. That read may be as old as the request's failure: an Undo or
-  // another delete of the same item since is newer, so it says what may go back (`went`), never what to take off
+  // another delete of the same item since is newer, so it says what may go back (`stayed`), never what to take off
   async function trashFailed(t: Trash, library: () => Promise<ReadonlySet<string>>) {
     trashBack(t);
     if (!t.gone.size) return;
@@ -229,30 +261,54 @@ export function playlistBars(host: BarHost, saveMs = 200, retry = { first: 1000,
   }
   // …and it is done: the backend's bar, with the items that stayed in the library back in every bar they were taken off
   async function trashEnd(t: Trash, failed: ReadonlySet<string>) {
-    // an edit still unsaved may hold what went. (Not after a failed request: its library read may be older than an Undo)
-    const stays = (b: Partial<Bar> | null) => (b?.videoPaths ? { ...b, videoPaths: b.videoPaths.filter((p) => !t.gone.has(p) || failed.has(p)) } : b);
+    // an edit still unsaved may hold what went, unless it is back since. (Not after a failed request: its library read may be
+    // older than an Undo)
+    const stays = (b: Partial<Bar> | null) => (b?.videoPaths ? { ...b, videoPaths: b.videoPaths.filter((p) => !holds(t, p) || failed.has(p)) } : b);
     for (const x of tracks.values()) { x.out = stays(x.out); x.due = stays(x.due); }
     await ended(t, failed);
   }
   async function ended(t: Trash, failed: ReadonlySet<string>) {
     trashes.delete(t);
-    for (const p of t.gone) if (!failed.has(p)) went.set(p, Math.max(t.n, went.get(p) ?? 0));
+    for (const p of t.gone) if (!failed.has(p)) { if (holds(t, p) && t.bars.size) took.set(p, t); settle(p, t.n); }
     await sync();
-    if (!failed.size) return;
+    if (!stayed(t, failed).size) return;
     for (const [of, b] of t.bars) {
       let now: Bar | null = host.shown().of === of ? host.shown() : (await ask(of).catch(() => null))?.bar ?? null;
       const shown = host.shown().of === of;
       if (shown) now = host.shown(); // picked while it was read
       if (!now) continue;
-      // one deleted again since is that delete's: `failed` may be older than it
-      const stayed = new Set([...failed].filter((p) => (went.get(p) ?? 0) < t.n));
-      const r = afterFailedTrash(b.before, now.videoPaths, stayed, track(of).loads === b.loads && (shown || (now.name || "") === b.name));
+      // asked anew: `failed` may be older than another delete or an Undo by now
+      const r = afterFailedTrash(b.before, now.videoPaths, stayed(t, failed), track(of).loads === b.loads && (shown || (now.name || "") === b.name));
       if (!r.save) continue;
       if (shown) { host.show({ ...host.shown(), videoPaths: r.bar }); edited(); continue; }
       changed(of, true); send(of, { videoPaths: r.bar });
       if (host.target() === of) void sync();
     }
   }
+  // An Undo, once every bar's saves are in (it throws as `saved` does). What it brought back is no longer any delete's that was
+  // asked before it, one whose answer is still on its way too, and is on the shown bar again at once: an edit made before the
+  // bar is read again (`sync`, the caller's) would be saved without it
+  async function undo<R extends { kind?: string; paths?: string[] }>(post: () => Promise<R>): Promise<R> {
+    await saved();
+    const n = deletes, { of } = host.shown(), { itemEdits } = track(of);
+    const r = await post();
+    if (r.kind === "screens") return r; // its `paths` never left the library
+    const s = host.shown();
+    let videoPaths = s.videoPaths;
+    for (const p of r.paths ?? []) {
+      const under = [...trashes], went = took.get(p);
+      if ((over.get(p) ?? 0) > n || under.some((t) => t.n > n && t.gone.has(p))) continue; // deleted again since it was asked
+      for (const t of went ? [...under, went] : under) if (t.gone.has(p)) videoPaths = placed(t, s.of, videoPaths, new Set([p]));
+      took.delete(p); settle(p, n);
+    }
+    if (videoPaths.length !== s.videoPaths.length) {
+      host.show({ ...s, videoPaths });
+      if (s.of === of && track(of).itemEdits !== itemEdits) edited(); // one made meanwhile may be saved without it already
+    }
+    return r;
+  }
+  // The backend brought these back from the trash's list, each onto the bars it chose: their delete's places here are no Undo's any more
+  function restored(paths: string[]) { for (const p of paths) took.delete(p); }
 
-  return { edited, saved, ask, bring, follow, sync, put, here, name, barFor, trashStart, trashFailed, trashEnd };
+  return { edited, saved, ask, bring, follow, sync, put, here, name, barFor, trashStart, trashFailed, trashEnd, undo, restored };
 }
