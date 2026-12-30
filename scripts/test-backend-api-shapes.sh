@@ -137,9 +137,11 @@ mutant client.ts "jpost(\"/library/volume\", { path, intValue, place } satisfies
 mutant client.ts "speedOverride: number | null;" "speedOverride: string | null;" '"speedOverride"'
 mutant client.ts "inSteamTodo: boolean;" "inTodo: boolean;" '"inTodo"'
 mutant backend.gen.ts "  autoNext?: boolean;" "  autoGo?: boolean;" '"autoNext"'
+mutant client.ts "notApplied?: string" "notPlayed?: string" '"notPlayed"'
 mutant events.ts "usedMib: number;" "usedMiB: number;" 'scene-vram-stopped.usedMiB'
 mutant backend.gen.ts $'export interface EventsPauseChanged {\n  paused?: boolean;' \
   $'export interface EventsPauseChanged {\n  isPaused?: boolean;' 'pause-changed.paused'
+mutant backend.gen.ts $'export interface ClipStoreQualitiesAnswer {\n  qualities?:' $'export interface ClipStoreQualitiesAnswer {\n  levels?:' '"qualities"'
 mutant backend.gen.ts "  keeps?: Record<string, boolean>;" "  held?: Record<string, boolean>;" '"keeps"'
 mkdir -p "$T/cs"
 echo 'EventBus.Broadcast("pause-changed", new { paused = true });' > "$T/cs/a.cs"

@@ -7,6 +7,7 @@ using System.Net;
 using System.Net.Http;
 using System.Net.WebSockets;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -212,7 +213,7 @@ public static class ServerHost
         try { item = await AppOps.DownloadAsync(detail, result.ThumbnailUrl, result.PageUrl, ct, result.AnimatedThumbnailUrl, oneOff,
             src.Library); }
         // Skip / Stop in the Steam to-do: not a failure — the card leaves its download with "Skipped" (.claude/rules/backend/sources-steam.md § Workshop downloads)
-        catch (WorkshopDownloader.SkippedException e) { return Results.Json(new { skipped = true, message = e.Message }); }
+        catch (WorkshopDownloader.SkippedException e) { return Results.Json(new ImportedAnswer(Skipped: true, Message: e.Message)); }
         if (apply)
         {
             // a preset plays once its base scene is here: wait for the base fetch its download started (the base's own
@@ -227,7 +228,7 @@ public static class ServerHost
             IResult NotApplied(string why)
             {
                 var o = JsonSerializer.SerializeToNode(item, new JsonSerializerOptions(JsonSerializerDefaults.Web))!.AsObject();
-                o["notApplied"] = why;
+                o[EventBus.Wire(nameof(ImportedAnswer.NotApplied))] = why;
                 return Results.Json(o);
             }
             if (PlayerHelper.UnplayableReason(item.VideoPath) is string why) return NotApplied(why);
@@ -600,7 +601,7 @@ public static class ServerHost
         // ({ids: [...]} → what each freed and still holds; an unknown or no id → 400, nothing deleted).
         app.MapGet("/cache/size", () =>
         {
-            return Results.Json(new { categories = AppOps.CacheCategories.Select(AppOps.SizeOf).ToList() });
+            return Results.Json(new CacheSizesAnswer(AppOps.CacheCategories.Select(AppOps.SizeOf).ToList()));
         });
         app.MapPost("/cache/clear", (CacheClearReq? r) =>
         {
@@ -609,7 +610,7 @@ public static class ServerHost
             var unknown = ids.Where(id => AppOps.CacheCategoryOf(id) == null).ToList();
             if (unknown.Count > 0) return Results.Json(new { error = $"unknown cache: {string.Join(", ", unknown)}" }, statusCode: 400);
             var done = AppOps.ClearCaches(ids.Distinct().Select(id => AppOps.CacheCategoryOf(id)!));
-            return Results.Json(new { categories = done, freedBytes = done.Sum(c => c.FreedBytes), count = done.Sum(c => c.Count) });
+            return Results.Json(new CacheClearedAnswer(done, done.Sum(c => c.FreedBytes), done.Sum(c => c.Count)));
         });
         // PATCH semantics: the body's keys over the saved settings, the rest kept (SettingsService.Patch —
         // the UI posts its whole copy, a script or agent may post just {"Volume": 50}); a bad value → 400.
@@ -679,7 +680,7 @@ public static class ServerHost
         app.MapGet("/player-engine", () => Results.Json(Liascape.Player.PlayerStatus.Status()));
         // API: which features can't work here because a build piece / runtime tool is missing (FeatureHealth) — the
         // Settings page's warning icons (one quick player hello; CLI checks cached 30 s).
-        app.MapGet("/health/features", () => Results.Json(new { features = FeatureHealth.Report(SettingsService.Load()) }));
+        app.MapGet("/health/features", () => Results.Json(new FeaturesAnswer(FeatureHealth.Report(SettingsService.Load()))));
         // API: "Start with your desktop" — whether this session runs autostart entries, the line for the compositor's config
         // when it doesn't, and the entry as it is after making it match the setting (Autostart.Sync)
         app.MapGet("/autostart", () => Results.Json(Autostart.Sync(SettingsService.Load())));
@@ -759,9 +760,9 @@ public static class ServerHost
             return Results.Ok();
         });
         // the sidebar's "Clear" on a crashed scene's chip → playable again (AppOps.ClearCrash). Guard: scripts/test-item-actions.sh § crash
-        app.MapPost("/library/clear-crash", (PathReq r) => Results.Json(new { cleared = AppOps.ClearCrash(r.Path) }));
+        app.MapPost("/library/clear-crash", (PathReq r) => Results.Json(new CrashClearedAnswer(AppOps.ClearCrash(r.Path))));
         // Settings → Housekeeping's "Clear crash marks": every mark at once (AppOps.ClearAllCrashes). Guard: scripts/test-item-actions.sh § crash
-        app.MapPost("/library/clear-crash-all", () => Results.Json(new { cleared = AppOps.ClearAllCrashes() }));
+        app.MapPost("/library/clear-crash-all", () => Results.Json(new CrashesClearedAnswer(AppOps.ClearAllCrashes())));
         // the sidebar's Redownload of a Workshop item Steam left unfinished (Web/RedownloadOps.cs): {done, openedInSteam, message};
         // 400 {error} = refused before anything reached Steam, 409 {error} = a step failed after. Guard: test-item-actions.sh § incomplete
         app.MapPost("/library/redownload", async (PathReq r, HttpContext ctx) =>
@@ -787,13 +788,13 @@ public static class ServerHost
             ScenePrewarmOps.Paths(added, "sync");
             LibraryFactsOps.Kick("sync");
             PreviewBackfill.Kick("sync");
-            return Results.Json(new { added });
+            return Results.Json(new SyncedAnswer(added));
         });
         // a scene's offline loudness estimate (Settings → Sound → "Pre-measure scenes"; .claude/rules/backend/api.md § Scene loudness queue):
         // queue {paths?: [...] (none = every scene), force?: recalculate what's already estimated} → {queued}
         app.MapPost("/library/scene-loudness/estimate", (SceneLoudnessReq? r) =>
-            Results.Json(new { queued = SceneLoudnessOps.Enqueue(r?.Paths is { Count: > 0 } p ? p : null, r?.Force == true, "request") }));
-        app.MapPost("/library/scene-loudness/cancel", () => Results.Json(new { cancelled = SceneLoudnessOps.Cancel() }));
+            Results.Json(new QueuedAnswer(SceneLoudnessOps.Enqueue(r?.Paths is { Count: > 0 } p ? p : null, r?.Force == true, "request"))));
+        app.MapPost("/library/scene-loudness/cancel", () => Results.Json(new CancelledAnswer(SceneLoudnessOps.Cancel())));
         app.MapGet("/library/scene-loudness/status", () => Results.Json(SceneLoudnessOps.Status()));
 
         // ---- trash / undo (soft delete) ---------------------------------------------------
@@ -876,7 +877,7 @@ public static class ServerHost
         });
         app.MapGet("/library/undo-depth", () => Results.Json(AppOps.UndoDepth()));
         app.MapGet("/library/duration", async (string path, HttpContext ctx) => ApiSecurity.MediaAllowed(path)
-            ? Results.Json(new { seconds = await AppOps.GetDurationSecondsAsync(path, ctx.RequestAborted) }) : Results.Json(new { error = "not a library path" }, statusCode: 403));
+            ? Results.Json(new DurationAnswer(await AppOps.GetDurationSecondsAsync(path, ctx.RequestAborted))) : Results.Json(new { error = "not a library path" }, statusCode: 403));
 
         // ---- download (web sources) --------------------------------------------------------
         app.MapPost("/download", (DownloadReq r, HttpContext ctx) => DownloadResultAsync(r.Source, r.Result, r.Apply, r.Screen, r.OneOff, ctx.RequestAborted));
@@ -1216,7 +1217,7 @@ public static class ServerHost
         // A video preview clip (Web/ClipStore.cs): its info for a card's box, or a clip's bytes. ClipStore checks every parameter.
         app.MapGet("/clip", (HttpContext ctx, string? path) => ClipStore.Handle(ctx, path));
         // What each preview quality costs (fps, MB per wallpaper): the caption under Settings' card preview.
-        app.MapGet("/clip/qualities", () => Results.Json(new { qualities = ClipStore.Qualities() }));
+        app.MapGet("/clip/qualities", () => Results.Json(new ClipStore.QualitiesAnswer(ClipStore.Qualities())));
         // the page's cards: which are on screen, the sidebar's item, the Library's order, a card's box in device px — the
         // order the previews are made ahead of their cards in (Web/PreviewBackfill.cs)
         app.MapPost("/previews/seen", (PreviewBackfill.SeenBody body) => { PreviewBackfill.Seen(body); return Results.Ok(); });
@@ -1418,6 +1419,25 @@ public static class ServerHost
     // `Error` null = done: the one refusal answered with 200 (the to-do stays as it was and its panel says why)
     [ApiShape] public sealed record UseSteamAppAnswer(string? Error);
     [ApiShape] public sealed record QueueAnswer(List<string> Pending, bool HasPending);
+
+    // the library's and Settings' own small answers
+    [ApiShape] public sealed record QueuedAnswer(int Queued);
+    [ApiShape] public sealed record CancelledAnswer(bool Cancelled);
+    [ApiShape] public sealed record SyncedAnswer(List<string> Added);
+    [ApiShape] public sealed record DurationAnswer(double Seconds);
+    [ApiShape] public sealed record CrashClearedAnswer(bool Cleared);
+    [ApiShape] public sealed record CrashesClearedAnswer(int Cleared);
+    [ApiShape] public sealed record FeaturesAnswer(List<FeatureHealth.Feature> Features);
+    [ApiShape] public sealed record CacheSizesAnswer(List<AppOps.CacheSize> Categories);
+    [ApiShape] public sealed record CacheClearedAnswer(List<AppOps.CacheCleared> Categories, long FreedBytes, int Count);
+    // POST /download, /library/import-link: what they answer instead of the item (skipped in the Steam to-do: `Message`; a link
+    // the library already has: `Title`), or beside its fields (`NotApplied`: why it isn't playing)
+    [ApiShape] public sealed record ImportedAnswer(
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Skipped = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Message = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? NotApplied = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Already = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Title = null);
 
     // ---- request DTOs --------------------------------------------------------------------
     [ApiShape] public record BrowseReq(int Source, int Page, string? Query, WorkshopFilter? Filter, WorkshopList? List = null, BrowseSort? Sort = null);

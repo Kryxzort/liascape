@@ -1344,8 +1344,7 @@ export const useStore = create<State>((set, get) => ({
     set({ downloads: { ...get().downloads, [w.pageUrl]: 0 } });
     try {
       const item = await api.download(source, w, apply, target, ctrl.signal, oneOff);
-      if ("skipped" in item && item.skipped) return; // the Steam to-do's Skip / Stop
-      if ("error" in item && item.error) { failed(item.error); return; }
+      if (item.skipped) return; // the Steam to-do's Skip / Stop
       await get().loadLibrary();
       // downloaded but not played: a preset still without its base, or a screen that refuses it (no scenes there, unplugged
       // since the click): with why. Guard: probe-screens screens:apply:refused

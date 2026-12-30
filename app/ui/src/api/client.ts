@@ -52,10 +52,11 @@ export async function clipInfo(path: string, w: number, h: number, q: ClipQualit
 // API: each quality's fps cap and its disk cost per wallpaper (MB: the store's median full clip, else a typical one) — the
 // backend's own table (/clip/qualities), for Settings' card preview caption
 export type ClipQualityInfo = { name: ClipQuality; fps: number; mb: number; measured: boolean };
+export type ClipQualities = { qualities: ClipQualityInfo[] };
 // one cache Settings → Housekeeping can clear (AppOps.CacheCategories): what a clear would free now, and after one what it freed
 export type CacheSize = { id: string; bytes: number; count: number };
 export type CacheCleared = CacheSize & { freedBytes: number };
-export const clipQualities = () => jget<{ qualities: ClipQualityInfo[] }>("/clip/qualities").then((r) => r.qualities);
+export const clipQualities = () => jget<ClipQualities>("/clip/qualities").then((r) => r.qualities);
 export const clipFile = (path: string, v: string) => withToken(`${MEDIA}/clip?path=${encodeURIComponent(path)}&v=${encodeURIComponent(v)}`);
 // API: the app went inactive with these clip boxes last seen off screen (the backend shrinks a clip 2x wider than needed),
 // or came back (idle false)
@@ -513,7 +514,7 @@ export const api = {
     // `skipped`: the user skipped / stopped it in the Steam to-do — not a failure. `notApplied`: downloaded, but a preset
     // that still can't play (its base scene didn't come), or what `screen` ("all" or a screen's id) refuses: the reason,
     // nothing applied
-    jpost<LibraryItem & { error?: string; skipped?: boolean; message?: string; notApplied?: string }>("/download", { source, result, apply, screen, oneOff } satisfies B.ServerHostDownloadReq, signal),
+    jpost<LibraryItem & { skipped?: boolean; message?: string; notApplied?: string }>("/download", { source, result, apply, screen, oneOff } satisfies B.ServerHostDownloadReq, signal),
   transitions: () => jget<TransitionEffect[]>("/transitions"),
   // cache-bust frag/vert: the GLSL is regenerated during dev, and a stale Electron HTTP-cache
   // entry would replay an old (possibly broken) shader. Tiny text, fetched once per picker open.

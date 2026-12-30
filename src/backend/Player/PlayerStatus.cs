@@ -35,21 +35,16 @@ public static class PlayerStatus
     public static bool ScenesPlayableFor(bool allowScenes, Func<bool> liascapeScenes) => allowScenes && liascapeScenes();
 
     // `/player-engine.scenes`: can a scene play now, and if not, why (the first condition that fails).
-    public static object SceneStatus(AppSettings s)
+    public static ScenesAnswer SceneStatus(AppSettings s)
     {
         var (ok, why, assets) = LiascapePlayerClient.Shared.SceneStatus(withAssets: true);
-        return new
-        {
-            available = ok && s.AllowScenes,
-            reason = !s.AllowScenes ? SceneSupportOff : why,
-            assets_dir = assets,
-        };
+        return new(ok && s.AllowScenes, !s.AllowScenes ? SceneSupportOff : why, assets);
     }
 
     // `/player-engine.vram`: is the player's low-VRAM rule holding the wallpaper now (`player.vram_low_active` — paused,
     // and in `stop` mode its GPU memory freed; NOT a user pause: `player.paused` stays as the user left it), under which
     // mode. `low_active` null = no player answering.
-    public static object VramStatus(AppSettings s)
+    public static VramAnswer VramStatus(AppSettings s)
     {
         bool? low = null;
         var c = LiascapePlayerClient.Shared;
@@ -59,7 +54,7 @@ public static class PlayerStatus
         if (_vramTotal == null) NoteVramTotal(c.Health().Health); // a card's total doesn't change while it runs
         // API: Settings' "Video memory cap (MiB)" takes `total_mib` as its max (65536 while unknown) and says why
         // a larger saved cap holds at it
-        return new { low_active = low, mode = s.VramLowMode, total_mib = _vramTotal };
+        return new(low, s.VramLowMode, _vramTotal);
     }
 
     // The card's total VRAM (MiB), from the player's `health.vram.total_mib` (its VRAM probe: NVML, else AMD's
@@ -172,18 +167,16 @@ public static class PlayerStatus
 
     // GET /player-engine: whether liascape-player can run (+ why not), what runs, scene and VRAM status. Resolves the
     // binary afresh: one that appeared since (a rebuild, a store path after boot) shows here, and the next switch starts it.
-    public static object Status()
+    public static Answer Status()
     {
         var s = SettingsService.Load();
         var bin = ResolveBinary(fresh: true);
-        return new
-        {
-            available = bin != null,
-            binary = bin,
-            running = LiascapePlayerClient.Shared.RunningInfo(),
-            scenes = SceneStatus(s),
-            vram = VramStatus(s),
-            reason = bin == null ? UnavailableReason : LiascapePlayerClient.Shared.LastError,
-        };
+        return new(bin != null, bin, LiascapePlayerClient.Shared.RunningInfo(), SceneStatus(s), VramStatus(s),
+            bin == null ? UnavailableReason : LiascapePlayerClient.Shared.LastError);
     }
+
+    // `Running` (LiascapePlayerClient.RunningInfo) no page reads; the two inner ones' names are the wire's, snake_case
+    [Liascape.Web.ApiShape] public sealed record Answer(bool Available, string? Binary, object? Running, ScenesAnswer Scenes, VramAnswer Vram, string? Reason);
+    public sealed record ScenesAnswer(bool available, string? reason, string? assets_dir);
+    public sealed record VramAnswer(bool? low_active, string mode, int? total_mib);
 }

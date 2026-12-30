@@ -195,7 +195,7 @@ public static class ClipStore
         w = Math.Clamp(w, 16, 8192); h = Math.Clamp(h, 16, 8192);
         var r = await Info(path!, w, h, q, qs["exact"].FirstOrDefault() == "1");
         // q: the quality the named clip was made at (a higher one than asked can serve; a lower one while pending is being raised)
-        if (info) return Results.Json(new { v = r.V, full = r.Full, pending = r.Pending, q = r.V == null ? null : QUALITY[r.Q].Name });
+        if (info) return Results.Json(new InfoAnswer(r.V, r.Full, r.Pending, r.V == null ? null : QUALITY[r.Q].Name));
         if (r.V == null) return Results.StatusCode(502);
         var f2 = Path.Combine(Dir, r.V + ".mp4");
         return File.Exists(f2) ? Bytes(ctx.Request, f2) : Results.StatusCode(502);
@@ -203,6 +203,7 @@ public static class ClipStore
 
     private static void Touch(string file) { try { File.SetLastAccessTimeUtc(file, DateTime.UtcNow); } catch { } }
 
+    [ApiShape] public sealed record InfoAnswer(string? V, bool Full, bool Pending, string? Q);
     private sealed record InfoResult(string? V, bool Full, bool Pending, int Q = 0);
     private static async Task<InfoResult> Info(string path, int boxW, int boxH, int q, bool exact)
     {
@@ -257,6 +258,7 @@ public static class ClipStore
     // ---- GET /clip/qualities: what each quality costs, for Settings' card preview caption -------------------------------
     // fps: the encoder's cap; mb: the median full clip of that quality in this store (`measured`), else TypicalMb
     public sealed record QualityInfo(string Name, int Fps, double Mb, bool Measured);
+    [ApiShape] public sealed record QualitiesAnswer(List<QualityInfo> Qualities);
     public static List<QualityInfo> Qualities()
     {
         var sizes = new List<long>[QUALITY.Length];

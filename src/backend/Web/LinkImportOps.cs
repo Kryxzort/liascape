@@ -47,7 +47,7 @@ public static class LinkImportOps
         try { plan = await PlanAsync(text, look: false, ct); }
         catch (DownloadHelper.LinkRefused e) { return Refused(e.Message); }
         var shown = plan.Shown;
-        if (shown.InLibrary) return Results.Json(new { already = true, title = shown.Title });
+        if (shown.InLibrary) return Results.Json(new ServerHost.ImportedAnswer(Already: true, Title: shown.Title));
         Console.WriteLine($"link: importing a {shown.Kind} link ({Host(shown.Id)})");
         Begin();
         try

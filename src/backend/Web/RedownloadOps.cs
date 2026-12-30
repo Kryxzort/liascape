@@ -27,7 +27,7 @@ public static class RedownloadOps
     public sealed class Refused(string message) : Exception(message) { }
 
     /// Done = the item is whole again; OpenedInSteam = its page waits in the Steam app (the to-do); Message = the status bar's.
-    public sealed record Result(bool Done, bool OpenedInSteam, string Message);
+    [ApiShape] public sealed record Result(bool Done, bool OpenedInSteam, string Message);
 
     /// The status after the page step: what the user does there.
     public const string OpenedForRedownload = "Opened in Steam: unsubscribe and subscribe again there to download it again";

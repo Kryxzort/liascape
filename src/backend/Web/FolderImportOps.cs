@@ -79,7 +79,7 @@ public static class FolderImportOps
     // scanned: a ticked preset's base scene is looked for there (only a root holding a ticked path). The dialog sends what
     // the user left unticked as `skip` whether or not it watches, and a preset never brings one of those as its base: the
     // user's untick wins, the preset then needs its base scene. Returns how many it queued.
-    public static object ImportFound(ImportFoundReq r)
+    public static ServerHost.QueuedAnswer ImportFound(ImportFoundReq r)
     {
         var paths = (r.Paths ?? []).Select(Norm).OfType<string>().Distinct().ToList();
         string? watch = Norm(r.Watch);
@@ -87,9 +87,9 @@ public static class FolderImportOps
         var skip = (r.Skip ?? []).Select(Norm).OfType<string>().Distinct().ToList();
         var roots = (r.Roots ?? []).Select(Norm).OfType<string>()
             .Where(x => paths.Any(p => p == x || p.StartsWith(x.TrimEnd('/') + "/", StringComparison.Ordinal))).Distinct().ToList();
-        if (paths.Count == 0) { if (watch != null) SetWatched(watch, r.Copy, Under(watch, skip)); return new { queued = 0 }; }
+        if (paths.Count == 0) { if (watch != null) SetWatched(watch, r.Copy, Under(watch, skip)); return new(0); }
         Queue(PendingImports.Add(new(paths, r.Copy, watch, skip, roots)));
-        return new { queued = paths.Count };
+        return new(paths.Count);
     }
     private static List<string> Under(string root, List<string> paths) => paths.Where(x => x.StartsWith(root.TrimEnd('/') + "/", StringComparison.Ordinal)).ToList();
 
