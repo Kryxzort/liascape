@@ -935,8 +935,9 @@ public static class ServerHost
             return Results.Ok();
         });
         app.MapGet("/playlist/names", () => Results.Json(PlaylistService.ListNames()));
+        // API: `screen` = the bar whose list it is ("all" or a screen's id)
         // tray-changed: the tray's Playlists lists it (no page hears it: they read /playlist/names themselves)
-        app.MapPost("/playlist/save", (SavePlaylistReq r) => { PlaylistService.Save(r.Name, r.Playlist); EventBus.Broadcast("tray-changed", new { }); return Results.Ok(); });
+        app.MapPost("/playlist/save", (SavePlaylistReq r) => { AppOps.SavePlaylist(r.Name, r.Playlist, r.Screen == null ? null : TargetOf(r.Screen)); return Results.Ok(); });
         app.MapPost("/playlist/load", (NameReq r) => Results.Json(AppOps.LoadPlaylist(r.Name)));
         // delete (into the trash, Undo brings it back) and rename (409 when another playlist has the name): AppOps
         app.MapPost("/playlist/delete", (NameReq r) =>
@@ -1485,7 +1486,7 @@ public static class ServerHost
     [ApiShape] public record CodeReq(string? Code);
     // OneOff: a Workshop item's "Download without subscribing" (AppOps.DownloadAsync)
     [ApiShape] public record DownloadReq(int Source, WallpaperResult Result, bool Apply, bool OneOff = false, string? Screen = null);
-    [ApiShape] public record SavePlaylistReq(string Name, CustomPlaylist Playlist);
+    [ApiShape] public record SavePlaylistReq(string Name, CustomPlaylist Playlist, string? Screen = null);
     [ApiShape] public record NameReq(string Name);
     [ApiShape] public record RenamePlaylistReq(string Name, string NewName);
     // `screen`: a playback command on one screen (`--screen`); absent = the keybind reach. `session`: the compositor of the

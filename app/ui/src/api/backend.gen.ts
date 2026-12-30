@@ -922,6 +922,7 @@ export interface ServerHostRenamePlaylistReq {
 export interface ServerHostSavePlaylistReq {
   name?: string;
   playlist?: CustomPlaylist;
+  screen?: string | null;
 }
 export interface ServerHostSceneLoudnessReq {
   paths?: string[] | null;

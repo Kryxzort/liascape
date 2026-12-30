@@ -9,6 +9,9 @@
 #            the run that deleted them and after a restart, on All's bar and a screen's own; a bar whose wallpapers were all deleted,
 #            at once or one by one, gets them back one by one, each in its place, unless something else is on it by then; an Undo after such a restore puts the
 #            rest in their places too, and onto another bar by the number it had
+#  renamed:  a playlist renamed since the delete (once, twice, by another process, while the delete or the restore runs), an unnamed bar
+#            saved under a name, a deleted playlist brought back: the wallpaper returns to its place there; never to a new playlist
+#            under the old name, to a copy saved under another name or to another list saved since; All's bar and a screen's own
 #  undo:     in the run that deleted them: a restore takes the wallpaper out of the Undo step, whose Undo brings the rest alone; after
 #            an Undo the list is empty and a restore of the same is `gone`; a restored one deleted again is undone again
 #  copies:   one wallpaper deleted two and three times, each time another copy, restored in different orders, by this process or
@@ -269,6 +272,80 @@ for SCR in "" "?screen=s1"; do
   check "$L: another playlist that names one of the two deleted gets that one alone" "$(bar)" '["d","b"]'
 done
 SCR=""; stopbe; rm "$XDG_CONFIG_HOME/liascape/screens.json"; startbe; setbar "" a b c d
+
+echo "== renamed"
+echo '{"Screens":[{"Id":"s1","Name":"Screen 1"}],"NextId":2}' > "$XDG_CONFIG_HOME/liascape/screens.json"; stopbe; startbe
+# the page's requests: `saveas NAME KEY…` the shown bar saved under a name, which it has from then on; `saved` the same with no other
+# playlist left; `named OLD NEW`; `dropped NAME` a saved playlist deleted
+saveas() {
+  local n=$1; shift
+  post /playlist/save "$(jq -cn --arg n "$n" --arg s "$([ -n "$SCR" ] && echo s1 || echo all)" --arg l "$LIB" '{name: $n, screen: $s, playlist: {name: $n, settings: {}, videoPaths: [$ARGS.positional[] | $l + "/imported/" + . + "/" + . + ".mp4"]}}' --args "$@")" >/dev/null
+  setbar "$n" "$@"
+}
+saved() { private; rm -f "$D"/playlists/*.json; saveas "$@"; }
+named() { post /playlist/rename "{\"name\":\"$1\",\"newName\":\"$2\"}"; }
+dropped() { post /playlist/delete "{\"name\":\"$1\"}" >/dev/null; }
+barname() { get "/playlist/state$SCR" | jq -r '.name // "-"'; }
+listback() { post /library/trash/restore "$(trash | jq -c --arg n "$1" '{playlists: [.playlists[] | select(.name == $n) | .batch]}')" >/dev/null; }
+for SCR in "" "?screen=s1"; do
+  for w in "in the same run" restart; do
+    L="$([ -n "$SCR" ] && echo "a screen's own bar" || echo "All's bar"), $w"
+    saved Mine a b c; delete b; c=$(named Mine Yours); again "$w"; restore b >/dev/null
+    check "$L: its playlist renamed since: back in its place there" "$c $(barname) $(bar)" '200 Yours ["a","b","c"]'
+    saved Mine a b c d; delete b; delete a; named Mine Yours >/dev/null; delete c d; named Yours Third >/dev/null; again "$w"; onebyone c b d a
+    check "$L: renamed between the deletes and after them: each in its place" "$(barname) $(bar)" 'Third ["a","b","c","d"]'
+    saved Mine a b c; delete b; named Mine Yours >/dev/null; saveas Mine c d; again "$w"; restore b >/dev/null
+    check "$L: a new playlist under the old name gets nothing" "$(inlib imported/b) $(barname) $(bar)" 'yes Mine ["c","d"]'
+    saved Mine a b c; delete b; named Mine Yours >/dev/null; saveas Mine c d; again "$w"; setbar Yours a c; restore b >/dev/null
+    check "$L: …the renamed one does" "$(barname) $(bar)" 'Yours ["a","b","c"]'
+    saved Other d; setbar "" a b c; delete b; saveas Fresh a c; again "$w"; restore b >/dev/null
+    check "$L: no name then, saved under one since: back in its place" "$(barname) $(bar)" 'Fresh ["a","b","c"]'
+    saved Other d; setbar "" a b c; delete b; setbar "" d e; saveas Fresh d e; again "$w"; restore b >/dev/null
+    check "$L: another list saved under a name since gets nothing" "$(inlib imported/b) $(barname) $(bar)" 'yes Fresh ["d","e"]'
+    saved Mine a b c; delete b; saveas Copy a c; again "$w"; restore b >/dev/null
+    check "$L: a copy saved under another name gets nothing" "$(inlib imported/b) $(barname) $(bar)" 'yes Copy ["a","c"]'
+    saved Mine a b c; delete b; saveas Copy a c; again "$w"; setbar Mine a c; restore b >/dev/null
+    check "$L: …the original does" "$(barname) $(bar)" 'Mine ["a","b","c"]'
+    saved Mine a b c; delete b; dropped Mine; saveas Mine c d; again "$w"; restore b >/dev/null
+    check "$L: its playlist deleted, a new one under that name: gets nothing" "$(inlib imported/b) $(barname) $(bar)" 'yes Mine ["c","d"]'
+    saved Mine a b c; delete b; dropped Mine; again "$w"; listback Mine; restore b >/dev/null
+    check "$L: its playlist deleted and brought back: back in its place" "$(barname) $(bar)" 'Mine ["a","b","c"]'
+    saved Mine a b c; dropped Mine; delete b; again "$w"; listback Mine; restore b >/dev/null
+    check "$L: deleted once its playlist was, which is back first: back in its place" "$(barname) $(bar)" 'Mine ["a","b","c"]'
+  done
+  L=${L%, *}
+  saved Mine a b c d; delete b; delete d; named Mine Yours >/dev/null; restore b >/dev/null; undo 1
+  check "$L: renamed, then a restore and an Undo: each in its place" "$(barname) $(bar)" 'Yours ["a","b","c","d"]'
+  saved Mine a b c; delete b; dropped Mine; saveas Mine c d; undo 1; setbar "Mine (2)" a c; restore b >/dev/null
+  check "$L: its playlist undone under a free name: back in its place there" "$(barname) $(bar)" 'Mine (2) ["a","b","c"]'
+done
+SCR=""
+start2
+saved Mine a b c; delete b
+check "another process renames it" "$(U=$U2 TOKEN=$TK2 named Mine Yours)" "200"
+setbar Yours a c; restore b >/dev/null
+check "renamed by another process: back in its place" "$(barname) $(bar)" 'Yours ["a","b","c"]'
+stop2
+# a delete held at the bar while the playlist is renamed
+saved Mine a b c
+exec 9>> "$XDG_CONFIG_HOME/liascape/playlist_state.json.lock"; flock 9
+delete b 9>&- & w1=$!
+for _ in $(seq 1 50); do [ -e "$LIB/imported/b" ] || break; sleep 0.05; done
+[ -e "$LIB/imported/b" ] && bad "the delete never began — proved nothing"
+named Mine Yours 9>&- > "$T/named" & w2=$!
+sleep 0.5; exec 9>&-; wait $w1 $w2
+restore b >/dev/null
+check "renamed while the delete ran: back in its place" "$(cat "$T/named") $(barname) $(bar)" '200 Yours ["a","b","c"]'
+# …and while the restore runs
+stopbe; startbe LIASCAPE_TEST_RESTORE_SLOW=b=1500
+saved Mine a b c; delete b; restore b >/dev/null & w1=$!
+sleep 0.7; [ -e "$LIB/imported/b" ] && bad "the restore is over already — proved nothing"
+named Mine Yours >/dev/null; wait $w1
+check "renamed while the restore ran: back in its place" "$(barname) $(bar)" 'Yours ["a","b","c"]'
+check "nothing is left in the trash but deleted playlists" "$(titles) $(find "$TR" -mindepth 1 -maxdepth 1 ! -name 'pl-*' | wc -l)" "[] 0"
+check "no request gave up on a lock and wrote without it" "$(cat "$LOG" "$T/backend2.log" | grep -c 'FileLock:.*writing unlocked')" "0"
+private; rm -rf "$TR"/pl-*; rm -f "$D"/playlists/*.json
+stopbe; rm "$XDG_CONFIG_HOME/liascape/screens.json"; startbe; setbar "" a b c d
 
 echo "== copies"
 pkg() { sha256sum < "$1/scene.pkg" | cut -c1-12; }

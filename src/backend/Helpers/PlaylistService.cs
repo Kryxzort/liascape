@@ -122,7 +122,7 @@ public static class PlaylistService
 
     // The name a bar is saved with: a renamed playlist's new one, none for a deleted one. Any other stays, saved or not.
     // Guard: scripts/test-saved-playlists.sh § late
-    private static string? NameNow(string? name)
+    internal static string? NameNow(string? name)
     {
         if (string.IsNullOrWhiteSpace(name)) return name;
         lock (_edit)

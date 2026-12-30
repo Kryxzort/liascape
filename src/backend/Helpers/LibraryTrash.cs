@@ -371,6 +371,8 @@ public static partial class LibraryTrash
     // `places.json` in the batch: per bar ("all" or a screen's id) the name of the playlist it had, its wallpapers that were on it
     // (`Items`), what else was on it then (`Rest`, which tells an unnamed bar from another), and the bar's whole order, the ones
     // deleted before this batch included (`Order`): restored one by one, in any order, each still finds its neighbours.
+    // The name is the one that playlist has now, not the one it had then: NamePlaces. Read, to be used later or changed, and
+    // written only inside AppOps.HoldPlaylistOp, which a rename holds.
     public sealed record BarPlaces(string? Name, List<string> Items, List<string> Rest, List<string> Order)
     {
         public static BarPlaces Of(CustomPlaylist bar, HashSet<string> deleted) => new(bar.Name, bar.VideoPaths.Where(deleted.Contains).Distinct().ToList(),
@@ -382,8 +384,9 @@ public static partial class LibraryTrash
         // `here`: in the library still, as far as this question goes. Guard: scripts/test-trash-view.sh § other bar
         public bool Same(CustomPlaylist? now, HashSet<string>? here = null)
         {
-            if (now == null || (now.Name ?? "") != (Name ?? "")) return false;
-            if (!string.IsNullOrEmpty(Name)) return true;
+            if (now == null) return false;
+            if (!string.IsNullOrWhiteSpace(Name)) return PlaylistService.SameSaved(Name, now.Name);
+            if (!string.IsNullOrWhiteSpace(now.Name)) return false;
             var gone = LibraryStore.Removed(Rest.Where(p => here?.Contains(p) != true));
             var rest = Rest.Where(p => !gone.Contains(p)).ToList();
             return rest.Count > 0 ? rest.All(now.VideoPaths.ToHashSet().Contains) : now.VideoPaths.All(Order.ToHashSet().Contains);
@@ -423,6 +426,37 @@ public static partial class LibraryTrash
         if (!Directory.Exists(batchDir)) return; // restored since: never a batch of nothing but places
         try { AtomicFile.WriteAllText(Path.Combine(batchDir, PlacesFile), JsonSerializer.Serialize(bars)); }
         catch (Exception e) { Console.WriteLine($"library: {batchDir}: its places on the playlists aren't saved: {e.Message}"); }
+    }
+
+    // A playlist's name changed: every batch's places that `which` picks (by bar) are under `name` from now on, so they stay that
+    // playlist's and are never a later one's of the old name. A file rewritten keeps its time: PlacesBefore goes by it.
+    // Guard: scripts/test-trash-view.sh § renamed
+    public static void NamePlaces(Func<string, BarPlaces, bool> which, string name)
+    {
+        List<string> batches;
+        try { batches = Batches().Where(b => !LibraryService.IsSymlink(b) && File.Exists(Path.Combine(b, PlacesFile))).ToList(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Console.WriteLine($"library: trash: its places on the playlists aren't renamed: {e.Message}"); return; }
+        foreach (var batch in batches)
+        {
+            var bars = LoadPlaces(batch);
+            var picked = bars.Where(b => which(b.Key, b.Value)).Select(b => b.Key).ToList();
+            if (picked.Count == 0) continue;
+            foreach (var target in picked) bars[target] = bars[target] with { Name = name };
+            var file = Path.Combine(batch, PlacesFile);
+            try
+            {
+                var at = File.GetLastWriteTimeUtc(file);
+                SavePlaces(batch, bars);
+                File.SetLastWriteTimeUtc(file, at);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Console.WriteLine($"library: {file}: {e.Message}"); }
+        }
+    }
+
+    // The unnamed bar `target`, holding `on`, has the name `name` now: the places that are still its (Same) too.
+    public static void NameUnnamed(string target, List<string>? on, string name)
+    {
+        if (on is { Count: > 0 }) NamePlaces((t, at) => t == target && string.IsNullOrWhiteSpace(at.Name) && at.Same(new CustomPlaylist { VideoPaths = on }), name);
     }
 
     public static Dictionary<string, BarPlaces> LoadPlaces(string batchDir)

@@ -1679,7 +1679,7 @@ export const useStore = create<State>((set, get) => ({
   async savePlaylistAs(name) {
     const at = bars.here();
     // the dialog has closed: one that fails is said, or the user believes the playlist is kept. Guard: probe-plbar dialog:saveFails
-    try { await api.savePlaylist(name, { videoPaths: get().playlist, settings: get().playlistSettings, name }); }
+    try { await api.savePlaylist(name, { videoPaths: get().playlist, settings: get().playlistSettings, name }, at.of); }
     catch (e) { get().tell(`Couldn't save the playlist "${name}": ${whyFailed(e)}`); return; }
     // the bar is that playlist now: said to the backend too (the tray, a restore, a rename or delete of it follow the name)
     bars.name(at, name);

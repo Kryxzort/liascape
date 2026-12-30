@@ -1591,6 +1591,25 @@ C["plSave"] = { states: ["idle", "playlist", "pending"], noSwitch: true, async r
       if (JSON.stringify(c.saved?.settings?.[k]) !== JSON.stringify(c.before.ps?.settings?.[k])) v.push(`saved ${k} ${JSON.stringify(c.saved?.settings?.[k])}, the playlist's ${JSON.stringify(c.before.ps?.settings?.[k])}`);
     return [...v, ...keptShown(c), ...armedCheck(c)];
   } };
+// a wallpaper deleted from the unnamed bar, then the bar saved under a name: the page's save says whose bar it is, so a restore from
+// the trash's list puts the wallpaper back in its place there
+C["plSaveTrashed"] = { states: ["idle"], async run(c) {
+    const name = `mx-back-${Date.now().toString(36)}`;
+    await post("/playlist/state", { videoPaths: [K[0], K[1], K[3]], settings: PS(), name: null }); await sleep(600);
+    const item = ((await http("GET", "/library")).json || []).find((x) => x.videoPath === K[1]);
+    await post("/library/trash", { items: [item] }); await sleep(600);
+    await saveBarAs(name); c.name = name;
+    c.saved = (await http("GET", "/playlist/state")).json;
+    const row = ((await http("GET", "/library/trash")).json?.items || []).find((x) => x.title === item?.title);
+    c.back = (await post("/library/trash/restore", { items: row ? [{ batch: row.batch, source: row.source, key: row.key }] : [] })).json;
+    await sleep(600); c.now = (await http("GET", "/playlist/state")).json;
+  }, check(c) {
+    const bar = (b) => JSON.stringify([b?.name, (b?.videoPaths || []).map(TITLE)]), v = [];
+    if (bar(c.saved) !== JSON.stringify([c.name, [K[0], K[3]].map(TITLE)])) v.push(`before the restore the bar is ${bar(c.saved)}: proved nothing`);
+    if (c.back?.restored?.length !== 1) v.push(`the restore answered ${JSON.stringify(c.back)}: proved nothing`);
+    if (bar(c.now) !== JSON.stringify([c.name, [K[0], K[1], K[3]].map(TITLE)])) v.push(`after the restore the bar is ${bar(c.now)}`);
+    return v;
+  } };
 // a saved playlist with other items, another order and its own rotation (timed, 300 s: no advance-on-end)
 const LOADED = () => ({ videoPaths: [K[2], K[1], K[3]], settings: PS({ intervalSeconds: 300, transitionDurationMs: 900 }), name: "mx-load" });
 const loadIt = (c) => ui(`m.click(document.querySelector('button[title="Load playlist"]'), "load"); await m.sleep(500);

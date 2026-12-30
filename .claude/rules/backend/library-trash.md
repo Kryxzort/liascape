@@ -39,11 +39,17 @@ trash and what Undo does: `library.md` § Trash, delete and Delete from Source.
   well while the bar is the same, and the step's own numbers on another bar (`AppOps.PutBack`). `Order` is the bar's whole order with the ones deleted before, so restores in any order put each back
   beside its neighbours. A bar that loads another playlist naming a deleted one replaces that bar's places
   (`AppOps.KeepPlaces`). Guard: `scripts/test-trash-view.sh` § other bar.
-- A bar renamed, or an unnamed one saved under a name, between the delete and the restore counts as another one: the wallpaper
-  comes back to the library, not to that bar. Meant: a playlist with the same items can't be told from a loaded one.
 - A delete that finds neither folder nor entry (a second one of the same wallpaper) makes no record, Undo step or places: the
   first delete's Undo has them. A batch's wallpaper that another process restored before the delete ended leaves no bar and no
   step either (`AppOps.TrashInto`: `inBatch`, `done`). Guard: `scripts/test-item-actions.sh` § the bar.
+- The name in `places.json` is the one the playlist has now: a rename, a delete (its trash folder's key, no playlist's name), its
+  way back and an unnamed bar's save under a name rewrite it in every batch (`LibraryTrash.NamePlaces` / `NameUnnamed`), so the
+  places stay with the playlist they were on, and a new one under its old name gets nothing. Whoever reads places to use them, or
+  writes them, holds `AppOps.HoldPlaylistOp` from reading the bar's name to the write; a running rotation is told after it
+  (`ApplyBar`). Guard: `scripts/test-trash-view.sh` § renamed.
+- Comes back to the library alone, for it can't be told apart or is another playlist: a bar saved under a second name (a copy, the
+  places stay the first one's); a bar whose saved playlist was deleted, also once it is saved again, until that playlist is
+  back; an unnamed bar saved with other items than `BarPlaces.Same` asks for, or by a caller of `/playlist/save` that names no `screen`.
 - A restore waits for the delete that is still filling its batch (`AppOps.WaitFilled`).
 - A restored `local/` link that leads nowhere is pointed at Steam's folder of today (`LibraryTrash.Repoint`).
 - Guard: `scripts/test-trash-view.sh`, probe-hidden `trash:`.

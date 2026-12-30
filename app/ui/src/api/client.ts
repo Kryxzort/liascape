@@ -533,7 +533,7 @@ export const api = {
   playlistState: (screen = "all") => jget<CustomPlaylist | null>(`/playlist/state${ofScreen(screen)}`),
   savePlaylistState: (p: Partial<CustomPlaylist>, screen = "all", signal?: AbortSignal) => jpost(`/playlist/state${ofScreen(screen)}`, p, signal),
   playlistNames: () => jget<string[]>("/playlist/names"),
-  savePlaylist: (name: string, playlist: CustomPlaylist) => jpost("/playlist/save", { name, playlist } satisfies B.ServerHostSavePlaylistReq),
+  savePlaylist: (name: string, playlist: CustomPlaylist, screen: string) => jpost("/playlist/save", { name, playlist, screen } satisfies B.ServerHostSavePlaylistReq),
   loadPlaylist: (name: string) => jpost<CustomPlaylist | null>("/playlist/load", { name } satisfies B.ServerHostNameReq),
   // API: a saved playlist into the trash (one Undo step) / under another name (409 {error}: another playlist has it); both
   // answer the name it is (was) saved under. Every bar saved as it follows, each screen's own too (AppOps)
