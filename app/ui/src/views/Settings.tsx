@@ -7,7 +7,7 @@ import {
 } from "lucide-react";
 import { AnimatePresence, LayoutGroupContext, motion } from "framer-motion";
 import { useStore, SETTINGS_DEFAULTS, sourceOn } from "../store";
-import { api, type AutostartStatus, type FeatureHealth, type ClipQuality, type TrashItem, type WatchedFolder } from "../api/client";
+import { api, type AutostartStatus, type FeatureHealth, type ClipQuality, type SavedSettings, type SettingKey, type TrashItem, type WatchedFolder } from "../api/client";
 import { useSmoothScroll } from "../hooks/useSmoothScroll";
 import { Select } from "../components/Select";
 import { Segmented } from "../components/Segmented";
@@ -44,7 +44,7 @@ const bridge = (window as unknown as { liascape?: { pickFolder?: () => Promise<s
 function useS() {
   const settings = useStore((s) => s.settings) ?? {};
   const setSetting = useStore((s) => s.setSetting);
-  const g = <T,>(k: string, d: T): T => (settings[k] as T) ?? d;
+  const g = <T,>(k: SettingKey, d: T): T => (settings[k] as T) ?? d;
   return { g, set: setSetting, settings };
 }
 
@@ -419,7 +419,7 @@ function Row({ label, hint, disabled, liveChip, rk, wk, def, deviated, deviatedT
   notice?: React.ReactNode;
   // a disabled row that holds a mute chip dims its name and other controls but not the chip (the way back, index.css `.live-chip`)
   liveChip?: boolean;
-  rk?: string; wk?: string; def?: unknown; deviated?: boolean; deviatedTitle?: string; onReset?: () => void; lv?: Level; children: React.ReactNode;
+  rk?: SettingKey; wk?: SettingKey; def?: unknown; deviated?: boolean; deviatedTitle?: string; onReset?: () => void; lv?: Level; children: React.ReactNode;
 }) {
   const cur = useStore((s) => (rk ? s.settings?.[rk] : undefined));
   const set = useStore((s) => s.setSetting);
@@ -471,8 +471,8 @@ function Section({ title, icon, lv, bare, boxRef, id, children }: {
 }
 // settings changed from their defaults whose rows the current level hides (they keep working) — the note at the top. The
 // preview orders are tucked away only when no preset names them: a preset shows on Basic's "Card previews".
-const hiddenChanged = (settings: Record<string, unknown>, level: Level) =>
-  Object.entries(LEVEL_OF_KEY).filter(([k, lv]) => rank(lv) > rank(level)
+const hiddenChanged = (settings: SavedSettings, level: Level) =>
+  (Object.entries(LEVEL_OF_KEY) as [SettingKey, Level][]).filter(([k, lv]) => rank(lv) > rank(level)
     && settings[k] !== undefined && JSON.stringify(settings[k]) !== JSON.stringify(SETTINGS_DEFAULTS[k])
     && !(PREVIEW_KEYS.includes(k) && presetOf(settings))).map(([k, lv]) => ({ k, lv }));
 
@@ -490,7 +490,8 @@ function CardPreviewRows({ level }: { level: Level }) {
   const preset = presetOf(settings);
   const isDefault = reach(hover).join() === reach(DEFAULT_ON_HOVER).join() && reach(idle).join() === reach(DEFAULT_NOT_HOVERED).join();
   const pick = (v: string) => { const p = PREVIEW_PRESETS.find((x) => x.value === v); if (p) { set("previewOnHover", p.hover); set("previewNotHovered", p.idle); } };
-  const custom = rank(level) < rank(LEVEL_OF_KEY.previewOnHover) ? `your own order, set at the ${LEVEL_LABEL[LEVEL_OF_KEY.previewOnHover]} level.` : "your own order, set in the two lists below.";
+  const own = LEVEL_OF_KEY.previewOnHover ?? "basic";
+  const custom = rank(level) < rank(own) ? `your own order, set at the ${LEVEL_LABEL[own]} level.` : "your own order, set in the two lists below.";
   return (
     <>
       {/* ffmpeg makes the clips "Not hovered" plays: its warning shows here too, where Basic sees it */}
@@ -803,7 +804,7 @@ export const Settings = memo(function Settings() {
 
   // (live wallpaper bg is now rendered at App level via <WallpaperBg> — Settings always shows it, and
   // the "Live wallpaper behind all tabs" advanced toggle extends it to Browse/Library)
-  const pickInto = async (key: string) => {
+  const pickInto = async (key: SettingKey) => {
     const p = await bridge?.pickFolder?.();
     if (p) set(key, p);
   };
@@ -822,7 +823,7 @@ export const Settings = memo(function Settings() {
     transitionShuffle: g("globalTransitionShuffle", true),
   };
   const trChange = (p: Partial<TransitionValue>) => {
-    for (const [k, v] of Object.entries(p)) set("global" + k[0].toUpperCase() + k.slice(1), v as never);
+    for (const [k, v] of Object.entries(p)) set(("global" + k[0].toUpperCase() + k.slice(1)) as `global${Capitalize<keyof TransitionValue>}`, v);
   };
 
   return (

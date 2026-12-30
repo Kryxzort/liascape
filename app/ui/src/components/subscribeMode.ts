@@ -1,10 +1,10 @@
-import type { Wallpaper } from "../api/client";
+import type { SavedSettings, Wallpaper } from "../api/client";
 
 // Auto-import on + the "subscribe" download mode: every subscription lands in the library, so a Workshop item's download IS
 // its subscription and its download controls say Subscribe (the Browse sidebar's buttons, the card's button, the selection
 // toolbar, the status line). "Use the Steam app" keeps Download.
 // Guard: probe-steam steam:subMerge:*
-export const subscribeIsDownload = (settings: Record<string, unknown> | null | undefined) =>
+export const subscribeIsDownload = (settings: SavedSettings | null | undefined) =>
   !!settings?.autoAddWeWallpapersToLibrary && settings?.workshopDownloadMode === "subscribe";
 
 type SteamState = { signedIn: boolean; rejected?: boolean; usable?: boolean } | null | undefined;
@@ -16,7 +16,7 @@ const signInUsable = (steam: SteamState) => !steam || (steam.usable ?? (steam.si
 // buttons say Subscribe themselves, with no line under them): every way subscribes to get it. "Subscribe with Steam login" without a usable sign-in goes straight to the item's Steam page (the
 // fallback order's last step, WorkshopDownloader.AcquireViaSubscribeAsync), so the words say that. Merged (the buttons say
 // Subscribe) and unknown modes: no line. Guard: probe-steam side:getHint
-export function downloadHint(settings: Record<string, unknown> | null | undefined, steam: SteamState): string | null {
+export function downloadHint(settings: SavedSettings | null | undefined, steam: SteamState): string | null {
   if (subscribeIsDownload(settings) && signInUsable(steam)) return null;
   switch (settings?.workshopDownloadMode) {
     case "subscribe": return signInUsable(steam) ? "Subscribes with your Steam login, then adds it to your library"
@@ -38,8 +38,8 @@ export const isWorkshopItem = (w: Pick<Wallpaper, "workshopId" | "pageUrl">) => 
 // other actions' controls (Download, Subscribe, Unsubscribe) keep the same wiring.
 // Guard: probe-steam side:oneOff:modes, side:blocked:download
 type WorkshopAction = "download" | "subscribe" | "unsubscribe" | "oneOff";
-export function actionBlocked(settings: Record<string, unknown> | null | undefined, steam: SteamState, a: WorkshopAction): string | null {
+export function actionBlocked(settings: SavedSettings | null | undefined, steam: SteamState, a: WorkshopAction): string | null {
   if (a === "oneOff" && settings?.workshopDownloadMode === "subscribe" && !signInUsable(steam)) return "Sign in to Steam to download without subscribing";
   return null;
 }
-export const unsubBlocked = (settings: Record<string, unknown> | null | undefined, steam: SteamState) => actionBlocked(settings, steam, "unsubscribe");
+export const unsubBlocked = (settings: SavedSettings | null | undefined, steam: SteamState) => actionBlocked(settings, steam, "unsubscribe");

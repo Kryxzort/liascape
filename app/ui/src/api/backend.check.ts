@@ -36,7 +36,7 @@ type TodoStep = Omit<Exclude<UI.SteamTodo, { finished: true }>, "finished">;
 interface Events {
   "wallpaper-changed": B.EventsWallpaperChanged;
   "screens-changed": B.ScreensView;
-  "settings-changed": Record<string, unknown>; // AppSettings' own fields: `Checked` below
+  "settings-changed": B.AppSettings & { client?: string | null }; // its forms hold to AppSettings in `Checked` below
   "scene-crashed": B.EventsSceneCrashed;
   "scene-vram-stopped": B.EventsSceneVramStopped;
   "scenes-blocked": B.EventsScenesBlocked;

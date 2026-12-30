@@ -69,6 +69,7 @@
 //                     bring none back (scene fonts come from fontconfig)
 //   levels:rows       each row the Settings re-tier moved (and a neighbour that stayed) shows from exactly its level; a
 //                     stored "steamcmd" or "steampage" download mode (dropped) brings back none of its rows at any level
+//   levels:volumeKey  "Volume keys change" at its default offers no reset; changed, its reset puts "auto" back
 //   levels:noEmptySection  at every level no section heading shows without a row; Video and Startup open at
 //                     Basic with one row each, Playback with "Pause behind windows"; pictures settings-levels-<level>-<n>.png
 //   cache:lines       Housekeeping's cache picker: one line per cache (AppOps.CacheCategories) with its words, a themed tick
@@ -1381,6 +1382,23 @@ app.whenReady().then(async () => {
       } finally {
         await setSettings({ SettingsLevel: "standard", NormalizeAudio: false, LimitVramPerScene: false, WorkshopDownloadMode: "steamapp" });
       }
+      return v;
+    });
+
+    await cell("levels:volumeKey — Volume keys change offers a reset only when it was changed, and the reset saves auto", async () => {
+      const v = [], R = J("Volume keys change");
+      const reset = () => js(`const r = window.__x.row(${R}); return r ? !!r.querySelector(".s-reset") : null`);
+      const saved = async () => { const s = (await http("GET", "/settings")).json; return s?.volumeKeyTarget; };
+      try {
+        await setSettings({ SettingsLevel: "advanced", VolumeKeyTarget: "auto" }); await load();
+        const at = await reset();
+        if (at === null) return ["no such row at Advanced: proved nothing"];
+        if (at) v.push("at its default the row offers a reset, so it counts as a changed setting");
+        await setSettings({ VolumeKeyTarget: "global" }); await load();
+        if (!(await reset())) return [...v, "changed to global: no reset"];
+        await js(`window.__x.row(${R}).querySelector(".s-reset").click(); return true`);
+        if (!(await waitFor(async () => (await saved()) === "auto", 4000, 100))) v.push(`after the reset ${J(await saved())} is saved, not "auto"`);
+      } finally { await setSettings({ SettingsLevel: "standard", VolumeKeyTarget: "auto" }); }
       return v;
     });
 

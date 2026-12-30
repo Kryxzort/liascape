@@ -165,6 +165,10 @@ async function jpost<T = void>(path: string, body?: unknown, signal?: AbortSigna
 }
 
 // ---- types (mirror the C# camelCase DTOs) ----
+// API: GET / POST /settings: the backend's AppSettings by name, so a key it doesn't have fails the compile. The values are
+// unknown: whoever reads one says its type
+export type SettingKey = keyof B.AppSettings;
+export type SavedSettings = { [K in SettingKey]?: unknown };
 export interface FeatureHealth { id: string; label: string; ok: boolean | null; reason: string | null; affects: string[]; inUse?: boolean }
 // API: GET /autostart (Helpers/Autostart.cs Status). state: runs | compositor (its config already runs restore: configFile) |
 // wontRun (put `line` in the compositor's config) | unknown. entry: none | ours | foreign. missing: why no command resolves.
@@ -419,8 +423,8 @@ export const api = {
     }
   },
   detail: (source: number, result: Wallpaper) => jpost<Detail>("/detail", { source, result } satisfies B.ServerHostDetailReq),
-  settings: () => jget<Record<string, unknown>>("/settings"),
-  saveSettings: (s: Record<string, unknown>) => jpost("/settings", s),
+  settings: () => jget<SavedSettings>("/settings"),
+  saveSettings: (s: SavedSettings) => jpost("/settings", s),
   // API: /player-engine — whether liascape-player can run (+ why not), its scene and low-VRAM status
   playerStatus: () => jget<{ available: boolean; binary: string | null; reason: string | null;
     scenes?: { available: boolean; reason: string | null; assets_dir: string | null };

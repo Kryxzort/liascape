@@ -3,6 +3,7 @@ import {
   steamPageUrl, api, ApiError, HiddenUnreadError, type Source, type Wallpaper, type Theme, type LibraryItem, type PlaylistSettings, type WorkshopFilter, type SteamTodo,
   type LibraryOp, type CacheCleared, type WsList, type WsListSort, type FavoritesState, type LinkTarget,
   type UndoDepth, type TrashId, type HiddenState, type HiddenEntry, type HiddenScope, type HideEntry, type ScreenView, type ScreensView, type BrowseLine, type BrowseSort,
+  type SavedSettings, type SettingKey,
 } from "../api/client";
 import { FIRST_MS, HOLD_MS, drain, frontier, holding, landed, newStream, pending, stoppedShort, unplaced, wantsPage, type MergeMode, type Stream } from "./browseMerge";
 import {
@@ -40,14 +41,14 @@ const wireList = (s: { wsList: WsList; wsListSort: WsListSort; isWorkshop(): boo
 // Workshop presets can be listed and played: scene support on (the backend's SteamWorkshopService.AllowPresets). Browse
 // offers its Preset option and a scene's Presets row only then. Guard: probe-filters filter:preset:offered, probe-steam
 // ws:presetsHidden
-export const presetsOn = (settings: Record<string, unknown> | null) => !!settings?.allowScenes;
+export const presetsOn = (settings: SavedSettings | null) => !!settings?.allowScenes;
 // API: a source Browse offers: its own condition (`ready`) and Settings' switch for it (`sourcesOn` by its name, none saved =
 // its default), read from the store's settings so a flip in Settings reaches Browse at once, with no /sources read. The
 // backend's IBrowseSource.AvailableWith is the same rule. Guard: probe-settings sources:live
-export const sourceOn = (x: Pick<Source, "name" | "onByDefault">, settings: Record<string, unknown> | null) =>
+export const sourceOn = (x: Pick<Source, "name" | "onByDefault">, settings: SavedSettings | null) =>
   (settings?.sourcesOn as Record<string, boolean> | undefined)?.[x.name] ?? x.onByDefault;
-const sourceShown = (x: Source, settings: Record<string, unknown> | null) => x.ready && sourceOn(x, settings);
-export const shownSources = (s: { sources: Source[]; settings: Record<string, unknown> | null }) =>
+const sourceShown = (x: Source, settings: SavedSettings | null) => x.ready && sourceOn(x, settings);
+export const shownSources = (s: { sources: Source[]; settings: SavedSettings | null }) =>
   s.sources.filter((x) => sourceShown(x, s.settings));
 export const PRESET_TAG = "Preset";
 // the favourites can be read only for a signed-in account Steam hasn't rejected: otherwise the row is dimmed, a saved ✓ / ✕
@@ -331,7 +332,7 @@ interface State {
   // (Helpers/SteamFavoriteWatch.cs)
   openOnSteam(workshopId: string, watch?: "favorite"): Promise<void>;
   // shared
-  themes: Theme[]; theme: Theme | null; settings: Record<string, unknown> | null; playingPath: string | null;
+  themes: Theme[]; theme: Theme | null; settings: SavedSettings | null; playingPath: string | null;
   // `liascape toggle-loop-current`: the rotation holds what plays, by target: "all", or a screen with its own playlist (the
   // player's `keep` on prog:main and prog:<id>; /current's keep and keeps, WS toggle-loop-current)
   kept: Record<string, boolean>; setKept: (target: string, k: boolean) => void;
@@ -478,7 +479,7 @@ interface State {
   savePlaylistAs(name: string): Promise<void>; loadNamedPlaylist(name: string): Promise<void>;
   deletePlaylist(name: string): Promise<void>; renamePlaylist(name: string, newName: string): Promise<void>;
   // settings
-  setSetting(key: string, value: unknown): void; mergeSettings(p: Record<string, unknown>): void;
+  setSetting(key: SettingKey, value: unknown): void; mergeSettings(p: SavedSettings): void;
   // the one-time tips (components/Tip.tsx): `seeTip` remembers one as seen (settings `seenTips`), `showTipsAgain` forgets them all
   seeTip(id: string): void; showTipsAgain(): void;
   showWelcome(open: boolean): void; navigate(tab: "browse" | "library" | "settings", at?: string): void;
@@ -533,7 +534,7 @@ const dlCtrls: Record<string, AbortController> = {}; // per-download abort (canc
 // Mirrors AppSettings defaults (the user-editable subset — NOT daemon-owned fields like lastSession
 // or steam tokens). Used for the per-setting reset icon + "Clear settings". workshopFolder is
 // environment-derived so it's intentionally omitted (no fixed default to reset to).
-export const SETTINGS_DEFAULTS: Record<string, unknown> = {
+const DEFAULTS = {
   noAudio: false, disableCache: false, settingsLevel: "standard", videoFpsCap: 0, liveWallpaperBehindAllTabs: false,
   debugMode: false, debugOverlay: true, stayPausedWhenSwitching: false, replaceDirectWithWorkshop: false, volume: 100, speed: 1, normalizeAudio: false, normalizeTargetLufs: -14,
   globalSwitchWhenVideoEnds: true, globalIntervalSeconds: 0, globalMaxPlaySeconds: 0, autoAddLibraryToPlaylist: false,
@@ -549,8 +550,10 @@ export const SETTINGS_DEFAULTS: Record<string, unknown> = {
   theme: "Catppuccin Mocha",
   // pause when covered, the playlist start, while parked
   pauseWhenCovered: "maximized", globalPlaylistStart: "start_over", rotateWhileParked: true,
-  startWithDesktop: false, showTrayIcon: true,
-};
+  startWithDesktop: false, showTrayIcon: true, volumeKeyTarget: "auto",
+} satisfies SavedSettings;
+export type DefaultedKey = keyof typeof DEFAULTS;
+export const SETTINGS_DEFAULTS: SavedSettings = DEFAULTS;
 
 // `wallpaper-changed` events seen so far (setPlaying), in all and per target. A Play's reply can come before or after the
 // event of what it started, and another screen's rotation says nothing about it.
@@ -1674,7 +1677,7 @@ export const useStore = create<State>((set, get) => ({
     if (get().playingPath) get().refreshPlayingStatus();
   },
   setSetting(key, value) {
-    const s: Record<string, unknown> = { ...(get().settings ?? {}), [key]: value };
+    const s: SavedSettings = { ...(get().settings ?? {}), [key]: value };
     if (["globalSwitchWhenVideoEnds", "globalIntervalSeconds", "globalMaxPlaySeconds"].includes(key))
       s.globalMaxPlaySeconds = maxOverMin((s.globalSwitchWhenVideoEnds as boolean | undefined) ?? true,
         (s.globalIntervalSeconds as number | undefined) ?? 0, (s.globalMaxPlaySeconds as number | undefined) ?? 0);
@@ -2155,7 +2158,7 @@ function playingLineOf(st: State): string {
   }
   const vol = (set.volume as number) ?? 100;
   parts.push(set.noAudio ? `Vol ${vol}% (muted)` : `Vol ${vol}%`);
-  if ((set.loop as boolean) ?? true) parts.push("Loop");
+  parts.push("Loop");
   const spd = (set.speed as number) ?? 1;
   if (Math.abs(spd - 1) > 0.01) parts.push(`${spd}×`);
   return parts.join(" • ");

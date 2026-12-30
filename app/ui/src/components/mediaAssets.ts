@@ -1,4 +1,4 @@
-import type { LibraryItem } from "../api/client";
+import type { LibraryItem, SavedSettings, SettingKey } from "../api/client";
 import { useStore } from "../store";
 
 export const VIDEO_RE = /\.(mp4|webm|mov|mkv|avi)$/i;
@@ -83,8 +83,8 @@ export const PREVIEW_PRESETS: PreviewPreset[] = [
     hover: ["video", "gif", "image"], idle: ["video", "gif", "image"] },
 ];
 const same = (a: ThumbKind[], b: ThumbKind[]) => reach(a).join() === reach(b).join();
-export function presetOf(settings: Record<string, unknown> | null | undefined): PreviewPreset | null {
+export function presetOf(settings: SavedSettings | null | undefined): PreviewPreset | null {
   const hover = previewOrder(settings?.previewOnHover, DEFAULT_ON_HOVER), idle = previewOrder(settings?.previewNotHovered, DEFAULT_NOT_HOVERED);
   return PREVIEW_PRESETS.find((p) => same(p.hover, hover) && same(p.idle, idle)) ?? null;
 }
-export const PREVIEW_KEYS = ["previewOnHover", "previewNotHovered"];
+export const PREVIEW_KEYS: SettingKey[] = ["previewOnHover", "previewNotHovered"];

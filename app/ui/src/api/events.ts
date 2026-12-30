@@ -1,12 +1,12 @@
 import { useEffect } from "react";
-import { API, withToken, type LibraryItem, type LibraryOp, type ImportFailure, type SteamTodo, type HiddenState, type ScreensView } from "./client";
+import { API, withToken, type LibraryItem, type LibraryOp, type ImportFailure, type SavedSettings, type SteamTodo, type HiddenState, type ScreensView } from "./client";
 
 export type LiascapeEvent =
   // `screen`: "all" (All's followers) or the screen with its own wallpaper; none = every screen (a stop)
   | { type: "wallpaper-changed"; payload: { path: string | null; screen?: string } }
   // API: every screen and the rules on All, again (LiascapePlayerScreens.Announce), whenever any of it changed
   | { type: "screens-changed"; payload: ScreensView }
-  | { type: "settings-changed"; payload: Record<string, unknown> }
+  | { type: "settings-changed"; payload: SavedSettings & { client?: string | null } }
   | { type: "scene-crashed"; payload: { path: string } }
   | { type: "scene-vram-stopped"; payload: { path: string; usedMib: number; limitMib: number; message: string } }
   // why no scene can play here (the scene renderer is missing), or null once they can again: never a crash mark

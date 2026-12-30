@@ -2,6 +2,9 @@
 // Settings shows. `settingsLevel` is an ordinary saved setting the backend never reads; each level shows its own rows and
 // every row of the levels below it. A hidden row keeps its value and keeps working (.claude/rules/ui/state-and-api.md § Settings page).
 // The picker sits in the top bar beside the tabs while Settings is open (App.tsx).
+import type { SettingKey } from "./api/client";
+import type { DefaultedKey } from "./store";
+
 export type Level = "basic" | "standard" | "advanced" | "expert";
 export const LEVELS: Level[] = ["basic", "standard", "advanced", "expert"];
 export const LEVEL_LABEL: Record<Level, string> = { basic: "Basic", standard: "Standard", advanced: "Advanced", expert: "Expert" };
@@ -10,8 +13,9 @@ export const rank = (l: Level) => LEVELS.indexOf(l);
 
 // The level each setting's row lives at, by settings key (a row without a key passes its own `lv`). Also what the
 // "hidden but changed" note at the top of Settings counts.
+// Every key here has a default in SETTINGS_DEFAULTS (the `satisfies`): without one its value always counts as changed.
 // `noAudio` has no row of its own: its mute chip sits in the Volume row, so it stays at `volume`'s level.
-export const LEVEL_OF_KEY: Record<string, Level> = {
+export const LEVEL_OF_KEY: { [K in SettingKey]?: Level } = {
   // basic
   volume: "basic", noAudio: "basic", normalizeAudio: "basic", autoMute: "basic", pauseWhenCovered: "basic",
   globalSwitchWhenVideoEnds: "basic", globalIntervalSeconds: "basic", globalTransitionEnabled: "basic",
@@ -34,4 +38,4 @@ export const LEVEL_OF_KEY: Record<string, Level> = {
   // expert
   disableCache: "expert", demuxerMaxMib: "expert", demuxerMaxBackMib: "expert", sceneVramStopShows: "expert",
   rotateWhileParked: "expert", debugMode: "expert", debugOverlay: "expert",
-};
+} satisfies { [K in DefaultedKey]?: Level };
