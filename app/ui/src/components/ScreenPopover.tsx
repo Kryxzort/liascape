@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject, type SyntheticEvent } from "react";
 import { createPortal } from "react-dom";
 import type { ScreenView, ScreensView } from "../api/client";
-import { usedScreens, useStore } from "../store";
+import { screenPopShown, usedScreens, useStore } from "../store";
 import { useLinger } from "../hooks/useLinger";
 import { useSmoothScroll } from "../hooks/useSmoothScroll";
 import { GlobalRow, SpeedRow, VolumeRow } from "./GlobalRow";
@@ -55,7 +55,12 @@ export function ScreenPopover({ at, chip, onClose }: { at: PopoverAt | null; chi
     addEventListener("resize", place);
     return () => removeEventListener("resize", place);
   }, [open, chip]);
-  useEffect(() => { if (open) { notify("screen", ""); pop.current?.focus({ preventScroll: true }); } }, [open, notify]);
+  useEffect(() => {
+    if (!open) return;
+    notify("screen", ""); pop.current?.focus({ preventScroll: true });
+    screenPopShown(true);
+    return () => screenPopShown(false);
+  }, [open, notify]);
 
   const s = value && value.target !== "all" ? screens?.screens.find((x) => x.id === value.target) : undefined;
   if (!value || !screens || (value.target !== "all" && !s)) return null;

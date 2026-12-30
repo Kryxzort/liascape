@@ -55,6 +55,8 @@
 //                          screen alone
 //   screens:pop:saveAfterClose  a volume and a cap set, then another screen's settings opened before they are saved: both land on the
 //                          screen they were made on
+//   screens:pop:lateFailure  a name refused after the click beside the settings that saved it: said on the Library's line; one refused
+//                          while they are open: in them alone
 //   screens:pop:follower   a follower's volume, speed and cap rest with the reason; its own wallpaper while they are open wakes them, no
 //                          row moving; back on All with a value unsaved: resting, nothing sent, no error
 //   screens:pop:followAll  Playlist's Follow All: that screen shows All's source again, the other unchanged
@@ -926,6 +928,22 @@ app.whenReady().then(async () => {
       if (early) return ["it was saved before the other one opened — proved nothing"];
       if (!(await waitFor(async () => { const x = await setup(s2); return x.volume === 33 && x.fpsCap === 48; }, 2000))) v.push(`VIRTUAL-2 has ${J(await setup(s2))} (want volume 33, cap 48)`);
       const other = await setup(s1); if (other.volume !== null || other.fpsCap !== null) v.push(`VIRTUAL-1 took them: ${J(other)}`);
+      return v;
+    });
+
+    await cell("screens:pop:lateFailure", async () => {
+      const v = []; const { s2 } = await two();
+      // the next save of that screen is answered 500, 400 ms late
+      const refuse = () => js(`const f = window.fetch; window.fetch = async (u, o) => { if (new URL(String(u), location.href).pathname !== "/screens/${s2}") return f(u, o); window.fetch = f; await new Promise((r) => setTimeout(r, 400)); return Response.json({ error: "No space left" }, { status: 500 }); }; return true`);
+      const said = () => js(`return { pop: document.querySelector('.screen-pop .notice:not(.out)')?.textContent ?? null, line: document.querySelector('.playlist-bar .st-layer[data-st="status"]:not(.out)')?.textContent ?? null }`);
+      await openPop(s2); await refuse(); await js(`${ROW("name")}.querySelector("input").focus(); return true`); await setIn("name", "Desk"); await key("Return");
+      if (!(await waitFor(async () => (await said()).pop === "No space left", 2000))) v.push(`open: ${J(await said())} (want it in the settings)`);
+      if ((await said()).line) v.push(`open: the line says it too: ${J(await said())}`);
+      await closePop(); await openPop(s2); await refuse();
+      await js(`${ROW("name")}.querySelector("input").focus(); return true`); await setIn("name", "Desk"); await closePop();
+      if (await popAt()) return [...v, "the click beside didn't close them — proved nothing"];
+      if (!(await waitFor(async () => (await said()).line === "No space left", 2000))) v.push(`closed: ${J(await said())} (want it on the Library's line)`);
+      if ((await setup(s2)).name !== "VIRTUAL-2") v.push("the name was saved — proved nothing");
       return v;
     });
 

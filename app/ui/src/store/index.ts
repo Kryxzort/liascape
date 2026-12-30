@@ -597,6 +597,13 @@ function playStarting(set: (p: Partial<State>) => void, on: boolean) {
   else if (performance.now() - playAt >= PLAY_MIN_MS) end();
   else playHold = setTimeout(end, PLAY_MIN_MS - (performance.now() - playAt));
 }
+// why a screen's settings, or a Play from them, didn't go through: in them while they are open, else where every failure is said
+// (they close at a click beside them, often before the answer). Guard: probe-screens screens:pop:lateFailure
+let screenPopOpen = false;
+export function screenPopShown(on: boolean) { screenPopOpen = on; }
+function sayOnScreen(why: string) {
+  if (screenPopOpen) useStore.getState().notify("screen", why, 6000, true); else useStore.getState().tell(why);
+}
 // `target`: "all" or a screen's id; most recent wins, as for an apply. Guard: probe-screens screens:bar:own
 async function startPlay(get: () => State, set: (p: Partial<State>) => void, target: string, post: () => Promise<{ message: string }>, refused = (said: string) => get().setStatus(said)) {
   const covers = edits.taking(target);
@@ -1634,14 +1641,15 @@ export const useStore = create<State>((set, get) => ({
     let of = id; // whose bar the list is
     const bar = await (name === null ? bars.barFor(id).then((b) => (b.videoPaths.length ? b : bars.barFor(of = "all"))) : api.loadPlaylist(name)).catch(() => null);
     const why = !bar ? "Couldn't read the playlist" : !bar.videoPaths.length ? "That playlist is empty" : "";
-    get().notify("screen", why, 6000, true);
+    get().notify("screen", "");
+    if (why) sayOnScreen(why);
     if (!bar || why) return;
     // in its own bar, name and all, before it plays: the backend goes on under the name that bar has
     if (name !== null) {
       bars.put(id, { videoPaths: bar.videoPaths, settings: bar.settings, name });
-      try { await bars.saved(); } catch (e) { get().notify("screen", `Couldn't play "${name}": ${whyFailed(e)}`, 6000, true); return; }
+      try { await bars.saved(); } catch (e) { sayOnScreen(`Couldn't play "${name}": ${whyFailed(e)}`); return; }
     }
-    await startPlay(get, set, id, () => api.playPlaylist(bar.videoPaths, bar.settings ?? DEFAULT_PS, id, of), (said) => get().notify("screen", said, 6000, true));
+    await startPlay(get, set, id, () => api.playPlaylist(bar.videoPaths, bar.settings ?? DEFAULT_PS, id, of), sayOnScreen);
   },
   async playFrom(index) {
     const { playlist, playlistSettings, selected: target, barOf } = get();
@@ -2248,9 +2256,9 @@ const edits = screenEdits({
     useStore.setState({ screens, ...playingPatch({ screens, picked: s.picked }, s.playingBy) });
     if (s.statusPlaying) s.refreshPlayingStatus(); // the line names each screen
   },
-  // why, in the popover; and what holds, back from the backend
+  // why; and what holds, back from the backend
   refused: (_, why) => {
-    useStore.getState().notify("screen", why, 6000, true);
+    sayOnScreen(why);
     const n = screensEvents; // an event meanwhile is newer
     api.screens().then((v) => { if (n === screensEvents) useStore.getState().setScreens(v, { playing: false }); }, () => {});
   },
