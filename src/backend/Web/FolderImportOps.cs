@@ -347,16 +347,45 @@ public static class FolderImportOps
 
     // The library's items a user deletes or trashes: no watched folder brings them back (their sources join the Skip of every
     // one they are in, as folders can be watched inside each other).
-    public static void Forget(IEnumerable<LibraryItem> items)
+    // Told by every delete before its first item goes (AppOps.Trash, ClearLibrary), so no pass in between finds one gone and its
+    // file unskipped; what it returns is for Remember.
+    public static List<Forgotten> Forget(IEnumerable<LibraryItem> items)
     {
-        var sources = new List<string>();
-        foreach (var i in items)
-            if (LibraryStore.GetMeta(i.VideoPath) is { } m && FolderScanner.SourceOf(m) is { } src && (m.WatchedFrom != null || BackAgain(m, src))) sources.Add(src);
-        if (sources.Count == 0) return;
+        var gone = new List<Forgotten>();
+        using (LibraryStore.ReadScope())
+            foreach (var i in items)
+                if (LibraryStore.GetMeta(i.VideoPath) is { } m && FolderScanner.SourceOf(m) is { } src && (m.WatchedFrom != null || BackAgain(m, src))) gone.Add(new(i.VideoPath, src, []));
+        if (gone.Count == 0) return gone;
         SettingsService.Update(s =>
         {
             foreach (var w in s.WatchedFolders)
-                if (Norm(w.Path) is { } root && Under(root, sources).Except(w.Skip).ToList() is { Count: > 0 } more) w.Skip = [.. w.Skip, .. more];
+            {
+                if (Norm(w.Path) is not { } root) continue;
+                var skip = w.Skip.ToHashSet(StringComparer.Ordinal);
+                var more = gone.Where(g => Under(root, [g.Source]).Count > 0 && skip.Add(g.Source)).ToList();
+                foreach (var g in more) g.Roots.Add(root);
+                if (more.Count > 0) w.Skip = [.. w.Skip, .. more.Select(g => g.Source)];
+            }
+        });
+        Broadcast();
+        return gone;
+    }
+    // an item about to be deleted, its source, and the watched folders that skip it from this delete on
+    public sealed record Forgotten(string VideoPath, string Source, List<string> Roots);
+
+    // The delete is over: an item it left in the library is the folder's as before.
+    public static void Remember(List<Forgotten> gone)
+    {
+        List<Forgotten> stay;
+        using (LibraryStore.ReadScope()) stay = gone.Where(g => g.Roots.Count > 0 && LibraryStore.GetMeta(g.VideoPath) != null).ToList();
+        if (stay.Count == 0) return;
+        SettingsService.Update(s =>
+        {
+            foreach (var w in s.WatchedFolders)
+            {
+                var back = stay.Where(g => g.Roots.Contains(Norm(w.Path) ?? "")).Select(g => g.Source).ToHashSet(StringComparer.Ordinal);
+                if (back.Count > 0) w.Skip = w.Skip.Where(p => !back.Contains(p)).ToList();
+            }
         });
         Broadcast();
     }
@@ -537,7 +566,7 @@ public static class FolderImportOps
                     foreach (var k in released) if (i.TryGetValue(k, out var m)) m.WatchedFrom = null;   // its SourceSig stays: Other
                     return true;
                 });
-            if (links.Count > 0) AppOps.Trash(links, undoable: false);
+            if (links.Count > 0) AppOps.Trash(links, undoable: false, sourceGone: true);
             if (links.Count + released.Count > 0)
             {
                 Console.WriteLine($"watch: {root}: gone: {links.Count} link(s) left the library, {released.Count} copy(ies) kept");

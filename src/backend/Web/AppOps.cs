@@ -986,15 +986,19 @@ public static class AppOps
     // `failed` (when given) collects the items that couldn't be removed: an item's saved entry in the trash couldn't be written
     // or its folder couldn't be moved there (LibraryService.Trash), so it stays in the library with its files and the route's
     // answer names it.
+    // `sourceGone`: the watch's own removal; every other one is the user's, whose files no watched folder brings in again.
+    // Guard: scripts/test-folder-import.sh § watch "every way out"
     // `client`: the page that asked (its X-Liascape-Client), null for none: every other page hears `playlist-changed` for each
     // bar that lost an item. Guards: scripts/test-item-actions.sh § bars told, probe-hidden bar:elsewhere
-    public static string Trash(List<LibraryItem> items, bool undoable = true, List<LibraryItem>? failed = null, string? client = null)
+    public static string Trash(List<LibraryItem> items, bool undoable = true, List<LibraryItem>? failed = null, string? client = null,
+        bool sourceGone = false)
     {
         if (items.Count == 0) return "";
         string batchDir = Path.Combine(LibraryService.TrashPath, Guid.NewGuid().ToString("N")[..8]);
         lock (_filling) _filling.Add(batchDir);
+        var forgotten = sourceGone ? [] : FolderImportOps.Forget(items);
         try { return TrashInto(batchDir, items, undoable, failed, client); }
-        finally { lock (_filling) { _filling.Remove(batchDir); Monitor.PulseAll(_filling); } }
+        finally { FolderImportOps.Remember(forgotten); lock (_filling) { _filling.Remove(batchDir); Monitor.PulseAll(_filling); } }
     }
 
     // The batches a delete is still filling. A restore from the list waits for the delete's end: the wallpaper is off the bars and
@@ -1113,8 +1117,11 @@ public static class AppOps
     public static void ClearLibrary()
     {
         var targets = AllBars().ToList();
-        var known = LibraryService.LoadAll().Select(i => i.VideoPath).ToList();
+        var had = LibraryService.LoadAll();
+        var known = had.Select(i => i.VideoPath).ToList();
+        var forgotten = FolderImportOps.Forget(had);
         var cleared = LibraryService.DeleteAll(); // a source that is away (a drive) loses nothing
+        FolderImportOps.Remember(forgotten);
         ClipStore.ForgetUnder(LibraryStore.Root);
         // …and what the bars and rotations name that the library didn't list (a link whose target is away). What couldn't be
         // deleted is in the library still, and stays.

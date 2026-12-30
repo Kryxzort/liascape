@@ -19,6 +19,8 @@
 #          its own beside it, every kind compared by content; one that can't be read is left for a later pass.
 #          One deleted from a folder watched inside another never comes back through either, until that one is added again.
 #          A file with no bytes stays out, untold, until it has some; one emptied to be written again keeps its item.
+#          One the user removes in any way (deleted, unsubscribed, the library cleared) stays out; one whose removal fails is
+#          still the folder's, its source not left out.
 #  meanwhile: the library read while an import is putting its file in place: the half copy is never listed, the read never
 #          deletes the item's folder, the import comes in whole; an import that doesn't come in (its file gone, an index that
 #          can't be written) answers and logs why and leaves nothing behind.
@@ -649,6 +651,30 @@ rewritten() { [ "$(meta z1 | jq -r .sourceSig)" = "$(stat -c %s "$WE0/z1.mp4"):$
 if wait_for 8 rewritten; then ok "…and is imported again once it is written"; else bad "…and is imported again once it is written"; fi
 check "the one that stays empty is still out, untouched" "$(meta z4) $(stat -c %s "$WE0/z4.gif")" "null 0"
 post /library/watched "$(jq -nc --arg w "$WE0" '{path: $w, remove: true}')" > /dev/null
+stopbe
+
+echo "== watch: every way out of the library: unsubscribed, deleted with its subscription, a removal that fails"
+startbe LIASCAPE_WATCH_DEBOUNCE_MS=300 LIASCAPE_WATCH_STABLE_MS=500 LIASCAPE_WATCH_RESCAN_MS=1500
+WX=$T/ways; mkdir -p "$WX"; wevid "$WX/u" "Way U" 7000000001; wevid "$WX/d" "Way D" 7000000002; wevid "$WX/k" "Way K" 7000000003
+post /library/watched "$(jq -nc --arg w "$WX" '{path: $w}')" > /dev/null
+wait_for 10 has "Way U"; wait_for 10 has "Way D"; wait_for 10 has "Way K"; wait_for 10 idle
+leftout() { api "$U/settings" | jq -c --arg w "$WX" '[.watchedFolders[] | select(.path == $w) | .skip[] | ltrimstr($w + "/")] | sort'; }
+post /workshop/unsubscribe '{"workshopId":"7000000001","title":"Way U"}' > /dev/null; sleep 2.5
+check "Browse's Unsubscribe: the wallpaper stays out" "$(item "Way U") $(leftout)" 'null ["u"]'
+post /library/undo '{}' > /dev/null
+if wait_for 5 has "Way U"; then ok "…its Undo brings it back"; else bad "…its Undo brings it back"; fi
+post /workshop/delete-from-source "$(jq -nc --argjson i "$(item "Way D")" '{items: [$i]}')" > /dev/null; sleep 2.5
+check "Delete and unsubscribe: the same" "$(item "Way D")" null
+post /library/undo '{}' > /dev/null
+if wait_for 5 has "Way D"; then ok "…its Undo brings it back"; else bad "…its Undo brings it back"; fi
+sleep 2; check "…for good, once each" "$(lib | jq '[.[] | select(.title | startswith("Way "))] | length')" 3
+# the trash can't be made: nothing leaves
+mv "$LIB/.trash" "$T/trash.aside" 2>/dev/null; echo file > "$LIB/.trash"
+FAILED=$(post /workshop/delete-from-source "$(jq -nc --argjson i "$(item "Way K")" '{items: [$i]}')" | jq '.failed | length'); FAILED="$FAILED $(post /library/trash "$(jq -nc --argjson i "$(item "Way K")" '{items: [$i]}')" | jq '.failed | length')"
+rm "$LIB/.trash"; mv "$T/trash.aside" "$LIB/.trash" 2>/dev/null
+check "a removal that fails: the item stays, its folder not left out" "$FAILED $(has "Way K" && echo here) $(leftout | jq -c 'index("k")')" "1 1 here null"
+# last, so nothing here is asked of Steam after its Undo window
+post /library/watched "$(jq -nc --arg w "$WX" '{path: $w, remove: true}')" > /dev/null
 stopbe
 
 echo "== failed: an import that doesn't end in the library is told, by name and reason, until a page has shown it"
@@ -1349,6 +1375,12 @@ check "a folder package copied: the library's own file" \
   "$([ -L "$IMP/Lively Video/Lively Video.mp4" ] && echo link) $(cmp -s "$LV/vidpkg/clip.mp4" "$IMP/Lively Video/Lively Video.mp4" && echo same)" " same"
 post /library/delete "$(item "Lively Video")" > /dev/null
 check "deleted: every package unchanged, the linked one's file still there" "$(treesum "$LV") $([ -f "$LV/vidpkg/clip.mp4" ] && echo there)" "$LV_SUM there"
+# cleared: nothing a watched folder holds comes in again until that folder is added again
+CL=$T/cleared; mkdir -p "$CL"; vid "$CL/cl1.mp4"
+post /library/watched "$(jq -nc --arg w "$CL" '{path: $w}')" > /dev/null; wait_for 10 has cl1; wait_for 10 idle
+post /library/clear '{}' > /dev/null; vid "$CL/cl2.mp4"
+if wait_for 10 has cl2; then ok "the library cleared: a watched folder's new file still comes in"; else bad "the library cleared: a watched folder's new file still comes in"; fi
+sleep 1; check "…what was cleared doesn't" "$(item cl1)" null
 stopbe
 
 echo "RESULT pass=$PASS fail=$FAIL"

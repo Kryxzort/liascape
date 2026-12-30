@@ -730,7 +730,6 @@ public static class ServerHost
         });
         app.MapPost("/library/delete", (LibraryItem item, HttpRequest req) =>
         {
-            FolderImportOps.Forget([item]); // a watched folder never brings it back
             // off the playlist bars and the screen too, every page told, as a trash. Guard: scripts/test-item-actions.sh § the bar
             var failed = new List<LibraryItem>();
             AppOps.Trash([item], undoable: false, failed: failed, client: ClientOf(req));
@@ -819,7 +818,6 @@ public static class ServerHost
         // takes. Guard: probe-hidden undo:heldReads
         app.MapPost("/library/trash", (TrashReq r, HttpRequest req) =>
         {
-            FolderImportOps.Forget(r.Items); // reads each item's index entry, so before the trash drops it
             var failed = new List<LibraryItem>();
             var batch = AppOps.Trash(r.Items, failed: failed, client: ClientOf(req));
             return Results.Json(new TrashAnswer(batch, NotRemoved(failed), AppOps.UndoDepth()));
