@@ -40,7 +40,9 @@
 #     Subscribe of a preset subscribes its base; unsubscribing the preset leaves the base alone.
 #  2b. (scripts/test-fixtures/drive-unsub.mjs, its own backend) An unsubscribe or a subscribe Steam refuses with a number
 #     starting with 1 (success 15) isn't taken for done: the unsubscribe stays queued, the user is told, the next drain sends
-#     it again.
+#     it again. An item unsubscribed here and subscribed again on Steam itself comes back by the auto-import and keeps
+#     that subscription through a one-off, while a folder Steam hasn't removed yet, or a one-off's, stays out; an Undo after
+#     Steam removed the folder still subscribes.
 #  3. "Use the Steam app" (Helpers/SteamClientUgc.cs) against a FAKE steamclient.so
 #     (scripts/test-fixtures/fake_steamclient.c, built here; driver drive-steam-client.mjs): a real percent between 0 and 1,
 #     "Steam is downloading it…", imported from the folder Steam reported, nothing opened in the Steam app, the helper
@@ -854,7 +856,7 @@ echo "== backend log (workshop lines)"; grep -E "workshop:|steam:|error:" "$T/ba
 stopbe "$BP"; BP=""
 fi
 
-echo "== 2b. unsubscribes Steam refuses"
+echo "== 2b. unsubscribes Steam refuses, items subscribed again on Steam"
 privhome "$T/h2b"
 mkdir -p "$T/ws2/431960"; : > "$T/xdg-open.urls"
 printf '{"WorkshopDownloadMode":"subscribe","WorkshopFolder":"%s","AutoAddWeWallpapersToLibrary":true,"NoAudio":true}\n' \

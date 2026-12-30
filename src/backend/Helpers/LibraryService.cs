@@ -1078,6 +1078,7 @@ public static class LibraryService
         if (string.IsNullOrEmpty(workshopPath) || !Directory.Exists(workshopPath)) return added;
         var localDir = LibraryStore.SourceDir(LibraryStore.Local);
         Directory.CreateDirectory(localDir);
+        WorkshopDownloader.UnblockSubscribedAgain(SettingsService.Load());
         var adds = new Dictionary<string, LibMeta>(); // applied under the index lock at the end
         var have = ExistingWorkshopIds();
         var blocked = WorkshopUnsubQueue.SnapshotBlockedSet();

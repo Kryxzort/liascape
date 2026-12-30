@@ -48,6 +48,7 @@ public static class WorkshopSubOps
     /// the unsubscribe queue — or a subscribe is under way (the Steam to-do / a download / this toggle).
     public static Dictionary<string, StateAnswer> State(IEnumerable<string> ids)
     {
+        WorkshopDownloader.UnblockSubscribedAgain(SettingsService.Load());
         var now = Snap.Read();
         var lib = new HashSet<string>(LibraryService.LoadAll().Where(i => i.WorkshopId != null).Select(i => i.WorkshopId!), StringComparer.Ordinal);
         var result = new Dictionary<string, StateAnswer>(StringComparer.Ordinal);

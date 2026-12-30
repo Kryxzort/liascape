@@ -86,11 +86,17 @@ public static class WorkshopDownloader
             throw new InvalidOperationException(route.Missing);
         }
         Console.WriteLine($"workshop: {workshopId}: downloading without subscribing (via {route.Route})");
-        if (route.Route == "steamapp")
-            try { return await OneOffViaSteamAppAsync(workshopId, settings, progress, ct); }
-            catch (SteamAppFailedException) when (SteamAuthService.HasUsableSignIn(settings))
-            { Console.WriteLine($"workshop: {workshopId}: downloading it without subscribing with the Steam sign-in instead"); }
-        return await OneOffViaSignInAsync(workshopId, settings, progress, ct);
+        UnblockSubscribedAgain(settings); // the user's own subscription, made on Steam itself: copied and left alone
+        WorkshopUnsubQueue.BeginFetch(workshopId);
+        try
+        {
+            if (route.Route == "steamapp")
+                try { return await OneOffViaSteamAppAsync(workshopId, settings, progress, ct); }
+                catch (SteamAppFailedException) when (SteamAuthService.HasUsableSignIn(settings))
+                { Console.WriteLine($"workshop: {workshopId}: downloading it without subscribing with the Steam sign-in instead"); }
+            return await OneOffViaSignInAsync(workshopId, settings, progress, ct);
+        }
+        finally { WorkshopUnsubQueue.EndFetch(workshopId); }
     }
 
     // the Steam client couldn't do it (not running, Wallpaper Engine not owned, Steam refused): the next step of the fallback
@@ -834,12 +840,25 @@ public static class WorkshopDownloader
         return new DrainResult(queued, message);
     }
 
-    /// Forget blocked ids whose workshop folder Steam has finished removing. One-time, cheap: parses
-    /// libraryfolders.vdf once and does a few Directory.Exists per blocked id.
-    public static void PruneBlocked(AppSettings settings)
+    /// Takes the items the user subscribed to again on Steam itself out of the unsubscribe queue's blocked list
+    /// (WorkshopUnsubQueue.SubscribedAgain). Before every read of that list that decides what is a subscription: the
+    /// auto-import's passes, the sidebar's state and a one-off's "is it subscribed".
+    public static void UnblockSubscribedAgain(AppSettings settings)
     {
-        var roots = WorkshopContentRoots(settings.WorkshopFolder);
-        WorkshopUnsubQueue.PruneBlocked(id => WorkshopFolderExists(roots, id));
+        System.Collections.Generic.List<string>? roots = null; // libraryfolders.vdf read once, and only with an id to ask about
+        foreach (var id in WorkshopUnsubQueue.SubscribedAgain(id => FolderBorn(roots ??= WorkshopContentRoots(settings.WorkshopFolder), id)))
+            Console.WriteLine($"workshop: {id}: subscribed again on Steam (its folder is new)");
+    }
+
+    private static DateTime? FolderBorn(System.Collections.Generic.List<string> roots, string id)
+    {
+        DateTime? born = null;
+        foreach (var root in roots)
+        {
+            var dir = Path.Combine(root, id);
+            if (Directory.Exists(dir) && Directory.GetCreationTimeUtc(dir) is var t && !(born >= t)) born = t;
+        }
+        return born;
     }
 
     public static async Task<string?> ResolveVideoFileAsync(string workshopDir)

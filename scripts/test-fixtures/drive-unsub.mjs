@@ -1,10 +1,11 @@
-// scripts/test-steam-signin.sh § 2b: what becomes of an unsubscribe Steam refuses. The
+// scripts/test-steam-signin.sh § 2b: what becomes of an unsubscribe Steam refuses, and of an item subscribed again on Steam. The
 // sign-in's calls go to fake-steam-community.mjs; the test plays Steam's part on disk.
 import fs from "node:fs";
 const { U, T, FAKE, FAKE_ME, FAKE_TOKEN, XDG_CONFIG_HOME: CFG, XDG_DATA_HOME: DATA } = process.env;
 const phase = process.argv[2];
 const WS = `${T}/ws2/431960`, LOCAL = `${DATA}/liascape/library/local`, queueFile = `${CFG}/liascape/workshop_unsub.json`, auth = `${CFG}/liascape/steam-auth.json`;
-const REFUSED = "710000001", NO = "710000010";
+const REFUSED = "710000001", BACK = "710000002", BACK_CLOSED = "710000003", ONE_OFF = "710000004", MINE = "710000005", UNDONE = "710000006",
+  NO = "710000010";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (pred, ms) => { for (let i = 0; i < ms / 100; i++) { if (await pred()) return true; await sleep(100); } return !!(await pred()); };
 const out = (ok, name, extra = "") => console.log(`${ok ? "PASS" : "FAIL"}  ${name}${extra ? " — " + extra : ""}`);
@@ -48,5 +49,40 @@ if (phase === "first") {
   out(/didn't take the unsubscribe/.test(ends.at(-1)?.message ?? ""), "…and the user is told", JSON.stringify(ends.at(-1) ?? null));
   await call("/workshop/drain", {});
   out((await done(REFUSED)) && (await sent(REFUSED)) === "unsubscribe unsubscribe", "…the next drain sends it again", await show(REFUSED));
+
+  // subscribed again on Steam itself
+  for (const id of [BACK, BACK_CLOSED, MINE, UNDONE]) steamHas(id);
+  await sync();
+  const start = (await Promise.all([BACK, BACK_CLOSED, MINE, UNDONE].map(inLib))).every(Boolean);
+  for (const id of [BACK, BACK_CLOSED, MINE, UNDONE]) await unsubscribe(id);
+  await call("/workshop/drain", {});
+  const all = start && (await Promise.all([BACK, BACK_CLOSED, MINE, UNDONE].map(done))).every(Boolean);
+  if (!all) out(false, "four items imported and unsubscribed (proved nothing)", JSON.stringify(queue()));
+  await sync();
+  out(all && !(await inLib(BACK)) && (await state(BACK)).subscribed === false, "an unsubscribed item whose folder Steam still has stays out of the library", await show(BACK));
+  steamRemoves(BACK); await sync(); steamHas(BACK);
+  const st = await state(BACK); await sync();
+  out(all && st.subscribed === true && (await inLib(BACK)), "subscribed again on Steam: called subscribed, and the auto-import brings it back", `${JSON.stringify(st)} ${await show(BACK)}`);
+  steamRemoves(BACK_CLOSED); steamHas(BACK_CLOSED); await sync();
+  out(all && (await inLib(BACK_CLOSED)), "…also when Liascape never saw its folder gone", await show(BACK_CLOSED));
+  // its own subscription: a "Download without subscribing" must leave it alone
+  const src = (await call("/sources")).body.find((s) => s.supportsTagFilter).index;
+  const oneOff = (id) => call("/download", { source: src, result: { title: `item ${id}`, thumbnailUrl: "", pageUrl: `https://steamcommunity.com/sharedfiles/filedetails/?id=${id}`, workshopId: id, isScene: false, trailerKnown: true }, apply: false, oneOff: true });
+  steamRemoves(MINE); steamHas(MINE);
+  const before = await sent(MINE), r5 = await oneOff(MINE); await sleep(2000);
+  out(all && r5.status === 200 && (await sent(MINE)) === before, "\"Download without subscribing\" of an item subscribed again on Steam leaves that subscription alone", `${r5.status} ${await show(MINE)}`);
+  // a one-off's own subscription, its state asked all the while (an open sidebar): still let go of, never taken for the user's
+  let polling = true; const poll = (async () => { while (polling) { await state(ONE_OFF); await sleep(20); } })();
+  const p = oneOff(ONE_OFF);
+  await until(async () => (await sent(ONE_OFF)) === "subscribe", 10000);
+  steamHas(ONE_OFF);
+  const r6 = await p, let6 = await done(ONE_OFF); await sync(); await sleep(300); polling = false; await poll;
+  out(r6.status === 200 && let6 && (await sent(ONE_OFF)) === "subscribe unsubscribe" && (await state(ONE_OFF)).subscribed === false && !fs.existsSync(`${LOCAL}/${ONE_OFF}`),
+    "a one-off's folder is never taken for a subscription of the user's: unsubscribed after the copy, not imported", await show(ONE_OFF));
+  // the Undo of an unsubscribe whose folder Steam has removed since
+  const depth = (await call("/library/undo-depth")).body.depth;
+  steamRemoves(UNDONE); await sync();
+  for (let i = 0; i < depth && !(await sent(UNDONE)).endsWith(" subscribe"); i++) { await call("/library/undo", {}); await sleep(1500); }
+  out(all && (await sent(UNDONE)) === "unsubscribe subscribe", "an Undo after Steam removed the folder still subscribes it again", await show(UNDONE));
 }
 ws.close();

@@ -15,7 +15,8 @@ namespace Liascape.Helpers;
 /// - `blocked` — ids already unsubscribed. We do NOT delete the workshop folder ourselves — Steam
 ///   removes it (folder + its appworkshop acf entry) on its next sync, which avoids leaving a stale
 ///   acf/folder mismatch. While the folder still lingers, `blocked` stops AutoImport from
-///   re-importing it. Pruned once Steam has removed the folder.
+///   re-importing it, and `since` says from when: a folder made after that is a new subscription, made on
+///   Steam itself (SubscribedAgain).
 ///
 /// AutoImport (SyncWallpaperEngine) skips ids in `pending ∪ blocked`. Re-subscribe (Browse) or
 /// re-add via "Wallpaper Engine (Local)" unblocks the id.
@@ -29,6 +30,8 @@ public static class WorkshopUnsubQueue
     {
         public List<string> Pending { get; set; } = [];
         public List<string> Blocked { get; set; } = [];
+        // when each blocked id was last blocked (UTC). The folder Steam still has of it is older; one born later is a new download
+        public Dictionary<string, DateTime> Since { get; set; } = [];
     }
 
     private static State Load()
@@ -59,6 +62,7 @@ public static class WorkshopUnsubQueue
             // tests only: `LIASCAPE_TEST_UNSUB_SAVE_FAIL=1` fails every write, as a full disk would (root in a test's user
             // namespace writes through any file mode). Guard: steam-selftest "a Withdraw whose save fails"
             if (Environment.GetEnvironmentVariable("LIASCAPE_TEST_UNSUB_SAVE_FAIL") == "1") throw new IOException("test: no space");
+            foreach (var id in s.Since.Keys.Except(s.Blocked).ToList()) s.Since.Remove(id);
             Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
             AtomicFile.WriteAllText(FilePath, JsonSerializer.Serialize(s));
             _withdrawn.Clear();
@@ -215,13 +219,14 @@ public static class WorkshopUnsubQueue
             if (!s.Pending.Remove(id)) return false;
             _quiet.Remove(id);
             if (!s.Blocked.Contains(id)) s.Blocked.Add(id);
+            s.Since[id] = DateTime.UtcNow;
             Save(s);
             return true;
         }
     }
 
     // Keeps a Steam folder that isn't a subscription out of auto-import (a one-off download's: WorkshopDownloader.AcquireOneOffAsync)
-    // without queueing an unsubscribe; pruned like the rest once Steam removes the folder. True = it wasn't blocked before.
+    // without queueing an unsubscribe. True = it wasn't blocked before.
     public static bool Block(string id)
     {
         lock (_gate)
@@ -230,8 +235,29 @@ public static class WorkshopUnsubQueue
             var s = Load();
             if (s.Blocked.Contains(id)) return false;
             s.Blocked.Add(id);
+            s.Since[id] = DateTime.UtcNow;
             Save(s);
             return true;
+        }
+    }
+
+    // The ids a one-off download is fetching: Steam makes their folder after their Block, and it is no subscription of the
+    // user's. In memory only. Guard: test-steam-signin.sh § 2b "a one-off's folder is never taken for a subscription"
+    private static readonly Dictionary<string, int> _fetching = new(StringComparer.Ordinal);
+
+    public static void BeginFetch(string id) { lock (_gate) _fetching[id] = _fetching.GetValueOrDefault(id) + 1; }
+
+    // the fetch ended: the folder it made, if any, is older than the block from here on
+    public static void EndFetch(string id)
+    {
+        lock (_gate)
+        {
+            if (_fetching.GetValueOrDefault(id) > 1) { _fetching[id]--; return; }
+            _fetching.Remove(id);
+            var s = Load();
+            if (!s.Blocked.Contains(id)) return;
+            s.Since[id] = DateTime.UtcNow;
+            Save(s);
         }
     }
 
@@ -292,16 +318,28 @@ public static class WorkshopUnsubQueue
         }
     }
 
-    // Drop blocked ids whose workshop folder Steam has finished removing. `folderExists` is called
-    // once per blocked id; the caller hoists any expensive lookup (e.g. libraryfolders.vdf parse).
-    public static void PruneBlocked(Func<string, bool> folderExists)
+    // The blocked ids subscribed again on Steam itself leave `blocked`: Steam's folder for one was made after it was blocked.
+    // Without this one unsubscribe here would keep an item out of the library for good. `folderBorn` = when Steam's folder of an
+    // id was made, null for none. An id whose folder is gone stays blocked: an Undo has to know Steam unsubscribed it (Withdraw).
+    // Subscribed again before Steam removed the old folder can't be told from here, that folder being the old one.
+    // Guard: test-steam-signin.sh § 2b "subscribed again on Steam"
+    public static List<string> SubscribedAgain(Func<string, DateTime?> folderBorn)
     {
         lock (_gate)
         {
             var s = Load();
-            int before = s.Blocked.Count;
-            s.Blocked.RemoveAll(id => !folderExists(id));
-            if (s.Blocked.Count != before) Save(s);
+            var back = new List<string>();
+            bool changed = false;
+            foreach (var id in s.Blocked.Except(s.Pending).Where(id => !_fetching.ContainsKey(id)).ToList())
+            {
+                if (!s.Since.TryGetValue(id, out var since)) { s.Since[id] = DateTime.UtcNow; changed = true; continue; }
+                if (folderBorn(id) is not { } born || born <= since) continue;
+                s.Blocked.Remove(id);
+                back.Add(id);
+                changed = true;
+            }
+            if (changed) Save(s);
+            return back;
         }
     }
 }
