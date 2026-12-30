@@ -551,6 +551,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       (`ServerHost.DownloadResultAsync`); the apply joined to a running download (`dlRuns` in `app/ui/src/store/index.ts`)
       should too. The page can't tell by itself when the base has failed (its events miss some ends, and one may come before
       the preset's answer): let `/apply` wait on `PresetDownloads.Pending` when asked to.
+- [ ] An item unsubscribed in Liascape and subscribed again on Steam before Steam removed its folder stays out of the library
+      until that folder is made anew: a new subscription is told from the old folder by its age alone
+      (`WorkshopUnsubQueue.SubscribedAgain`), and here the folder is the old one. Steam's own `appworkshop_431960.acf` beside
+      the Workshop folder may name what is subscribed; check what a real Steam writes there first.
 - [ ] The web API's plain `{error}` refusals under the UI's compile-time check (`scripts/test-backend-api-shapes.sh`): they
       are still anonymous objects (`ErrorAnswer`, `src/backend/Web/ErrorAnswer.cs`, covers only the ones that say more), so a
       renamed `error` in one would show the path and status instead of the words.

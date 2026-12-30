@@ -36,7 +36,8 @@ public static class FeatureHealth
         IReadOnlyList<string>? IndexUnreadable = null, // sources whose index.json can't be read at all (LibraryStore.UnreadableIndexes)
         string? SettingsDamaged = null,  // a settings file that can't be read, or was set aside (SettingsService.DamageReason)
         string? PlaylistsDamaged = null, // the same for the playlist bars and the saved playlists (PlaylistService.DamageReason)
-        string? ScreensDamaged = null);  // and for the screens (ScreensService.DamageReason)
+        string? ScreensDamaged = null,   // and for the screens (ScreensService.DamageReason)
+        string? UnsubDamaged = null);    // and for the unsubscribe queue (WorkshopUnsubQueue.DamageReason)
 
     public static List<Feature> Report(AppSettings s)
     {
@@ -61,7 +62,7 @@ public static class FeatureHealth
         return Build(new Inputs(missing, ph, scenes, OnPath, SessionBusReachable(), auto, trayMissing,
                 LibraryStore.UnreadEntries(), LibraryStore.NotJsonIndexes(), LibraryStore.SetAsideIndexes(),
                 LibraryStore.UnreadableIndexes(), SettingsService.DamageReason(),
-                PlaylistService.DamageReason(), ScreensService.DamageReason()))
+                PlaylistService.DamageReason(), ScreensService.DamageReason(), WorkshopUnsubQueue.DamageReason()))
             .Select(f => f with { inUse = InUse(f.id, s) }).ToList();
     }
 
@@ -210,10 +211,11 @@ public static class FeatureHealth
               + "details, and no change to them is saved until the file can be read again");
         f.Add(new("library-index", "Library index", iwhy.Count == 0, iwhy.Count == 0 ? null : string.Join(". ", iwhy), []));
         // the settings, a playlist or the screens started afresh: said while there is something to put back, no entry otherwise.
-        // Guard: scripts/test-cross-process.sh § damaged settings, § damaged bars, § damaged screens
+        // Guard: scripts/test-cross-process.sh § damaged settings, § damaged bars, § damaged screens, § a damaged queue
         if (i.SettingsDamaged is { } damaged) f.Add(new("settings-file", "Settings file", false, damaged, []));
         if (i.PlaylistsDamaged is { } playlists) f.Add(new("playlist-files", "Playlist files", false, playlists, []));
         if (i.ScreensDamaged is { } screens) f.Add(new("screens-file", "Screens file", false, screens, []));
+        if (i.UnsubDamaged is { } unsub) f.Add(new("unsubscribe-queue", "Unsubscribe queue", false, unsub, []));
         return f;
     }
 }

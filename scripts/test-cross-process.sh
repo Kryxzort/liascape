@@ -7,8 +7,8 @@
 # player (no serve.port → nothing to forward to; no player socket → the live push is a no-op).
 # Then a settings.json that can't be read: the CLI's save and a backend's /settings set it aside whole, never over it.
 # And `liascape apply` with the app closed: on every screen, as the app's own; a wallpaper that isn't there: refused before
-# anything changes, by the CLI, /apply and a restore. A playlist bar, a saved playlist and a screens file that can't be read:
-# set aside the same way.
+# anything changes, by the CLI, /apply and a restore. A playlist bar, a saved playlist, a screens file and an unsubscribe queue
+# that can't be read: set aside the same way. Two backends queueing unsubscribes at once: none lost.
 #
 # Usage: scripts/test-cross-process.sh [--no-build]
 #   LIASCAPE_KEEP_TMP=1 keeps the temp folder; a failed run keeps only its logs / screenshots and prints where (last line).
@@ -252,6 +252,34 @@ start_serve; chmod 500 "$CF"
 C=$(api /playlist/state -o "$T/body" -w '%{http_code}' -d '{"videoPaths":["/n.mp4"]}'); chmod 700 "$CF"; stop_serve
 same "a bar that can't be set aside stays as it is" "$(cat "$CF/playlist_state.json") $(bads "$CF" playlist_state.json | wc -l)" "{bad 0"
 rm -f "$CF/playlist_state.json"
+
+# the unsubscribe queue: two backends on one library, each queueing its own unsubscribes at once. Every id stays queued, through
+# the drains after the Undo window too (none has a folder in Steam's: nothing opens, each is noted as unsubscribed)
+Q=$CF/workshop_unsub.json; rm -f "$Q"
+unsub() { # $1 = a backend's port, $2 = the first of its 40 ids
+  seq "$2" $(($2 + 39)) | xargs -P 8 -I{} curl -s -m 20 -o /dev/null -w '%{http_code}\n' -H "X-Liascape-Token: $(cat "$CF/serve.token")" -H 'Content-Type: application/json' \
+    -d '{"workshopId":"{}"}' "http://127.0.0.1:$1/workshop/unsubscribe"
+}
+queued() { jq -r '.Pending + .Blocked | unique | length' "$Q"; }
+start_serve; B1=$BP; P1=$(cat "$CF/serve.port")
+start_serve; P2=$(cat "$CF/serve.port")
+if [ "$P1" = "$P2" ] || ! kill -0 "$B1" 2>/dev/null; then bad "two backends at once (ports $P1 $P2): proved nothing"; fi
+unsub "$P1" 820000100 > "$T/u1" & U1=$!; unsub "$P2" 820000200 > "$T/u2"; wait $U1
+same "two backends queue 40 unsubscribes each at once: all answered, none lost" "$(sort -u "$T/u1" "$T/u2") $(queued)" "200 80"
+for _ in $(seq 1 200); do [ "$(jq '.Pending | length' "$Q")" = 0 ] && break; sleep 0.1; done
+same "…and none once both have sent theirs" "$(jq -r '[(.Pending | length), (.Blocked | length)] | @tsv' "$Q")" "0	80"
+kill "$B1" 2>/dev/null; wait "$B1" 2>/dev/null; stop_serve
+
+# a damaged queue: left as it is by a start and a read, set aside whole by the next change, named in the feature health
+rm -f "$CF"/*.bad-*; HURT=$(printf '{"Pending":[],\n"Blocked":[%s]}' "$SECRET"); printf '%s' "$HURT" > "$Q"; touch -d '1 minute ago' "$Q"; : > "$T/backend.log"
+start_serve; api /workshop/queue -o /dev/null; H1=$(why unsubscribe-queue)
+same "a start and a read leave a damaged unsubscribe queue as it is" "$(cat "$Q") $(bads "$CF" workshop_unsub.json | wc -l)" "$HURT 0"
+[[ "$H1" == *"workshop_unsub.json can't be read (not valid JSON at line 2)"* ]] && ok "…named in the feature health" || bad "…the feature health says: $H1"
+for i in 820000301 820000302; do api /workshop/unsubscribe -o /dev/null -d "{\"workshopId\":\"$i\"}"; done
+same "two unsubscribes: queued, the damaged one kept whole, once" "$(jq -c .Blocked "$Q") $(bads "$CF" workshop_unsub.json | wc -l) $(cat "$CF"/workshop_unsub.json.bad-*)" "[\"820000301\",\"820000302\"] 1 $HURT"
+H2=$(why unsubscribe-queue); [[ "$H2" == *"set aside as $(basename "$(bads "$CF" workshop_unsub.json)")"* ]] && ok "…named in the feature health" || bad "…the feature health says: $H2"
+stop_serve
+same "no word of it in the backend's log or the feature health" "$(cat "$T/backend.log" - <<<"$H1$H2" | grep -ciE "s3cret|tokS")" "0"
 
 echo "RESULT pass=$pass fail=$fail"
 [ $fail = 0 ]

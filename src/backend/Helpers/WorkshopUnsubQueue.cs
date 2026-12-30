@@ -34,15 +34,23 @@ public static class WorkshopUnsubQueue
         public Dictionary<string, DateTime> Since { get; set; } = [];
     }
 
-    private static State Load()
+    private static State Load() => Known(DamagedFile.Read<State>(FilePath).Value);
+
+    // Every change: the read it is made from and its Save under the file's own lock too, for `_gate` stops at this process and the
+    // CLI or a second backend changes the queue as well. Taken inside `_gate`, and nothing under it takes another lock, so a caller
+    // may hold any of the others (the undo's, an index's). `Fault`: the queue there can't be read (DamagedFile); Save sets it aside.
+    // Guard: scripts/test-cross-process.sh "two backends queue 40 unsubscribes each at once"
+    private static IDisposable LoadToWrite(out State s, out string? fault)
     {
-        var s = new State();
-        try
-        {
-            if (File.Exists(FilePath))
-                s = JsonSerializer.Deserialize<State>(File.ReadAllText(FilePath)) ?? s;
-        }
-        catch { }
+        var held = FileLock.Hold(FilePath);
+        (var saved, fault) = DamagedFile.ReadToWrite<State>(FilePath);
+        s = Known(saved);
+        return held;
+    }
+
+    private static State Known(State? saved)
+    {
+        var s = saved ?? new State();
         // withdrawn here though the file couldn't say so yet (Withdraw): out of both lists for every reader, and out of the
         // file with the next save that works
         if (_withdrawn.Count > 0) { s.Pending.RemoveAll(_withdrawn.Contains); s.Blocked.RemoveAll(_withdrawn.Contains); }
@@ -54,8 +62,19 @@ public static class WorkshopUnsubQueue
     // from Load). Guard: steam-selftest "a Withdraw whose save fails"
     private static readonly HashSet<string> _withdrawn = new(StringComparer.Ordinal);
 
-    // false = not written (a full disk, a read-only config folder)
-    private static bool Save(State s)
+    // What feature health says of a queue that can't be read, or was set aside; null: none
+    public static string? DamageReason()
+    {
+        var why = new List<string>();
+        if (DamagedFile.Read<State>(FilePath).Fault is { } now) why.Add($"workshop_unsub.json can't be read ({now}), so the unsubscribes in it aren't known: the next one sets the file aside");
+        var aside = DamagedFile.Aside(AppDirs.Config, f => f == "workshop_unsub.json");
+        if (aside.Count > 0) why.Add($"a workshop_unsub.json that couldn't be read was set aside as {string.Join(", ", aside)}, and the unsubscribes it held may not have reached Steam: "
+            + "fix it and put it back as workshop_unsub.json (with Liascape closed), or delete it");
+        return why.Count == 0 ? null : string.Join(". ", why);
+    }
+
+    // false = not written (a full disk, a read-only config folder, a damaged queue that can't be set aside)
+    private static bool Save(State s, string? fault)
     {
         try
         {
@@ -63,8 +82,7 @@ public static class WorkshopUnsubQueue
             // namespace writes through any file mode). Guard: steam-selftest "a Withdraw whose save fails"
             if (Environment.GetEnvironmentVariable("LIASCAPE_TEST_UNSUB_SAVE_FAIL") == "1") throw new IOException("test: no space");
             foreach (var id in s.Since.Keys.Except(s.Blocked).ToList()) s.Since.Remove(id);
-            Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-            AtomicFile.WriteAllText(FilePath, JsonSerializer.Serialize(s));
+            AtomicFile.WriteAllText(FilePath, JsonSerializer.Serialize(s), fault == null ? null : () => DamagedFile.SetAside(FilePath, fault, FilePath));
             _withdrawn.Clear();
             return true;
         }
@@ -87,7 +105,7 @@ public static class WorkshopUnsubQueue
         lock (_gate)
         {
             foreach (var id in ids) _withdrawn.Remove(id);
-            var s = Load();
+            using var held = LoadToWrite(out var s, out var fault);
             bool changed = false;
             var until = DateTime.UtcNow + (hold ?? TimeSpan.Zero);
             foreach (var id in ids)
@@ -99,7 +117,7 @@ public static class WorkshopUnsubQueue
                 if (!s.Pending.Contains(id)) { s.Pending.Add(id); changed = true; }
                 if (!s.Blocked.Contains(id)) { s.Blocked.Add(id); changed = true; }
             }
-            if (changed) Save(s);
+            if (changed) Save(s, fault);
         }
     }
 
@@ -190,7 +208,7 @@ public static class WorkshopUnsubQueue
             var list = ids.Distinct(StringComparer.Ordinal).ToList();
             var sending = list.Where(_sending.Contains).ToList();
             if (sending.Count > 0) return new(sending, []);
-            var s = Load();
+            using var held = LoadToWrite(out var s, out var fault);
             var done = new List<string>();
             bool changed = false;
             foreach (var id in list)
@@ -202,7 +220,7 @@ public static class WorkshopUnsubQueue
                 changed |= s.Pending.Remove(id) | s.Blocked.Remove(id);
             }
             // not written: kept out of every reader until a save works (Load), so this run never sends it
-            if (changed && !Save(s)) foreach (var id in list) _withdrawn.Add(id);
+            if (changed && !Save(s, fault)) foreach (var id in list) _withdrawn.Add(id);
             return new([], done);
         }
     }
@@ -215,12 +233,12 @@ public static class WorkshopUnsubQueue
         lock (_gate)
         {
             _sending.Remove(id);
-            var s = Load();
+            using var held = LoadToWrite(out var s, out var fault);
             if (!s.Pending.Remove(id)) return false;
             _quiet.Remove(id);
             if (!s.Blocked.Contains(id)) s.Blocked.Add(id);
             s.Since[id] = DateTime.UtcNow;
-            Save(s);
+            Save(s, fault);
             return true;
         }
     }
@@ -232,11 +250,11 @@ public static class WorkshopUnsubQueue
         lock (_gate)
         {
             _withdrawn.Remove(id);
-            var s = Load();
+            using var held = LoadToWrite(out var s, out var fault);
             if (s.Blocked.Contains(id)) return false;
             s.Blocked.Add(id);
             s.Since[id] = DateTime.UtcNow;
-            Save(s);
+            Save(s, fault);
             return true;
         }
     }
@@ -254,10 +272,10 @@ public static class WorkshopUnsubQueue
         {
             if (_fetching.GetValueOrDefault(id) > 1) { _fetching[id]--; return; }
             _fetching.Remove(id);
-            var s = Load();
+            using var held = LoadToWrite(out var s, out var fault);
             if (!s.Blocked.Contains(id)) return;
             s.Since[id] = DateTime.UtcNow;
-            Save(s);
+            Save(s, fault);
         }
     }
 
@@ -266,8 +284,8 @@ public static class WorkshopUnsubQueue
     {
         lock (_gate)
         {
-            var s = Load();
-            if (!s.Pending.Contains(id) && s.Blocked.Remove(id)) Save(s);
+            using var held = LoadToWrite(out var s, out var fault);
+            if (!s.Pending.Contains(id) && s.Blocked.Remove(id)) Save(s, fault);
         }
     }
 
@@ -276,10 +294,10 @@ public static class WorkshopUnsubQueue
     {
         lock (_gate)
         {
-            var s = Load();
+            using var held = LoadToWrite(out var s, out var fault);
             _quiet.Remove(id);
             bool changed = s.Pending.Remove(id) | s.Blocked.Remove(id);
-            if (changed) Save(s);
+            if (changed) Save(s, fault);
         }
     }
 
@@ -327,7 +345,8 @@ public static class WorkshopUnsubQueue
     {
         lock (_gate)
         {
-            var s = Load();
+            if (Load().Blocked.Count == 0) return []; // asked with every state the sidebar shows: no write lock for nothing
+            using var held = LoadToWrite(out var s, out var fault);
             var back = new List<string>();
             bool changed = false;
             foreach (var id in s.Blocked.Except(s.Pending).Where(id => !_fetching.ContainsKey(id)).ToList())
@@ -338,7 +357,7 @@ public static class WorkshopUnsubQueue
                 back.Add(id);
                 changed = true;
             }
-            if (changed) Save(s);
+            if (changed) Save(s, fault);
             return back;
         }
     }
