@@ -38,6 +38,9 @@
 #          shown them (/library/import-failures/seen), a restart between or not; one that comes in later, or goes from its
 #          watched folder, is told no more; a watched folder's unreadable file is tried and told once per change of it,
 #          whatever passes and restarts follow.
+#  long names: names up to the longest a file can have, linked, copied and from a watched folder: cut at a whole character
+#          only when an item's own files couldn't be named after them, two that start the same stay two items, no pass brings
+#          one in again, delete and Undo work, no source changed.
 #  cut off: an import the backend's end stops goes on at the next start with what it had left (<data>/imports, gone once it is
 #          done): SIGTERM (exit within 3 s) while a picture is being placed, SIGKILL while a landed video's card is made, a
 #          power cut's torn last line; every file is in once, linked or copied as asked, one that landed without its index
@@ -708,6 +711,41 @@ post /library/import-failures/seen "$(jq -nc --argjson p "$(P "$FD/dbad.png")" '
 check "…the watch neither tries nor tells it again" "$(tried "$FD/dbad.png") $(failures "$FD")" "1 []"
 for d in "$FW" "$FD"; do post /library/watched "$(jq -nc --arg w "$d" '{path: $w, remove: true}')" > /dev/null; done
 for t in fgood fpic fcut wone wtwo dgood; do post /library/delete "$(item "$t")" > /dev/null; done
+
+echo "== long names: an item named after the longest file name there can be"
+LN=$T/long; mkdir -p "$LN"
+rep() { printf "$1%.0s" $(seq "$2"); }
+J=$(rep 日 82); FAMILY=$(printf '\U1F468\u200D\U1F469\u200D\U1F467'); X=$(rep x 230); K=$(rep k 244)
+vid "$LN/${J}あ.mp4"; vid "$LN/${J}い.mp4" red; pic "$LN/$X$FAMILY.jpeg"; vid "$LN/$K.mp4"
+LN_SUM=$(treesum "$LN")
+# what the library has from $1: "<key's characters>:<its start>:<link|copy>:<card picture>", in the keys' order
+longs() {
+  jq -r --arg d "import:$1/" 'to_entries[] | select((.value.sourceUrl // "") | startswith($d)) | .key' "$IMP/index.json" | sort | while IFS= read -r k; do
+    f=$(find "$IMP/$k" -mindepth 1 -maxdepth 1 ! -name "$k.jpg"); l=copy; [ -L "$f" ] && l=link
+    echo "$(jq -rn --arg k "$k" '$k | length') ${k: -4} $l$([ -s "$IMP/$k/$k.jpg" ] && echo " card")"
+  done | paste -sd, -
+}
+JK=$(rep 日 81); J1="$(rep 日 80) (1)"
+WANT="230 xxxx FORM card,244 kkkk FORM card,81 日日日日 FORM card,84  (1) FORM card"
+norm() { tr ',' '\n' | sort | paste -sd, -; }
+post /library/import-found "$(jq -nc --argjson p "$(P "$LN/${J}あ.mp4" "$LN/${J}い.mp4" "$LN/$X$FAMILY.jpeg" "$LN/$K.mp4")" '{paths: $p, copy: true}')" > /dev/null; wait_for 40 idle
+check "copied: each is in under its name, cut at a whole character where it must be, with its card picture" "$(longs "$LN" | norm)" "$(echo "${WANT//FORM/copy}" | norm)"
+check "…none is told as failed" "$(failures "$LN")" '[]'
+check "…two that start the same hold their own files" "$(cmp "$LN/${J}あ.mp4" "$IMP/$JK/$JK.mp4" && cmp "$LN/${J}い.mp4" "$IMP/$J1/$J1.mp4" && echo own)" own
+post /library/import-found "$(jq -nc --argjson p "$(P "$LN/${J}い.mp4")" '{paths: $p, copy: true}')" > /dev/null; wait_for 40 idle
+check "…one imported again is the same item" "$(longs "$LN" | norm)" "$(echo "${WANT//FORM/copy}" | norm)"
+LK=$(lib | jq -c --arg d "$IMP/$X/" '[.[] | select(.videoPath | startswith($d))][0]')
+post /library/trash "$(jq -nc --argjson i "$LK" '{items: [$i]}')" > /dev/null; GONE=$([ -e "$IMP/$X" ] || echo gone); post /library/undo '{}' > /dev/null
+check "…deleted and brought back by Undo" "$GONE $([ -s "$IMP/$X/$X.still.jpeg" ] && echo back)" "gone back"
+LNW=$T/long-watch; cp -r "$LN" "$LNW"
+for k in "$X" "$K" "$JK" "$J1"; do post /library/delete "$(lib | jq -c --arg d "$IMP/$k/" '[.[] | select(.videoPath | startswith($d))][0]')" > /dev/null; done
+post /library/import-found "$(jq -nc --arg w "$LNW" '{paths: [], copy: false, watch: $w}')" > /dev/null
+longn() { [ "$(longs "$LNW" | norm)" = "$(echo "${WANT//FORM/link}" | norm)" ]; }
+wait_for 25 longn; sleep 4; vid "$LNW/lafter.mp4"; wait_for 12 has lafter; sleep 2
+check "a watched folder's come in once, linked, whatever passes follow" "$(has lafter && echo passed) $(longs "$LNW" | tr ',' '\n' | grep -v fter | norm) $(ls -d "$IMP/$(rep 日 10)"* | wc -l)" "passed $(echo "${WANT//FORM/link}" | norm) 2"
+check "…no source is changed" "$(treesum "$LN") $(rm "$LNW/lafter.mp4"; treesum "$LNW")" "$LN_SUM $LN_SUM"
+post /library/watched "$(jq -nc --arg w "$LNW" '{path: $w, remove: true}')" > /dev/null
+for d in "$IMP/$(rep 日 10)"* "$IMP/$X" "$IMP/$K"; do post /library/delete "$(lib | jq -c --arg d "$d/" '[.[] | select(.videoPath | startswith($d))][0]')" > /dev/null; done
 stopbe
 
 echo "== presets: a preset folder is its own preset item and brings its base scene from the same tree"

@@ -243,11 +243,10 @@ public static partial class ImportService
     {
         foreach (var (key, m) in LibraryStore.LoadIndex(LibraryStore.Imported))
             if (m.SourceUrl == sourceId) return key;
-        string name = LibraryService.SanitizeName(title) is { Length: > 0 } n ? n : "imported";
         string dir = LibraryStore.SourceDir(LibraryStore.Imported);
-        for (int i = 1; ; i++)
+        for (int n = 0; ; n++)
         {
-            string candidate = i == 1 ? name : $"{name} ({i - 1})";
+            string candidate = LibraryService.ItemName(title, "imported", n);
             if (candidate != "index.json" && !Taken(Path.Combine(dir, candidate))) return candidate;
         }
     }
@@ -302,8 +301,8 @@ public static partial class ImportService
         });
     }
 
-    // PlaceAsync's side file; with a media extension after it too, as an earlier build named it: one left in an item's folder
-    // would be taken for its media
+    // PlaceAsync's side file; after the media's name and with a media extension behind it too, as earlier builds named it: one
+    // left in an item's folder would be taken for its media
     [System.Text.RegularExpressions.GeneratedRegex(@"\.[0-9a-f]{32}\.part(\.[^./]+)?$")]
     private static partial System.Text.RegularExpressions.Regex PartName();
 
@@ -398,10 +397,11 @@ public static partial class ImportService
     }
 
     // `dest` appears whole or not at all: written as a side file, then renamed over it. The side file has no media extension:
-    // a listing takes any video in an item's folder for the item's own. Guard: scripts/test-folder-import.sh § meanwhile
+    // a listing takes any video in an item's folder for the item's own (guard: scripts/test-folder-import.sh § meanwhile). Its
+    // name is its own, not dest's and more, which a long title leaves no room for (LibraryService.ItemName).
     private static async Task PlaceAsync(string dest, Func<string, Task> write)
     {
-        string part = $"{dest}.{Guid.NewGuid():N}.part";
+        string part = Path.Combine(Path.GetDirectoryName(dest)!, $".{Guid.NewGuid():N}.part");
         try
         {
             await write(part);

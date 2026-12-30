@@ -543,10 +543,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       the Library: their `local/<id>` links lead nowhere, and the auto-import makes no new link where an old one is
       (`LibraryService.SyncWallpaperEngine`). Point them at Steam's folder of today, as a restored one already is
       (`LibraryTrash.Repoint`). Read in the code, not reproduced.
-- [ ] A video, gif or picture whose file name is over ~210 bytes (70 Japanese characters) can't be imported: the item's
-      files carry the name plus a suffix, past the 255 bytes a file name may have (`ImportService.PlaceAsync`), and the
-      user is only told "It couldn't be added to the library". Cut the item's name at a whole character
-      (`LibraryService.SanitizeName`), leaving room for the longest suffix. Reproduced.
 - [ ] A download whose index entry can't be written (a full disk, an unreadable `index.json`) is answered as done and lands
       without its page: Browse doesn't mark it as in the library, and downloading it again adds a second one
       (`DownloadHelper.Record` ignores the failed write; an import takes the item back and fails: `ImportService.AdmitAsync`).

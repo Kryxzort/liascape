@@ -1152,7 +1152,7 @@ class H(http.server.BaseHTTPRequestHandler):
         except OSError: pass
     def do_GET(self):
         mode = open(ctl + ".mode").read().strip()
-        if self.path == "/page":
+        if self.path.startswith("/page"):
             b = f"<html><video><source type='video/mp4' src='http://{self.headers['Host']}/rain.mp4'></video></html>".encode()
             self.body(b, "text/html", "whole")
         elif mode in ("gone", "gone-as-mp4") and self.path == "/rain.mp4":
@@ -1178,7 +1178,7 @@ within() { for _ in $(seq 1 $(($1 * 10))); do "${@:2}" && return 0; sleep 0.1; d
 download() {
   echo "$1" > "$T/site.mode"; rm -f "$T/site.go" "$T/dl.code"
   curl -s -m 60 -H "X-Liascape-Token: $TOKEN" -H 'Content-Type: application/json' -o "$T/dl.body" -w '%{http_code}' -X POST "$U/download" \
-    -d "$(jq -nc --argjson s "$SRCNO" --arg u "$SITE" '{source: $s, apply: false, result: {title: "Half Rain", thumbnailUrl: ($u + "/thumb.jpg"), pageUrl: ($u + "/page")}}')" > "$T/dl.code" & CP=$!
+    -d "$(jq -nc --argjson s "$SRCNO" --arg u "$SITE" --arg t "${2:-Half Rain}" --arg p "${3:-/page}" '{source: $s, apply: false, result: {title: $t, thumbnailUrl: ($u + "/thumb.jpg"), pageUrl: ($u + $p)}}')" > "$T/dl.code" & CP=$!
 }
 # some of what is being fetched is on disk, in a file that isn't there otherwise
 partly() { [ -n "$(find "$LIB" -type f -newer "$T/mark" -size +"${1:-60}"k)" ]; }
@@ -1220,6 +1220,13 @@ check "asked for twice at once: both answered, one item" "$(cat "$T/dl.code") $(
 touch "$T/mark"; download hold; C1=$CP; within 10 partly || bad "half the video never reached the disk (proved nothing)"
 download hold; sleep 0.5; kill "$C1"; wait "$C1" 2>/dev/null; touch "$T/site.go"; wait "$CP"
 check "asked for twice, the first cancelled: the second brings it" "$(cat "$T/dl.code") $(rains) $(left)" '200 ["Half Rain"] 1 0'; wipe
+
+# a title longer than a file name can be, cut where its files' names still fit; another that starts the same is its own item
+LT=$(printf '雨%.0s' $(seq 100)); LT0=${LT:0:81}; LT1="${LT:0:80} (1)"
+download whole "${LT}a" "/page?a"; wait "$CP"; CODES=$(cat "$T/dl.code"); download whole "${LT}b" "/page?b"; wait "$CP"
+check "a long title: two that start the same are two items, whole, with their pictures and titles" \
+  "$CODES $(cat "$T/dl.code") $(for k in "$LT0" "$LT1"; do cmp -s "$SITEV" "$LIB/desktophut/$k/$k.mp4" && [ -s "$LIB/desktophut/$k/$k.jpg" ] && echo whole; done | paste -sd' ') $(jq -c --arg t "$LT" '[.[].title | ltrimstr($t)] | sort' "$LIB/desktophut/index.json") $(left)" \
+  '200 200 whole whole ["a","b"] 2 0'; wipe
 
 # a trash batch waiting for its Undo, and a link named like a download's folder to one of the user's: a start deletes neither's files
 mkdir -p "$LIB/.trash/0badcafe/imported/kept" "$T/theirs"; echo keep > "$LIB/.trash/0badcafe/imported/kept/kept.mp4"; echo mine > "$T/theirs/mine.mp4"

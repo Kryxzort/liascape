@@ -1672,6 +1672,27 @@ public static class LibraryService
         return clean is "." or ".." ? "" : clean;
     }
 
+    // An item's folder name from its title, the n-th try at a free one ("Rain", "Rain (1)", …); `fallback` when the title leaves
+    // none. Its files are named <key><suffix>, so a title too long for that is cut at a whole character, with room for the
+    // longest suffix and the " (n)"; one that fits stays as it is. No file of an item gets a suffix longer than LongestSuffix.
+    // Guard: scripts/test-folder-import.sh § long names, scripts/test-item-actions.sh § browse download "a long title"
+    internal static string ItemName(string title, string fallback, int n)
+    {
+        string name = SanitizeName(title) is { Length: > 0 } s ? s : fallback, more = n == 0 ? "" : $" ({n})";
+        int room = FileNameBytes - LongestSuffix.Length - more.Length;
+        if (System.Text.Encoding.UTF8.GetByteCount(name) <= room) return name + more;
+        int bytes = 0, end = 0;
+        while (end < name.Length)
+        {
+            int next = System.Globalization.StringInfo.GetNextTextElementLength(name, end);
+            if ((bytes += System.Text.Encoding.UTF8.GetByteCount(name.AsSpan(end, next))) > room) break;
+            end += next;
+        }
+        return (name[..end].TrimEnd() is { Length: > 0 } cut ? cut : fallback) + more;
+    }
+    private const int FileNameBytes = 255;                  // the most a Linux file name holds (NAME_MAX)
+    private const string LongestSuffix = ".still.jpeg";     // StillName; a trashed item's ".meta.json" is one shorter
+
     // Extracts the numeric workshop item ID from a Steam community URL (?id=NNN / &id=NNN).
     public static string? ExtractSteamWorkshopId(string url)
     {

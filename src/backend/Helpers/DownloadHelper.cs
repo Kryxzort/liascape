@@ -137,11 +137,10 @@ public static class DownloadHelper
             {
                 string dir = LibraryStore.SourceDir(source);
                 // a title that leaves no name would make the key "" and the item's folder the library folder itself
-                string name = LibraryService.SanitizeName(d.Title) is { Length: > 0 } n ? n : "wallpaper";
                 Directory.CreateDirectory(dir);
                 // made, not looked for first: a folder import may link the user's own folder under that name at any moment (index.json
                 // is the library's own file, there or not yet)
-                key = Enumerable.Range(0, int.MaxValue).Select((n) => n == 0 ? name : $"{name} ({n})")
+                key = Enumerable.Range(0, int.MaxValue).Select((n) => LibraryService.ItemName(d.Title, "wallpaper", n))
                     .First((k) => k != "index.json" && LibraryService.MakeNewDir(Path.Combine(dir, k)));
                 folder = Path.Combine(dir, key);
                 string? Land(string? from)
@@ -300,7 +299,9 @@ public static class DownloadHelper
     {
         if (string.IsNullOrEmpty(url)) return null;
         string ext = Path.GetExtension(Uri.TryCreate(url, UriKind.Absolute, out var u) ? u.AbsolutePath : url);
-        string to = Path.Combine(folder, key + (ext.Length > 0 ? ext : fallbackExt));
+        // longer than any picture's: not an extension, and no room for it after a long title (LibraryService.ItemName)
+        if (ext.Length is 0 or > 5) ext = fallbackExt ?? "";
+        string to = Path.Combine(folder, key + ext);
         try
         {
             await BringAsync(url, to, copy, referer: null, progress: null, ct);
