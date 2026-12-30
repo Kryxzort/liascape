@@ -477,7 +477,9 @@ public static class FolderImportOps
             {
                 if (have.Meta.WatchedFrom == null && Other(have.Meta, f))
                 {
-                    if (f.Subscription || (f.Kind == "scene" && !s.AllowScenes) || ImportFailures.Hopeless(f.Path, f.Sig)) continue;
+                    // (InLibrary only says that this path has an item, the copy's own)
+                    if (f.Subscription || (f.WorkshopId != null && known.WorkshopIds.Contains(f.WorkshopId))
+                        || (f.Kind == "scene" && !s.AllowScenes) || ImportFailures.Hopeless(f.Path, f.Sig)) continue;
                     if (f.Mtime > cutoff) { unsettled = true; continue; }
                     if (SizeOf(have.Meta.SourceSig!) == SizeOf(f.Sig))
                     {

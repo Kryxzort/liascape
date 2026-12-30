@@ -22,6 +22,7 @@
 #          One the user removes in any way (deleted, unsubscribed, the library cleared) stays out; one whose removal fails is
 #          still the folder's, its source not left out.
 #          The same when the outer folder reaches the inner one through a link.
+#          A Workshop item at a let-go copy's path that the library has already isn't imported once more.
 #  meanwhile: the library read while an import is putting its file in place: the half copy is never listed, the read never
 #          deletes the item's folder, the import comes in whole; an import that doesn't come in (its file gone, an index that
 #          can't be written) answers and logs why and leaves nothing behind.
@@ -694,6 +695,18 @@ watch "$KI"; k1we() { has k1 && has kwe; }
 if wait_for 10 k1we; then ok "their folder removed and added again brings them back"; else bad "their folder removed and added again brings them back"; fi
 watch "$KI" true; watch "$KO" true
 stopbe
+
+echo "== watch: another Workshop item at a let-go copy's path, which the library has already"
+startbe LIASCAPE_WATCH_DEBOUNCE_MS=300 LIASCAPE_WATCH_STABLE_MS=500 LIASCAPE_WATCH_RESCAN_MS=1500
+WK=$T/other-id; mkdir -p "$WK"; vid "$WK/wk.mp4"; wevid "$WK/it" "Id One" 7100000001; wevid "$WE/7100000002" "Id Two" 7100000002
+ln -s "$WE/7100000002" "$LIB/local/7100000002"
+jq '."7100000002" = {title: "Id Two", workshopId: "7100000002"}' "$LIB/local/index.json" > "$T/li" && cat "$T/li" > "$LIB/local/index.json"
+post /library/watched "$(jq -nc --arg w "$WK" '{path: $w, copy: true}')" > /dev/null; wait_for 10 has "Id One"; wait_for 10 idle
+rm -r "$WK/it"; idfree() { [ "$(meta "Id One" | jq -r .watchedFrom)" = null ]; }; wait_for 8 idfree
+cp -r "$WE/7100000002" "$WK/.it"; echo more > "$WK/.it/note"; mv "$WK/.it" "$WK/it"; vid "$WK/wk2.mp4"; wait_for 10 has wk2; sleep 2
+check "it is in the library once, the copy as it was" "$(lib | jq -c '[.[] | select(.workshopId == "7100000002" or .workshopId == "7100000001") | .title] | sort') $(idfree && echo "let go")" '["Id One","Id Two"] let go'
+post /library/watched "$(jq -nc --arg w "$WK" '{path: $w, remove: true}')" > /dev/null
+rm "$LIB/local/7100000002"; stopbe
 
 echo "== failed: an import that doesn't end in the library is told, by name and reason, until a page has shown it"
 startbe LIASCAPE_WATCH_DEBOUNCE_MS=300 LIASCAPE_WATCH_STABLE_MS=500 LIASCAPE_WATCH_RESCAN_MS=1500
