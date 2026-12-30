@@ -77,8 +77,10 @@ rewound if it ended because of it).
   first reachable boundary once a drop was seen (before that, the `time_pos` estimate runs ~17 ms ahead). A speed
   change in the wait moves every boundary: the one chosen (`target_end`) and the drop behind it are dropped, the
   rescaled estimate decides whether this pass's end is still a whole effect away (else the next one's), and the next
-  drop anchors again. Once the effect runs it keeps its length
-  (`follow_a_end` is for an A of its own).
+  drop anchors again. Once the effect runs, `follow_a_end` ends it with that same boundary at the
+  new speed, rescaled like the estimate (`target_end`; never with the pass then playing, one of several when the
+  effect is longer than the clip): each output's transition follows for itself, compressed only, as for an A of its
+  own. An effect that started at once on a clip shorter than itself aimed at no boundary and keeps its length.
 - **Bounded:** an A that never reaches its end (errored without `Ended`, stalled, no duration) starts the effect
   after its remaining play time + `ALIGN_SLACK` (10 s), `transition.align_fallback`. An A `Error` counts as ended
   at once. For a shared looping A it is the chosen boundary + `ALIGN_SLACK` once one is chosen: that can be a pass

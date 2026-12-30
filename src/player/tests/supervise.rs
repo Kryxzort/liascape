@@ -1945,6 +1945,49 @@ fn a_crash_while_a_timer_switch_loads_keeps_the_rotation() {
     assert_eq!(cur, [json!(items[2])], "nothing skipped, nothing twice");
 }
 
+/// The same crash after the loading item was removed from the playlist: that item still comes up,
+/// as in a player that didn't crash, and the rotation goes on with the one that came after it. The
+/// restored player took it for a stranger's wallpaper and never switched again.
+#[test]
+fn a_crash_after_the_loading_item_is_removed_keeps_the_rotation() {
+    let Some(mut sup) = sup_scenes(&[]) else {
+        return;
+    };
+    let slow = common::synthetic_scene("sup-removed-load", &Default::default());
+    set_load_ms(s(&slow), 60_000);
+    let items = [prog_clip("rl_a", 10.0), s(&slow).to_string(), prog_clip("rl_c", 10.0), prog_clip("rl_d", 10.0)];
+    let mut c = sup.client();
+    let list: Vec<&str> = items.iter().map(String::as_str).collect();
+    create_program(&mut c, &list, json!({"mode": "timer", "interval_ms": 2500}));
+    c.ok("program.play", json!({"id": "prog:main"}));
+    wait_state(&mut c, Duration::from_secs(10), |st| {
+        let p = program(st, "prog:main");
+        p["phase"] == "switching" && p["path"] == items[0] && p["next"] == items[1]
+    });
+    let left: Vec<Value> = [0, 2, 3].iter().map(|&i| prog_item(&items[i])).collect();
+    c.ok("set", json!({"path": "prog:main.items", "value": left}));
+    drop(c);
+    // both files hold the edit: `program.json` the shorter list, the snapshot its revision
+    let def = state_dir(&sup.root).join("program.json");
+    sup.wait_snapshot(SNAPSHOT_WAIT, |sn| {
+        let f: Option<Value> = std::fs::read(&def).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        f.is_some_and(|f| {
+            f["programs"][0]["props"]["items"].as_array().is_some_and(|i| i.len() == 3)
+                && f["rev"] == sn["programs"][0]["rev"]
+        })
+    });
+    let before = crash_while_the_next_loads(&mut sup, "prog:main", "VIRTUAL-1", &[&items[1]]);
+    assert_eq!((&before["path"], &before["next"]), (&json!(items[0]), &json!(items[1])));
+    let mut c = sup.client();
+    let p = wait_incoming_plays(&mut c, "prog:main", "VIRTUAL-1", &before);
+    assert_eq!(p["index"], json!(-1), "it left the items: {p}");
+    wait_state(&mut c, Duration::from_secs(15), |st| {
+        program(st, "prog:main")["path"] == items[3]
+    });
+    let cur: Vec<Value> = c.logs("program.current").iter().map(|e| e["path"].clone()).collect();
+    assert_eq!(cur, [json!(items[2]), json!(items[3])], "nothing skipped, nothing twice");
+}
+
 /// The same crash with a Next on a screen's own shuffled playlist, at a cycle's end (the incoming
 /// item is the first of a fresh shuffle that no file holds yet): the new cycle goes on from it,
 /// every item once, and All's playlist on the other screen is untouched.

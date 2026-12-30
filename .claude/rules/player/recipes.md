@@ -56,9 +56,12 @@ scene specifics in [scenes.md](scenes.md); the backend's rotation contract in
   `anim::compress_to_keeps_value_and_shape`.
 - `align: end` on a shared looping A: a speed change drops the chosen boundary (`target_end`) and the `time_pos` drop it
   was counted from; choose again from the rescaled estimate, then from the next drop. The fallback
-  waits for the boundary chosen (+ `ALIGN_SLACK`), which can be a pass later than the wait began in. Guards:
-  `align_end_on_a_shared_loop_follows_a_speed_change`,
-  `tests/transition.rs::shared_a_align_end_boundary_follows_a_speed_change`.
+  waits for the boundary chosen (+ `ALIGN_SLACK`), which can be a pass later than the wait began in. Once the effect
+  runs, `target_end` is the boundary it ends on and a speed change rescales it for `follow_a_end`; never follow the
+  estimate of the pass now playing. Guards:
+  `align_end_on_a_shared_loop_follows_a_speed_change`, `align_end_on_a_shared_loop_follows_a_speed_change_mid_effect`,
+  `tests/transition.rs` `shared_a_align_end_boundary_follows_a_speed_change`,
+  `shared_a_align_end_effect_follows_a_speed_up`.
 - reveal/frozen snapshot only an A whose picture can still change: a still (by kind) or an ended A is held
   as itself. A video is never a still, even with no known duration.
 - Never pause, ramp, loop-change or destroy an A shown by a layer outside the request (shared A).
@@ -115,8 +118,11 @@ scene specifics in [scenes.md](scenes.md); the backend's rotation contract in
   `key_seq`): a crash can leave a rename in only one of their files. Guards: `tests/program.rs` `rekey_*`,
   `tests/supervise.rs::rekey_survives_a_crash_after_its_write`, `::rekey_recovers_from_any_mix_of_the_state_files`.
 - Save a program in the snapshot as current on the item the same snapshot shows on its outputs (`Prog::snap`): a switch
-  on its way is saved there as its B, and a program saved on another item comes back idle. Guards: `tests/supervise.rs`
-  `a_crash_while_a_timer_switch_loads_keeps_the_rotation`, `a_crash_while_a_next_loads_keeps_a_screens_shuffle`.
+  on its way is saved there as its B, and a program saved on another item comes back idle. Never ask that item to be
+  in the program's items still: one removed while it loads or plays plays on, after a restore too. Guards:
+  `tests/supervise.rs` `a_crash_while_a_timer_switch_loads_keeps_the_rotation`,
+  `a_crash_while_a_next_loads_keeps_a_screens_shuffle`,
+  `a_crash_after_the_loading_item_is_removed_keeps_the_rotation`.
 - Write `program.json` only when a definition changed (`def_dirty`), never on the 2 s snapshot refresh.
   A crash restart restores exactly; only `--session-start` applies `start_mode`.
   Guard: `tests/program.rs::resume_retimes_a_countdown_saved_under_other_settings`.

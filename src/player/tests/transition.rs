@@ -1238,6 +1238,66 @@ fn shared_a_align_end_boundary_follows_a_speed_change() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// A's speed goes up while the effect runs, on two outputs with a transition of their own from the
+/// same A (the third only shows it): both effects still end as the pass they were to end with does
+/// (± 1 frame), not after their old length, 350 ms into A's next pass.
+#[test]
+fn shared_a_align_end_effect_follows_a_speed_up() {
+    let b_clip = blue10(); // made before A plays, as above
+    let Some(mut h) = Harness::new(&["VIRTUAL-1", "VIRTUAL-2", "VIRTUAL-3"]) else {
+        return;
+    };
+    let all = ["VIRTUAL-1", "VIRTUAL-2", "VIRTUAL-3"];
+    let a = h.play(&idx(90), json!({"loop": true}), &all);
+    // over 2 s left when asked: this pass's end is the one the 1 s effect ends with
+    assert!(
+        h.tick_until(MS(10_000), |h| h.corner(&a).is_some_and(|c| (5..25).contains(&c))),
+        "A never came near its start"
+    );
+    let corrs: Vec<_> = all[..2]
+        .iter()
+        .map(|o| {
+            h.start(json!({
+                "outputs": format!("out:{o}"), "to": {"path": s(&b_clip), "loop": true},
+                "effect_id": "fade", "duration_ms": 1000, "method": "full-live", "align": "end"
+            }))
+        })
+        .collect();
+    let t0 = start_of(&h.wait_event(&corrs[0], "transition.started", MS(15_000)));
+    h.tick_to(t0 + MS(300));
+    for c in &corrs {
+        assert!(h.event(c, "transition.started").is_some(), "both run: {:?}", h.tr_events);
+        assert!(h.event(c, "transition.handoff").is_none(), "mid-effect: {:?}", h.tr_events);
+    }
+    h.graph
+        .set(
+            &liascape_player::anim::PropPath(format!("{a}.speed")),
+            liascape_player::graph::PropValue::F64(2.0),
+        )
+        .unwrap();
+    // the first wrap from here is the end of the pass the effect was to end with
+    let mut wrap: Option<f64> = None;
+    let mut last_c = h.corner(&a).unwrap();
+    let from = h.mark();
+    while wrap.is_none() || corrs.iter().any(|c| h.event(c, "transition.handoff").is_none()) {
+        assert!(h.within(from, MS(10_000)), "never handed off, or A never wrapped: {:?}", h.tr_events);
+        h.tick();
+        let c = h.corner(&a).unwrap();
+        if wrap.is_none() && c < 10 && last_c > 80 {
+            wrap = Some(ms(h.now()));
+        }
+        last_c = c;
+    }
+    let errs: Vec<f64> = corrs
+        .iter()
+        .map(|c| h.event(c, "transition.handoff").unwrap().at_ms - wrap.unwrap())
+        .collect();
+    println!("shared_a_align_end_effect 2x: handoffs − A's visible wrap = {errs:+.1?} ms");
+    assert!(errs.iter().all(|e| e.abs() <= 33.4), "{errs:+.1?} ms from the end of A's pass");
+    assert!(h.bool(&format!("{a}.loop")) && !h.bool(&format!("{a}.paused")));
+    assert_eq!(h.cur("VIRTUAL-3"), vec![a.clone()], "A left VIRTUAL-3");
+}
+
 /// Invariant #6: a start on an output whose transition is Running
 /// commits it, for every method — T1's B unpaused at once, its gain continuous at the commit
 /// (a frozen B, held silent, never steps on at full level), its xfade/anticlick at 0 dB within

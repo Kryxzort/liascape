@@ -407,7 +407,8 @@ struct Tr {
     drop_at: Option<f64>,
     /// `time_pos` dropped in this very iteration (the last frame is on screen now).
     dropped_now: bool,
-    /// Looping A, full-live: the boundary chosen for the effect to end on.
+    /// Looping A, full-live: the boundary chosen for the effect to end on. While the effect runs,
+    /// where that boundary is at A's speed now (`follow_a_end`; `None`: it wasn't aimed at one).
     target_end: Option<f64>,
     /// Looping A, reveal/frozen/cut: the boundary to start at (last frame copied).
     boundary: Option<f64>,
@@ -1892,17 +1893,14 @@ impl Transitions {
         Some(Duration::from_secs_f64(t.max(0.0)).max(self.prev_now))
     }
 
-    /// A full-live `align: end` effect whose lead A it keeps ending with — the lead A, if
-    /// it is ours (a shared looping A never ends: its boundary is chosen before the effect
-    /// starts, and a running effect keeps its length) and a kind that ends (not a still, not a
-    /// scene).
+    /// A full-live `align: end` effect whose lead A it keeps ending with — the lead A, ours or
+    /// shown elsewhere too, if it is a kind that ends (not a still, not a scene).
     fn follows_a_end(&self, tr: &Tr, g: &Graph) -> Option<String> {
         if tr.effect_id.is_none() || tr.method != Method::FullLive || tr.align != Align::End {
             return None;
         }
-        let side = &tr.sides[tr.lead?];
-        let a = side.a.clone()?;
-        (!side.shared && is_source(g, &a) && !never_ends(g, &a)).then_some(a)
+        let a = tr.lead_a()?.to_string();
+        (is_source(g, &a) && !never_ends(g, &a)).then_some(a)
     }
 
     /// full-live `align: end`, Running: the effect ends with A — a speed-up that moves A's
@@ -1915,6 +1913,11 @@ impl Transitions {
     /// frame for the difference (up to 0.5 s seen under random 0.25–4× drags). Never
     /// stretched: after a slow-down the effect ends before A, which is invisible (B is fully
     /// shown) and keeps the requested D as the longest it runs.
+    ///
+    /// An A that loops on (another output shows it too) has no end: the effect ends with the pass
+    /// it was aimed at, whose boundary moves with the speed (`Tr::target_end`). Never A's end
+    /// estimate there: that is the pass now playing, one of several in an effect longer than A.
+    /// Guard: `align_end_on_a_shared_loop_follows_a_speed_change_mid_effect`.
     fn follow_a_end(&mut self, tr: &mut Tr, g: &Graph, anim: &mut Animator, now: Duration) {
         let Some(hold) = tr.end_hold else {
             return;
@@ -1925,8 +1928,13 @@ impl Transitions {
         track_lead(tr, g, now);
         // Moved? The estimate (the minimum, like the start's — `start_instant`) must have
         // come forward by more than `COMPRESS_MIN_GAIN`.
-        let Some(a_end) = estimated_end(tr) else {
-            return; // paused / no duration: nothing to follow
+        let a_end = if get_bool(g, &a, "loop") {
+            tr.target_end
+        } else {
+            estimated_end(tr)
+        };
+        let Some(a_end) = a_end else {
+            return; // paused / no duration / aimed at no boundary: nothing to follow
         };
         if a_end + hold > secs(tr.end_at) - secs(COMPRESS_MIN_GAIN) {
             return;
@@ -2034,10 +2042,14 @@ impl Transitions {
         tr.phase = Phase::Running;
         tr.t0 = t0;
         tr.end_at = t0 + tr.dur;
+        // planned to end with A: on this boundary, where A loops
+        tr.target_end = tr.end_hold.map(|_| secs(tr.end_at));
         // An effect started at once (A already shorter than D, ended, B late, the M2
         // fallback) keeps the last-frame hold it starts with; only a later move of A's
         // end compresses it (`follow_a_end`).
-        if tr.end_hold.is_none() && self.follows_a_end(tr, g).is_some() {
+        if tr.end_hold.is_none()
+            && self.follows_a_end(tr, g).is_some_and(|a| !get_bool(g, &a, "loop"))
+        {
             // against the raw estimate, like `follow_a_end`'s check: the ½-frame centring
             // appears once a frame step is seen and must not read as a move
             tr.end_hold = tr.end_est.map(|e| (secs(tr.end_at) - e).max(0.0));
@@ -2682,14 +2694,19 @@ fn track_lead(tr: &mut Tr, g: &Graph, now: Duration) {
         // under a continuous drag a fresh sample often never arrived between two changes and the
         // effect started late (speed storm).
         let n = secs(now);
+        let moved = |e: f64| n + (e - n).max(0.0) * s0 / speed;
         for e in tr.end_window.iter_mut() {
-            *e = n + (*e - n).max(0.0) * s0 / speed;
+            *e = moved(*e);
         }
         tr.align_deadline = None; // Re-derive the fallback from the new speed
-        // A shared looping A's boundaries, counted from a drop at the old speed, moved: `start_instant`
+        // A shared looping A's boundaries, counted from a drop at the old speed, moved. A running
+        // effect keeps the one it ends on, where it is now (`follow_a_end`); before it, `start_instant`
         // chooses again from the estimate, then from the next drop. A drop in this very tick stands (its
         // frame and the pass after it play at the new speed).
-        tr.target_end = None;
+        tr.target_end = tr
+            .target_end
+            .filter(|_| tr.phase == Phase::Running)
+            .map(moved);
         tr.skip_iteration = false;
         tr.respeed = true;
         if !tr.dropped_now {
@@ -3768,6 +3785,145 @@ mod tests {
                             a.wraps
                         ));
                     }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// The same shared A while the effect already runs: the pass it was to end with ends sooner at a
+    /// higher speed, and what is left of the effect ends with it, on each output's own transition;
+    /// it kept its old length and ended that much into A's next pass. Slower, it keeps its length
+    /// (`align_end_compression_keeps_the_hold_and_never_stretches`). A itself is another output's
+    /// too: no loop, pause or gain of it is touched.
+    #[test]
+    fn align_end_on_a_shared_loop_follows_a_speed_change_mid_effect() {
+        struct Case {
+            name: &'static str,
+            dur: f64,
+            pos: f64,
+            /// (ms into the effect, the new speed).
+            changes: Vec<(f64, f64)>,
+            /// The changes come in a pause (the player clock stands).
+            paused: bool,
+            /// B is ready after this many wraps (0: at once).
+            ready: usize,
+        }
+        let case = |name, changes: &[(f64, f64)]| Case {
+            name,
+            dur: 10.0,
+            pos: 7.0,
+            changes: changes.to_vec(),
+            paused: false,
+            ready: 0,
+        };
+        let dragged: Vec<(f64, f64)> =
+            (0..40).map(|i| (300.0 + 10.0 * i as f64, 1.02 + 0.02 * i as f64)).collect();
+        let cases = [
+            case("speed unchanged", &[]),
+            case("sped up", &[(500.0, 2.0)]),
+            case("slowed down", &[(500.0, 0.5)]),
+            case("sped up, then slowed down", &[(500.0, 2.0), (700.0, 0.5)]),
+            case("slowed down, then sped up", &[(500.0, 0.5), (1000.0, 4.0)]),
+            case("dragged up in small steps", &dragged),
+            Case { paused: true, ..case("sped up in a pause", &[(500.0, 2.0)]) },
+            // its end counted from a wrap seen in the wait, not from the first estimate
+            Case { pos: 8.5, ..case("sped up in the pass after", &[(500.0, 2.0)]) },
+            // the effect runs over two of A's wraps: it ends with the last, not the next one
+            Case { dur: 1.0, pos: 0.5, ready: 2, ..case("a clip shorter than the effect", &[(300.0, 2.0)]) },
+        ];
+        let mut wrong = Vec::new();
+        for c in &cases {
+            // one request (the other output only shows A), then one on each output at once
+            for two_groups in [false, true] {
+                let name = format!("{}, {} request(s)", c.name, 1 + usize::from(two_groups));
+                let mut h = H::new(&["V1", "V2"]);
+                let mut a = LoopA::new(&mut h, &["V1", "V2"], c.dur, c.pos);
+                let outs: &[&str] = if two_groups { &["V1", "V2"] } else { &["V1"] };
+                let ts: Vec<(CorrId, String)> = outs
+                    .iter()
+                    .map(|o| {
+                        let mut r = req("/b.mkv", "full-live", "end", Some("fade"));
+                        r["duration_ms"] = json!(2000);
+                        r["outputs"] = json!(format!("out:{o}"));
+                        let t = h.start(r);
+                        let b = h.b_of(&t);
+                        // no sound to wait for: its ramp-in starts with the effect
+                        h.observe(&b, "has_audio", PropValue::Bool(false));
+                        h.observe(&b, "ready", PropValue::Bool(c.ready == 0));
+                        (t, b)
+                    })
+                    .collect();
+                let mut changes = c.changes.iter().copied().peekable();
+                // the wrap the effect was to end on, and its end: that wrap, never past its length
+                let (mut boundary, mut end) = (None::<f64>, f64::MAX);
+                let mut max_dp = 0.0f64;
+                let mut prev = None;
+                while ts.iter().any(|(t, _)| !h.has(t, "transition.handoff")) {
+                    a.tick(&mut h);
+                    assert!(secs(h.now) < 60.0, "{name}: no handoff");
+                    if c.ready > 0 && a.wraps.len() == c.ready {
+                        for (_, b) in &ts {
+                            h.observe(b, "ready", PropValue::Bool(true));
+                        }
+                    }
+                    let Some(start) = event_ms(&h, &ts[0].0, "transition.started") else {
+                        continue;
+                    };
+                    let now = secs(h.now) * 1000.0;
+                    if boundary.is_none() {
+                        // read back from the effect's real start: it is planned to end on a wrap
+                        let at = h.events.iter().find_map(|e| match &e.kind {
+                            TransitionEventKind::Started { start_ms, .. } => Some(*start_ms),
+                            _ => None,
+                        });
+                        end = at.unwrap_or(start) + 2000.0;
+                        boundary = Some(end);
+                    }
+                    if let Some(p) = get_f64(&h.g, &get_str(&h.g, "lay:V1:main", "content"), "progress") {
+                        max_dp = max_dp.max(prev.map_or(0.0, |q: f64| p - q));
+                        prev = Some(p);
+                    }
+                    if let Some(&(_, speed)) = changes.peek().filter(|(at, _)| now >= start + at) {
+                        changes.next();
+                        let to = now + (boundary.unwrap() - now) * a.speed / speed;
+                        (boundary, end) = (Some(to), end.min(to));
+                        if c.paused {
+                            h.tick(0, &[]);
+                        }
+                        a.set_speed(&mut h, speed);
+                        if c.paused {
+                            h.tick(0, &[]);
+                            h.tick(0, &[]);
+                        }
+                    }
+                }
+                assert!(changes.peek().is_none(), "{name}: ended before every change: proved nothing");
+                let ends: Vec<f64> =
+                    ts.iter().filter_map(|(t, _)| event_ms(&h, t, "transition.handoff")).collect();
+                for _ in 0..15 {
+                    a.tick(&mut h); // the last wrap, and B's ramp-in, may come a few ticks later
+                }
+                // on time: `COMPRESS_MIN_GAIN`, a tick, and up to 0.1 ms for each change's own tick
+                if ends.iter().any(|e| (e - end).abs() > 20.0) {
+                    wrong.push(format!("{name}: ends at {ends:.0?} ms, want {end:.0}"));
+                }
+                // the test's own sums: an end that is the boundary is one of A's wraps
+                if boundary == Some(end) {
+                    assert!(
+                        a.wraps.iter().any(|w| (w - end).abs() <= 10.0),
+                        "{name}: {end:.0} is no wrap of A's ({:.0?})",
+                        a.wraps
+                    );
+                }
+                assert!(max_dp < 0.03, "{name}: the picture jumped by {max_dp:.3} in one tick");
+                for (_, b) in &ts {
+                    let db = gain_db(&h.g, b, "xfade");
+                    assert!(db > -0.01, "{name}: B is heard in full at the end, not at {db:.1} dB");
+                }
+                if !two_groups {
+                    assert!(h.bool(&a.id, "loop") && !h.bool(&a.id, "paused"), "{name}: A plays on");
+                    assert_eq!(gain_db(&h.g, &a.id, "xfade"), 0.0, "{name}: A keeps its level");
                 }
             }
         }

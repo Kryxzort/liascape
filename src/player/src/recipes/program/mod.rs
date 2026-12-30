@@ -1473,8 +1473,12 @@ impl Programs {
     /// countdown, and whose playlist plays: its point is kept and a resumed Play goes on, as
     /// before the restart. Its first tick then arms per the rule (an end-of-video switch re-arms
     /// `align: end`). A snapshot of another revision re-anchors the cursor on the current
-    /// item (history `[current]`). Anything else: `idle` (`program.restore_mismatch`). Guard:
-    /// `tests/program.rs::a_restored_rotation_keeps_its_place`.
+    /// item (history `[current]`). Anything else: `idle` (`program.restore_mismatch`). The saved
+    /// item may have left the items (removed while it loaded or played): it plays on like before
+    /// the restart, and the cursor stands where the reorder left it, before the item that comes
+    /// next. Guards: the unit `a_removed_item_that_shows_is_restored_and_goes_on`,
+    /// `tests/program.rs::a_restored_rotation_keeps_its_place`,
+    /// `tests/supervise.rs::a_crash_after_the_loading_item_is_removed_keeps_the_rotation`.
     pub fn restore(
         &mut self,
         id: &str,
@@ -1507,7 +1511,7 @@ impl Programs {
         };
         let shown_path = shown.as_deref().map(|s| src_str(g, s, "path"));
         let cur = match &sn.current_path {
-            Some(c) if shown_path.as_deref() == Some(c.as_str()) && items.contains(c) => c.clone(),
+            Some(c) if shown_path.as_deref() == Some(c.as_str()) => c.clone(),
             other => {
                 if other.is_some() {
                     log::event(
@@ -1523,7 +1527,7 @@ impl Programs {
             }
         };
         let exact = saved_ok && sn.rev == file_rev;
-        let at = items.iter().position(|x| *x == cur).unwrap_or(0);
+        let at = items.iter().position(|x| *x == cur).unwrap_or(def.order.idx);
         p.order = if exact {
             Order::from_parts(items.clone(), sn.index, shuffle, paths.clone(), sn.history.clone(), sn.history_index)
         } else {
@@ -2633,6 +2637,111 @@ mod store_tests {
         assert_eq!(ps.status()[0].path.as_deref(), Some("c"));
         let key = ps.progs["prog:main"].playing_key.clone();
         assert_eq!((ps.status()[0].order.clone(), key), (v(&["d", "c", "b", "a"]), Some("name:C".into())));
+    }
+
+    /// The item that shows was removed (while its switch loaded, or while it played): a restored
+    /// player keeps it as the current one and goes on with what the old player would have played
+    /// next. `loading`: `c` is on its way when the items change, else `b` just plays.
+    #[test]
+    fn a_removed_item_that_shows_is_restored_and_goes_on() {
+        fn next(ps: &mut Programs) -> Option<String> {
+            let acts = ps.verb("next", "prog:main", Duration::ZERO, &|_| None).ok()?;
+            acts.into_iter().find_map(|a| match a {
+                ProgramAction::Start { step, .. } => Some(step.path),
+                ProgramAction::Cancel { .. } => None,
+            })
+        }
+        struct Case {
+            name: &'static str,
+            loading: bool,
+            shuffle: bool,
+            left: &'static [&'static str],
+            /// The next item (`None`: the old player's, whatever its shuffle made of it).
+            next: Option<&'static str>,
+        }
+        let case = |name, loading, left: &'static [&'static str], next| Case {
+            name,
+            loading,
+            shuffle: false,
+            left,
+            next,
+        };
+        let cases = [
+            case("removed while it loads", true, &["a", "b", "d"], Some("d")),
+            case("removed while it plays", false, &["a", "c", "d"], Some("c")),
+            case("the one before it removed too", true, &["a", "d"], Some("d")),
+            case("one other item left", true, &["d"], Some("d")),
+            Case { shuffle: true, ..case("shuffled, while it loads", true, &["a", "b", "d"], None) },
+            Case { shuffle: true, ..case("shuffled, while it plays", false, &["a", "c", "d"], None) },
+        ];
+        let restored = |f: &store::ProgramFile, sn: &store::ProgramSnap, path: &str| {
+            let mut g = Graph::new();
+            let d = &f.programs[0];
+            g.create(NodeKind::Program, Some(d.id.clone()), d.props.clone()).unwrap();
+            let props = json!({ "path": path }).as_object().unwrap().clone();
+            let shown = g.create(NodeKind::Source, None, props).unwrap();
+            let mut ps = Programs::new();
+            ps.configure(&d.id, &mut g);
+            ps.restore_rng(&d.id, sn.rng);
+            ps.restore(&d.id, d, Some(sn), f.rev, Some(shown), &mut g);
+            ps
+        };
+        for c in &cases {
+            let name = c.name;
+            let (mut g, mut ps, b) = setup();
+            if c.shuffle {
+                g.set(&PropPath("prog:main.order".into()), PropValue::Str("shuffle".into())).unwrap();
+                ps.configure("prog:main", &mut g);
+            }
+            let sn = store::ProgramSnap { index: 1, history: v(&["a", "b"]), history_index: 1, ..snap(5) };
+            ps.restore("prog:main", &def(&["a", "b", "c", "d"], 1), Some(&sn), 5, Some(b.clone()), &mut g);
+            let (mut shown, mut path) = (b, "b");
+            if c.loading {
+                let mut acts = ps.verb("next", "prog:main", Duration::ZERO, &|_| None).unwrap();
+                let Some(ProgramAction::Start { id, step, reason, .. }) = acts.pop() else {
+                    panic!("{name}: next starts a switch");
+                };
+                path = "c";
+                assert_eq!(step.path, path, "{name}");
+                let props = json!({ "path": path }).as_object().unwrap().clone();
+                shown = g.create(NodeKind::Source, None, props).unwrap();
+                ps.on_requested(&id, CorrId("tr-1".into()), Some(shown.clone()), step, reason, false, &g, Duration::ZERO);
+            }
+            // a snapshot from just before the edit: a crash between the two files' writes leaves it
+            let before = ps.snaps(&|_| Some(shown.clone())).remove(0);
+            let left: Vec<Value> = c.left.iter().map(|p| json!({ "path": p })).collect();
+            g.set_json(&PropPath("prog:main.items".into()), &Value::Array(left)).unwrap();
+            ps.configure("prog:main", &mut g);
+            let f = ps.program_file(&g);
+            let after = ps.snaps(&|_| Some(shown.clone())).remove(0);
+            assert_eq!(after.current_path.as_deref(), Some(path), "{name}: saved as what shows");
+            let want = next(&mut ps);
+            assert!(want.is_some(), "{name}: the old player goes on");
+            if c.next.is_some() {
+                assert_eq!(want.as_deref(), c.next, "{name}: the old player");
+            }
+            for (sn, when) in [(&after, "after both writes"), (&before, "between the two writes")] {
+                let mut ps = restored(&f, sn, path);
+                let st = ps.status().remove(0);
+                assert_eq!((st.phase, st.path.as_deref()), (ProgPhase::Playing, Some(path)), "{name}, {when}");
+                let got = next(&mut ps);
+                if c.shuffle && !c.loading && sn.rev != f.rev {
+                    // it starts a new cycle, drawn from a random state the older snapshot hasn't
+                    assert!(got.is_some_and(|p| c.left.contains(&p.as_str())), "{name}, {when}");
+                } else {
+                    assert_eq!(got, want, "{name}, {when}: what comes next");
+                }
+            }
+        }
+        // no item left at all: what shows plays on, nothing to go to, and new items go on from there
+        let (mut g, mut ps, b) = setup();
+        ps.restore("prog:main", &def(&["a", "b", "c", "d"], 1), Some(&snap(5)), 5, Some(b.clone()), &mut g);
+        g.set_json(&PropPath("prog:main.items".into()), &json!([])).unwrap();
+        ps.configure("prog:main", &mut g);
+        let f = ps.program_file(&g);
+        let sn = ps.snaps(&|_| Some(b.clone())).remove(0);
+        let ps = restored(&f, &sn, "b");
+        assert_eq!((ps.status()[0].phase, ps.status()[0].path.as_deref()), (ProgPhase::Playing, Some("b")));
     }
 
     #[test]

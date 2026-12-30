@@ -88,7 +88,8 @@ and output removal stash the outbox instead of dropping it.
   its history step taken, its own clocks, plus what `program.json` learns only at its start (a reshuffled `order`, the
   `playing_key`). So a crash or a quit during a load comes back on the incoming item and goes on from it. A `rev`
   mismatch (a crash between the two writes) re-anchors the cursor on `current_path`; anything else leaves it `idle`
-  (`program.restore_mismatch`). Its first tick re-arms per the rule (the snapshot saved an armed end switch as A where
+  (`program.restore_mismatch`). A `current_path` no longer among the items (removed while it loaded or played) is still
+  the current one, the cursor where the edit left it: the item that was to come next does. Its first tick re-arms per the rule (the snapshot saved an armed end switch as A where
   it plays). The supervisor's no-restore restart comes back without programs.
 
 ## Playlist start and resume points
