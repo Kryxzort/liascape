@@ -3635,7 +3635,13 @@ impl Runtime {
         let rev = self.graph.picture_rev();
         let callbacks = self.backend.kind() == "wayland";
         for o in self.backend.outputs() {
-            if !self.backend.frame_state(&o.name).is_some_and(|f| f.ready) {
+            let Some(fs) = self.backend.frame_state(&o.name) else {
+                continue;
+            };
+            if !fs.ready {
+                if let Some(st) = self.frames.get_mut(&o.name) {
+                    st.on_not_ready(&fs);
+                }
                 continue;
             }
             let route = self.routes.of(&self.graph).get(&o.name);
@@ -3740,6 +3746,9 @@ impl Runtime {
                 None => {
                     let g = crate::vsync::VsyncGrid::new(at, period);
                     self.vsync.insert(o.name.clone(), (fs.callbacks, g));
+                    if let Some(st) = self.frames.get_mut(&o.name) {
+                        st.on_callback(at);
+                    }
                     g
                 }
             };

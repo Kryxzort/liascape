@@ -28,6 +28,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::graph::ApiError;
+use crate::headless::FrameState;
 use crate::runtime::Runtime;
 
 /// How far back the windows reach.
@@ -36,6 +37,11 @@ pub const WINDOW: Duration = Duration::from_secs(2);
 const MAX_SAMPLES: usize = 2048;
 /// A paced interval longer than this many refresh periods is a missed frame.
 const MISSED_FACTOR: f64 = 1.5;
+/// A frame callback this long after its present was kept back by the compositor (a window covered the
+/// output, the screen was off): the present that waited for it missed no frame. Counted as one, it alone
+/// in the window reads as 100 % missed, and the budget halved a heavy scene's rate as the window went.
+/// A present late after its callback is this process's or the GPU's own stall, however long: a miss.
+const HELD: Duration = Duration::from_millis(500);
 
 /// One window's numbers.
 #[derive(Debug, Clone, PartialEq)]
@@ -179,7 +185,9 @@ impl FrameStats {
         if let Some(prev) = self.last_present {
             let ms = at.saturating_duration_since(prev).as_secs_f64() * 1000.0;
             push(&mut self.all, at, ms);
-            if self.idle {
+            let held = (self.last_callback)
+                .is_some_and(|cb| cb.saturating_duration_since(prev) >= HELD);
+            if self.idle || held {
                 self.idle_gaps += 1;
             } else {
                 push(&mut self.paced, at, ms);
@@ -221,6 +229,14 @@ impl FrameStats {
     /// The output could take a frame but had nothing new to show.
     pub fn on_idle(&mut self) {
         self.idle = true;
+    }
+
+    /// The output can't take a frame now. A surface that is gone (out of use, closed, re-made on
+    /// another layer) took its frame callback with it: the first frame of the next one is no late one.
+    pub fn on_not_ready(&mut self, fs: &FrameState) {
+        if !fs.pending && fs.retry_in_ms.is_none() {
+            self.idle = true;
+        }
     }
 
     pub fn is_idle(&self) -> bool {
@@ -500,6 +516,57 @@ mod tests {
         assert_eq!(s.missed_total, 1);
         assert!((p.max_ms.unwrap() - 8.333).abs() < 0.01);
         assert!(p.p95_ms.unwrap() < 4.2, "one outlier in 20 stays above p95");
+    }
+
+    #[test]
+    fn a_covered_output_missed_no_frame() {
+        let t0 = Instant::now();
+        let mut s = FrameStats::new(60_000, t0);
+        run(&mut s, t0, 0.0, 16.667, 60);
+        // no callback for 5 s, never idle: the frame was still pending
+        s.on_callback(t0 + ms(5999.0));
+        let back = run(&mut s, t0, 6000.0, 16.667, 2);
+        assert_eq!(worst_missed_pct([&s], back), 0.0);
+        assert_eq!((s.missed_total, s.idle_gaps), (0, 1));
+    }
+
+    /// The callback came in time and the present didn't: a miss, as long as it may last.
+    #[test]
+    fn a_long_gpu_stall_is_a_missed_frame() {
+        let t0 = Instant::now();
+        let mut s = FrameStats::new(60_000, t0);
+        let t = run(&mut s, t0, 0.0, 16.667, 60);
+        s.on_callback(t + ms(16.667));
+        s.on_present(t + ms(3000.0));
+        assert!(worst_missed_pct([&s], t + ms(3000.0)) > 0.0);
+        assert_eq!((s.missed_total, s.idle_gaps), (1, 0));
+    }
+
+    /// A surface re-made after a minute out of use: its first frame isn't a minute late. One still
+    /// waiting for its callback, or backing off after a failed present, is.
+    #[test]
+    fn a_surface_made_again_missed_no_frame() {
+        let state = |pending, retry_in_ms| FrameState {
+            ready: false,
+            pending,
+            callbacks: 60,
+            last_callback: None,
+            failures: 0,
+            retry_in_ms,
+        };
+        for (fs, missed) in [
+            (state(false, None), 0),
+            (state(true, None), 1),
+            (state(false, Some(100.0)), 1),
+        ] {
+            let t0 = Instant::now();
+            let mut s = FrameStats::new(60_000, t0);
+            let t = run(&mut s, t0, 0.0, 16.667, 60);
+            s.on_callback(t + ms(10.0));
+            s.on_not_ready(&fs);
+            s.on_present(t + ms(60_000.0));
+            assert_eq!(s.missed_total, missed, "{fs:?}");
+        }
     }
 
     #[test]

@@ -60,7 +60,8 @@ callbacks to covered surfaces):
 | clip + opacity animation on DP-1 only | 6.94 ms paced | idle, 0 presents |
 
 `frames` probe: per output, rolling 2 s windows. `paced` = intervals between back-to-back presents (the second drawn
-on the first one's callback) with `missed` (> 1.5 refresh periods); `all` = every interval and `fps`; totals,
+on the first one's callback) with `missed` (> 1.5 refresh periods; not one whose callback the compositor kept back for
+500 ms or more, as under a window, nor the first on a surface made again); `all` = every interval and `fps`; totals,
 `idle`, and the seam counters (`seam_frames`, `seam_runs`, `last_seam`, logged as `output.seam` /
 `output.seam_end`).
 
