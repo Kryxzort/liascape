@@ -543,6 +543,27 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       the Library: their `local/<id>` links lead nowhere, and the auto-import makes no new link where an old one is
       (`LibraryService.SyncWallpaperEngine`). Point them at Steam's folder of today, as a restored one already is
       (`LibraryTrash.Repoint`). Read in the code, not reproduced.
+- [ ] A watched folder that copies keeps an old copy for ever when its file goes and a different one comes at the same path
+      (deleted, then exported again a few seconds later): the library's copy was let go with the first file, and the new
+      file is taken for it (`FolderImportOps.WatchPassLockedAsync` `adopt`, which marks it with the new file's state).
+      Recommended: remember the state the copy was made from; the same file back is the folder's again, a different one
+      comes in as an item of its own beside the user's copy. Reproduced.
+- [ ] A wallpaper deleted from a folder watched inside another watched folder comes back at the next pass: only the folder it
+      came in through skips it from then on (`FolderImportOps.Forget`), the other one imports it as new. Reproduced.
+- [ ] A video, gif or picture whose file name is over ~210 bytes (70 Japanese characters) can't be imported: the item's
+      files carry the name plus a suffix, past the 255 bytes a file name may have (`ImportService.PlaceAsync`), and the
+      user is only told "It couldn't be added to the library". Cut the item's name at a whole character
+      (`LibraryService.SanitizeName`), leaving room for the longest suffix. Reproduced.
+- [ ] A download whose index entry can't be written (a full disk, an unreadable `index.json`) is answered as done and lands
+      without its page: Browse doesn't mark it as in the library, and downloading it again adds a second one
+      (`DownloadHelper.Record` ignores the failed write; an import takes the item back and fails: `ImportService.AdmitAsync`).
+      Reproduced with an unreadable index.
+- [ ] A 0-byte file in a watched folder (what Firefox puts there under the final name while it downloads) is imported as a
+      wallpaper that can't play until the download ends, and an empty picture is told as damaged. Let a watch's pass
+      wait for a file with no bytes as for one still being written. Reproduced.
+- [ ] Downloading a selection of cards that holds one still downloading: its Cancel then stops only the second request, and
+      the wallpaper lands all the same (`download` in `app/ui/src/store/index.ts` replaces the first one's `dlCtrls` entry).
+      Skip a card whose download is under way. Found reading the code, not reproduced.
 - [ ] The web API's plain `{error}` refusals under the UI's compile-time check (`scripts/test-backend-api-shapes.sh`): they
       are still anonymous objects (`ErrorAnswer`, `src/backend/Web/ErrorAnswer.cs`, covers only the ones that say more), so a
       renamed `error` in one would show the path and status instead of the words.

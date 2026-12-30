@@ -1129,7 +1129,8 @@ stopbe
 
 echo "== browse download: no wallpaper until it is whole"
 # the site: a page naming a video, and the video sent as $T/site.mode says: "hold" (half of it, then nothing until $T/site.go),
-# "drop" (half, then the connection closed), "whole"; "thumb": the video whole, its thumbnail held
+# "drop" (half, then the connection closed), "whole", "gone" (a page instead, as 200), "gone-as-mp4" (the page sent as video/mp4),
+# "empty"; "thumb": the video whole, its thumbnail held
 SITEV=$T/site.mp4; { cat "$LIB/imported/v1/v1.mp4"; head -c 150000 /dev/zero; } > "$SITEV"
 python3 -I - "$T/site.port" "$T/site" "$SITEV" "$SRC/lj.jpg" <<'PY' & FP=$!
 import http.server, os, sys, time
@@ -1154,6 +1155,9 @@ class H(http.server.BaseHTTPRequestHandler):
         if self.path == "/page":
             b = f"<html><video><source type='video/mp4' src='http://{self.headers['Host']}/rain.mp4'></video></html>".encode()
             self.body(b, "text/html", "whole")
+        elif mode in ("gone", "gone-as-mp4") and self.path == "/rain.mp4":
+            self.body(b"\n<!doctype html><title>Not here any more</title>", "text/html" if mode == "gone" else "video/mp4", "whole")
+        elif mode == "empty" and self.path == "/rain.mp4": self.body(b"", "video/mp4", "whole")
         elif self.path == "/thumb.jpg": self.body(J, "image/jpeg", "hold" if mode == "thumb" else "whole")
         else: self.body(V, "video/mp4", mode if mode in ("hold", "drop") else "whole")
 s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H); s.daemon_threads = True
@@ -1197,6 +1201,14 @@ check "cancelled there: nothing listed, nothing left on disk" "$(rains) $(left)"
 
 download drop; wait "$CP"
 check "the connection dropped half-way: the download fails, nothing listed, nothing left" "$(cat "$T/dl.code") $(rains) $(left)" "500 [] 0 0"; wipe
+
+# a site that has the file no more, or won't give it, and says so with a page and no error status
+PAGEWHY="The site sent a web page, not the wallpaper's file."
+for m in "gone|$PAGEWHY" "gone-as-mp4|$PAGEWHY" "empty|The site sent an empty file."; do
+  download "${m%%|*}"; wait "$CP"
+  check "a page instead of the video, or nothing (${m%%|*}): the download fails and says why, nothing listed, nothing left" \
+    "$(cat "$T/dl.code") $(jq -r .error "$T/dl.body") $(rains) $(left)" "500 ${m#*|} [] 0 0"; wipe
+done
 
 # the same card asked for again: a selection of cards with one the library has, or one still downloading, among them
 download whole; wait "$CP"; download drop; wait "$CP"

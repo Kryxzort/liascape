@@ -76,6 +76,8 @@ themselves. How the Steam side works (sessions, the one-off and preset-base rout
 - Read a download's body through `DownloadHelper.CopyBodyAsync`: a server silent for 60 s ends it with why (HttpClient's
   timeout ends at the headers, so a lost network would hold it for ever). Guard: `scripts/test-item-actions.sh` § browse
   download "the site sends no more …".
+- Never take a 2xx for the file: a page or an empty answer in its place fails the download with why (`DownloadHelper.NoFile`).
+  Guard: `scripts/test-item-actions.sh` § browse download "a page instead of the video …".
 - A still a source downloads lands as it came (`LibraryService.StillName`: `<key>.still.<ext>`), never re-encoded.
   Guard: scraper-selftest "download: a still, as the library lists it". One that comes with no thumbnail (an import
   from a link, a failed thumbnail fetch) gets its `<key>.jpg` card picture from the picture, the file import's way

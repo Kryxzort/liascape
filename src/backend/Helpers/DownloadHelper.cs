@@ -178,9 +178,24 @@ public static class DownloadHelper
         // headers first: the body streams into the file as it arrives, never held whole in memory
         using var answer = await HttpClientProvider.Client.SendAsync(ask, HttpCompletionOption.ResponseHeadersRead, ct);
         answer.EnsureSuccessStatusCode();
-        await using var file = new ProgressStream(new FileStream(to, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 16, useAsync: true),
-            answer.Content.Headers.ContentLength, progress);
-        await CopyBodyAsync(answer, file, ct);
+        await using (var file = new ProgressStream(new FileStream(to, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 16, useAsync: true),
+            answer.Content.Headers.ContentLength, progress))
+            await CopyBodyAsync(answer, file, ct);
+        if (NoFile(answer, to) is { } why) throw new LinkRefused(why);
+    }
+
+    // Why a 2xx answer isn't the file it was asked for, null when it may be one: a site answers a file it no longer has, or won't
+    // give, with a page (its home page, a notice) and no error status. Only what is surely no media is refused, never a container
+    // the first bytes don't tell (mpv plays more than HeadIsMedia knows).
+    // Guard: scripts/test-item-actions.sh § browse download "a page instead of the video"
+    private static string? NoFile(HttpResponseMessage answer, string file)
+    {
+        if (new FileInfo(file).Length == 0) return "The site sent an empty file.";
+        if (Liascape.Web.ApiSecurity.HeadIsMedia(file, picture: false) || Liascape.Web.ApiSecurity.HeadIsMedia(file, picture: true)) return null;
+        string type = answer.Content.Headers.ContentType?.MediaType?.ToLowerInvariant() ?? "";
+        bool text = type.StartsWith("text/", StringComparison.Ordinal) || type is "application/xhtml+xml" or "application/xml" or "application/json"
+            || Liascape.Web.ApiSecurity.ReadHead(file, 512) is { } head && System.Text.Encoding.UTF8.GetString(head).TrimStart('\uFEFF', ' ', '\t', '\r', '\n').StartsWith('<');
+        return text ? "The site sent a web page, not the wallpaper's file." : null;
     }
 
     // An answer's body into `file`. A server that sends nothing for Stall is given up on: a network that goes away mid-body
