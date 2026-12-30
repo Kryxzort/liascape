@@ -66,7 +66,8 @@
 //   screens:pop:onlyUnused every screen in use unplugged, two unused left: the first one's chip alone, with its picture, the selection
 //                          still All, a card's click shown there as All's; the other listed with "Use it"; its own box unticks: in
 //                          use again. screens-pop-only-unused.png
-//   screens:pop:single     one screen: name, fit and scenes, no word of All; Fit reaches the player
+//   screens:pop:single     one screen: name, fit and scenes, no word of All; Fit reaches the player; with Play scenes on its scene
+//                          frame rate too, live and the player's at once, resting greyed with the reason while it plays no scenes
 //   screens:pop:look       they drop in; every row's edges and height line up; bg-live: the fill translucent; a small window: inside
 //                          it, scrolling. screens-pop-*.png
 //   screens:all:followers  All's settings list who follows and who has its own, and Follow All from there
@@ -1072,7 +1073,17 @@ app.whenReady().then(async () => {
         const fit = async () => (await ctl.call("get", { path: "lay:VIRTUAL-1:main.fit" })).value;
         await clickAt(`[...${ROW("fit")}.querySelectorAll("[role=radio]")].find((b) => b.textContent === "Fit")`);
         if (!(await waitFor(async () => (await fit()) === "fit", 3000))) v.push(`Fit: the player has ${J(await fit())}`);
-      } finally { await plug("VIRTUAL-2"); await http("POST", `/screens/${s1}`, { fit: null }); }
+        await closePop(); await http("POST", "/settings", { allowScenes: true, sceneFps: 15 }); await load(); await openPop(s1);
+        if (J(await rowsOf()) !== J(["name", "fit", "sceneFps", "scenes"])) return [...v, `with Play scenes on: ${J(await rowsOf())}`];
+        const rate = async () => (await ctl.call("get", { path: "out:VIRTUAL-1.scene_fps" })).value, r0 = await rowIs("sceneFps");
+        if (r0.off || r0.dis || r0.value !== "15") v.push(`its scene frame rate: ${J(r0)} (want it live, the global 15)`);
+        await setIn("sceneFps", 40);
+        if (!(await waitFor(async () => (await rate()) === 40, 3000))) v.push(`40: the player has ${J(await rate())}`);
+        await clickAt(`${ROW("scenes")}.querySelector("input")`);
+        const grey = async () => +(await js(`return getComputedStyle(${ROW("sceneFps")}).opacity`));
+        if (!(await waitFor(async () => { const r = await rowIs("sceneFps"); return r.off && r.dis && /plays no scenes/.test(r.why) && (await grey()) < 0.5; }, 2000))) v.push(`scenes off here: ${J(await rowIs("sceneFps"))}, opacity ${await grey()} (want it greyed, saying why)`);
+        await shot("pop-single-rate", 520);
+      } finally { await closePop(); await plug("VIRTUAL-2"); await http("POST", `/screens/${s1}`, { fit: null, allowScenes: true, sceneFps: null }); await http("POST", "/settings", { allowScenes: false, sceneFps: 15 }); }
       return v;
     });
 
