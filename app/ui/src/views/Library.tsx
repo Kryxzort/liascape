@@ -153,29 +153,25 @@ export const Library = memo(function Library({ onShowInBrowse }: { onShowInBrows
     if (crashMode) f = f.filter((i) => !!i.hasCrashed === (crashMode === "inc"));
     return sortItems(f, libSort);
   }, [items, libQuery, libSort, match, favSet, favMode, crashMode, hiddenLib, hidOnly, hiddenGate]);
-  // the marked items while the Crashed row is on: a mark lifted (the sidebar's Clear, Housekeeping's) narrows the selection
-  // like a star does under Favourites
-  const crashSig = useMemo(() => (crashMode ? items.filter((i) => i.hasCrashed).map((i) => i.videoPath).join("\n") : ""), [items, crashMode]);
   // app open / the first Library visit with something playing: the playing card in view (once per session)
   const showsPlaying = useMemo(() => !!playingPath && filtered.some((i) => i.videoPath === playingPath), [filtered, playingPath]);
   useTravelToPlaying(scrollRef, "library", "y", ".card.playing", playingPath, showsPlaying);
-  // a filter change starts the grid at its top, and the selection keeps only what still shows (Delete / a bulk action must
-  // never reach a card the user can't see). Keyed on the filter's value: <Activity> re-runs this on every return to the
-  // page, which keeps its view. Guard: probe-filters lib:interplay
+  // The selection keeps only what still shows, whatever took a card away (the filter, the search, a star, a crash mark, a
+  // Hide, an item gone from the library): Delete / a bulk action must never reach a card the user can't see. Guard:
+  // probe-filters lib:interplay, lib:searchSel, probe-steam lib:yours:fav, probe-hidden hide:lib
+  // A filter change starts the grid at its top too; keyed on the filter's value: <Activity> re-runs this on every return to
+  // the page, which keeps its view.
   const filterKey = JSON.stringify([libFilter.include, libFilter.exclude, libFilter.featureMatch, libFilter.genreMatch]);
-  // a star that comes or goes while the Favourites row is on narrows the selection the same way, the grid keeping its place.
-  // Guard: probe-steam lib:yours:fav
-  // a card hidden or shown again (a Hide, an Undo, an Unhide) narrows it the same way. Guard: probe-hidden hide:lib
-  const shownFilter = useRef(filterKey), shownFavs = useRef(favSet), shownCrash = useRef(crashSig), shownHidden = useRef(hiddenLib);
+  const shownFilter = useRef(filterKey), shownCards = useRef(filtered);
   useLayoutEffect(() => {
     const filterChanged = shownFilter.current !== filterKey;
-    if (!filterChanged && shownFavs.current === favSet && shownCrash.current === crashSig && shownHidden.current === hiddenLib) return;
-    shownFilter.current = filterKey; shownFavs.current = favSet; shownCrash.current = crashSig; shownHidden.current = hiddenLib;
+    if (!filterChanged && shownCards.current === filtered) return;
+    shownFilter.current = filterKey; shownCards.current = filtered;
     if (filterChanged && scrollRef.current && scrollRef.current.scrollTop > 0) scrollRef.current.scrollTop = 0;
     const vis = new Set(filtered.map((i) => i.videoPath));
     setSel((x) => { const n = new Set([...x].filter((p) => vis.has(p))); return n.size === x.size ? x : n; });
     if (anchor.current && !vis.has(anchor.current)) anchor.current = null;
-  }, [filterKey, favSet, crashSig, hiddenLib, filtered]);
+  }, [filterKey, filtered]);
 
   // the grid's cards leave and join in motion: a delete, an unsubscribe, a filter or search, and Undo bringing one back
   // (hooks/usePresence.ts; a card still leaving renders in its old place, everything else reads `filtered`). After the filter's

@@ -98,6 +98,8 @@
 //                     (localStorage libFilter); a mark lifted (POST /library/clear-crash) under ✓ leaves "No wallpapers match"
 //                     with the row still there to turn off, and once off the row goes. Screenshot wf-lib-crashed.png
 //   lib:scope         the Library's filter and the Workshop's never mix (each column, the POST, localStorage); both kept over a reload
+//   lib:searchSel     s1 and s2 selected, then a search only s1 answers: s2 is dropped from the selection and stays out once the
+//                     search is cleared; Shift+click after a search hid the range's first card selects the clicked one
 //   lib:interplay     Ctrl+A / the arrows reach only shown cards; a filter change drops hidden cards from the selection and
 //                     starts the grid at its top; a tab visit keeps the view; the playlist bar is untouched; over 300+ cards a
 //                     filter change re-renders the Library and its column, never the cards that stay (React's commit hook)
@@ -2345,6 +2347,27 @@ app.whenReady().then(async () => {
         await page(`localStorage.removeItem("liascape.libFilter"); localStorage.removeItem("liascape.libSort"); true`);
         await loadUi(); await tab("Library"); await sleep(300);
       }
+      return v;
+    });
+
+    await cell("lib:searchSel", async () => {
+      const v = [];
+      await libSetup();
+      const search = (q) => page(`const i = m.q(".topbar .tsearch input.search"); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(i, ${J(q)}); i.dispatchEvent(new Event("input", { bubbles: true })); await m.sleep(600);`);
+      const click = (t, mod) => page(`const c = m.qa(".lib-scroll .card").find((x) => x.querySelector(".lib-title")?.dataset.title === ${J(t)}); if (!c) throw new Error("no card " + ${J(t)});
+        c.querySelector(".thumb-wrap").dispatchEvent(new MouseEvent("click", { bubbles: true, ${mod}: true })); await m.sleep(250);`);
+      const selTitles = () => page(`return m.qa(".lib-scroll .card.selected .lib-title").map((e) => e.dataset.title).sort();`);
+      try {
+        await click("s2", "ctrlKey"); await click("s1", "ctrlKey");
+        if (J(await selTitles()) !== J(["s1", "s2"])) return [`selected ${J(await selTitles())}, want s1 and s2: proved nothing`];
+        await search("s1");
+        if (J(await libTitles()) !== J(["s1"])) return [`the search shows ${J(await libTitles())}, want s1: proved nothing`];
+        await search("");
+        if (J(await selTitles()) !== J(["s1"])) v.push(`the search hid s2 and it is still selected: ${J(await selTitles())}`);
+        await click("s1", "ctrlKey"); await click("s2", "ctrlKey"); await click("s2", "ctrlKey"); // nothing selected, a range would start at s2
+        await search("s1"); await click("s1", "shiftKey");
+        if (J(await selTitles()) !== J(["s1"])) v.push(`Shift+click with the range's first card hidden selected ${J(await selTitles())}, want s1`);
+      } finally { await search(""); await page(`document.activeElement?.blur(); document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); await m.sleep(300);`); }
       return v;
     });
 
