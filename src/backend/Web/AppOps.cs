@@ -177,12 +177,17 @@ public static class AppOps
         return true;
     }
 
+    private static string? LinkedFolder(string path)
+    { try { return Directory.ResolveLinkTarget(path, returnFinalTarget: true) is { Exists: true } t ? t.FullName : null; } catch { return null; } }
+
     public static void RevealLibraryItem(string path, bool isScene, string? workshopId, string? copiedSceneDir)
     {
         string? dir = null, filePath = null;
         if (isScene)
         {
             if (!string.IsNullOrEmpty(copiedSceneDir) && Directory.Exists(copiedSceneDir)) dir = copiedSceneDir;
+            // a library item: where its link points, which may be another Steam library than the setting's
+            else if (LinkedFolder(path) is { } at) dir = at;
             else if (!string.IsNullOrEmpty(workshopId))
             {
                 var wePath = SettingsService.Load().WorkshopFolder;
@@ -1281,6 +1286,8 @@ public static class AppOps
     private static (List<LibraryItem> Back, List<LibraryItem> Left, List<LibraryItem> Taken) RestoreUndo(UndoBatch batch, IReadOnlyCollection<string> unsubscribed, string? client)
     {
         var (keys, takenKeys, emptied) = LibraryService.RestoreBatch(batch.BatchDir);
+        // one trashed before its Steam library moved; any other link it repairs has its pages, rotation and facts told below
+        bool followed = LibraryService.FollowMovedLinks(SettingsService.Load().WorkshopFolder).Count > 0;
         List<LibraryItem> Of(HashSet<(string, string)> k) => batch.Items.Where(i => LibraryStore.Locate(i.VideoPath) is { } l && k.Contains(l)).ToList();
         var back = Of(keys);
         List<LibraryItem> left = emptied ? [] : batch.Items.Except(back).ToList();
@@ -1297,7 +1304,8 @@ public static class AppOps
         // they read the Undo count then
         finally { if (left.Count > 0) StepLeft(batch, left, back.Count > 0); }
         // a base scene back: its presets play again (the rotation's `skip` flags)
-        if (PresetsOf(back).Count > 0) LiascapePlayerProgram.PushItems();
+        if (followed || PresetsOf(back).Count > 0) LiascapePlayerProgram.PushItems();
+        if (followed) LibraryFactsOps.Kick("moved");
         // the cards come back in every open page (the one that undid too: its own read comes back equal).
         // Guard: probe-settings bg:removedOutside
         EventBus.Broadcast("library-synced", new { count = 0 });

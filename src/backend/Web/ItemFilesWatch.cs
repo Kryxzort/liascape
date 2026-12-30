@@ -37,6 +37,23 @@ public static class ItemFilesWatch
                 _served.TryAdd(dir, i);
     }
 
+    // Steam moved Wallpaper Engine to another of its libraries: the links into it follow (LibraryService.FollowMovedLinks), every
+    // page lists the items again and a rotation plays them. FolderWatch asks before each pass over the items and every
+    // periodic one, as a move can leave no event behind (a renamed library folder, a drive). → whether one followed.
+    // Guard: scripts/test-library-facts.sh § 12
+    public static bool Follow()
+    {
+        try
+        {
+            if (LibraryService.FollowMovedLinks(SettingsService.Load().WorkshopFolder).Count == 0) return false;
+            EventBus.Broadcast("library-synced", new { count = 0 });
+            LiascapePlayerProgram.PushItems();
+            LibraryFactsOps.Kick("moved"); // their size on disk is kept with the folder it was measured at
+            return true;
+        }
+        catch (Exception e) { Console.WriteLine($"library: following a moved Steam library failed: {e.Message}"); return false; }
+    }
+
     // the library's own Workshop copies (workshop/), and every folder a local/<id> link points into (Steam's Workshop folders)
     public static IEnumerable<string> Roots()
     {

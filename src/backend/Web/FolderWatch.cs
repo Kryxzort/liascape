@@ -51,7 +51,7 @@ public static class FolderWatch
             Console.WriteLine($"watch: .NET {Environment.Version} is older than {FixedDotnet}: its folder watcher can go silent, and changes are then seen only every {Rescan / 1000} s");
         Reconcile();
         ReconcileItems();
-        _periodic ??= new Timer(_ => { Reconcile(); ReconcileItems(); KickAll(); }, null, Rescan, Rescan);
+        _periodic ??= new Timer(_ => { Reconcile(); ItemFilesWatch.Follow(); ReconcileItems(); KickAll(); }, null, Rescan, Rescan);
     }
 
     public static void Stop()
@@ -157,6 +157,8 @@ public static class FolderWatch
             root = w.Root; items = w.Items;
         }
         bool unsettled = false;
+        // the items' folders moved to another Steam library: from here on that one is watched
+        if (items && ItemFilesWatch.Follow()) ReconcileItems();
         try { unsettled = items ? ItemFilesWatch.Pass(Stable) : await FolderImportOps.WatchPassAsync(root, Stable); }
         catch (Exception e) { Console.WriteLine($"watch: {root}: pass failed: {e.Message}"); }
         bool again;

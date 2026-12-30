@@ -245,6 +245,8 @@ sealed class Program
         try
         {
             var settings = SettingsService.Load();
+            // independent of auto-import too: the links into a Steam library that moved
+            LibraryService.FollowMovedLinks(settings.WorkshopFolder);
             // independent of auto-import: swap any direct-DL copy whose workshop ID now lives in the WE dir
             // for a symlink/copy of the WE file (in place → playlists/session stay valid; reclaims disk).
             if (settings.ReplaceDirectWithWorkshop)

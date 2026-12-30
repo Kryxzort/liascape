@@ -153,6 +153,7 @@ public static class ServerHost
         // the UI refreshes its library on the library-synced WS event.
         _ = Task.Run(() =>
         {
+            ItemFilesWatch.Follow();
             try { Program.RunHeadlessAutoSync(); EventBus.Broadcast("library-synced", new { count = 0 }); }
             catch { }
             PresetBases.Watch(); // from here every base that comes, goes or moves reaches a running rotation
@@ -778,6 +779,7 @@ public static class ServerHost
         app.MapPost("/library/sync", () =>
         {
             var s = SettingsService.Load();
+            ItemFilesWatch.Follow();
             var added = LibraryService.SyncWallpaperEngine(s.WorkshopFolder, s.AllowScenes, s.CopyFilesInsteadOfSymlinking);
             EventBus.Broadcast("library-synced", new { count = added.Count });
             SceneLoudnessOps.AfterImport("sync"); // new scenes + any whose folder was incomplete last time

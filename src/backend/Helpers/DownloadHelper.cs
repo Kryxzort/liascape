@@ -45,7 +45,13 @@ public static class DownloadHelper
         string? folder = d.IsScene ? (Directory.Exists(d.DownloadUrl) ? d.DownloadUrl : null) : VideoFolder(d.DownloadUrl, id);
         if (folder == null || !Directory.Exists(folder)) throw new DirectoryNotFoundException($"the Workshop item's folder isn't there ({d.DownloadUrl})");
         string weFolder = SettingsService.Load().WorkshopFolder;
-        bool steams = !r.OwnCopy && weFolder.Length > 0 && Within(RealPath(folder), RealPath(weFolder));
+        // a link left from a Steam library that moved, or from an earlier subscription, holds the name (File.Exists): it follows
+        // first. One to this very folder is the item, though the setting may still name the library Steam left: a copy beside it
+        // would be a second one. Guard: scripts/test-library-facts.sh § 12
+        if (!r.OwnCopy) LibraryService.FollowMovedLinks(weFolder, id);
+        string linked = Path.Combine(LibraryStore.SourceDir(LibraryStore.Local), id);
+        bool steams = !r.OwnCopy && ((weFolder.Length > 0 && Within(RealPath(folder), RealPath(weFolder)))
+            || (LibraryService.IsSymlink(linked) && RealPath(linked) == RealPath(folder)));
         string source = steams ? LibraryStore.Local : LibraryStore.Workshop;
         string item = Path.Combine(Directory.CreateDirectory(LibraryStore.SourceDir(source)).FullName, id);
         if (!Directory.Exists(item) && !File.Exists(item))

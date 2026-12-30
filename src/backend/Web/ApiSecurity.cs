@@ -286,9 +286,10 @@ public static class ApiSecurity
     // xdg-open dispatches by MIME type, and a file it takes for a .desktop entry, a script or an executable can run code —
     // so only a video or a picture (a GIF included), decided by name AND by content, under the media roots once every
     // symlink is resolved:
-    //  • MediaAllowed (the lexical check), then realpath() of the whole path re-checked against the roots' own realpaths
-    //    and the watched folders' (a link inside the library may point anywhere; a root that is itself a link —
-    //    ~/.steam/steam — still matches);
+    //  • MediaAllowed (the lexical check), then realpath() of the whole path re-checked against the roots' own realpaths,
+    //    the watched folders' and Steam's own Workshop folders' (a local/<id> link follows its item to another Steam library:
+    //    LibraryService.FollowMovedLinks; a link inside the library may point anywhere; a root that is itself a link —
+    //    ~/.steam/steam, a Workshop folder the user linked to another drive — still matches);
     //  • a regular file (opened O_NONBLOCK: a FIFO can't hang the request), its extension — and its resolved name's — in one
     //    family below;
     //  • its first bytes that family's: a video container's for a video name, a PNG / JPEG / WebP / GIF header for a picture
@@ -307,7 +308,7 @@ public static class ApiSecurity
         if (RealPath(path!) is not { } real) return null;
         // the real file's own name must pass too: a link named .mp4 to a .desktop is still a .desktop to xdg-open's MIME lookup
         if (!(image ? OpenImageExts : OpenVideoExts).Contains(Path.GetExtension(real).ToLowerInvariant())) return null;
-        bool under = MediaRoots(fresh: true).Concat(WatchedRoots()).Select(RealPath)
+        bool under = MediaRoots(fresh: true).Concat(WatchedRoots()).Concat(WorkshopDownloader.SteamWorkshopRoots("")).Select(RealPath)
             .Any(r => r != null && r.Length > 1 && real.StartsWith(r + "/", StringComparison.Ordinal));
         if (!under) return null;
         var head = ReadHead(real, 4096);

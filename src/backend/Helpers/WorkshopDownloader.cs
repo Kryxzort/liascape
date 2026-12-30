@@ -873,7 +873,9 @@ public static class WorkshopDownloader
                     if (secondQuote < 0) continue;
                     var path = trimmed.Substring(firstQuote + 1, secondQuote - firstQuote - 1)
                         .Replace("\\\\", "/");
-                    if (!string.IsNullOrEmpty(path)) roots.Add(path);
+                    // Steam writes absolute paths; another would name a folder under whatever directory this process runs in.
+                    // Guard: scripts/test-library-facts.sh § 12
+                    if (path.StartsWith('/')) roots.Add(path);
                 }
             }
             catch { }

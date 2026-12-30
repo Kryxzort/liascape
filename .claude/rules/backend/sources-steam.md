@@ -187,6 +187,13 @@ themselves. How the Steam side works (sessions, the one-off and preset-base rout
 - Redownload of an item Steam left empty (`src/backend/Web/RedownloadOps.cs`) takes the same order: under `steamapp` the client's `DownloadItem` at high priority (`SteamClientUgc.DownloadAsync`) mends Steam's folder in place; the sign-in never stands in (it can only subscribe, and the item is subscribed); then the item's page through the Steam to-do. The library's own copy comes again by the one-off's route (`AcquireOneOffAsync`, never a page) and its files replace the empty ones at the same path. Guard: `scripts/test-item-actions.sh` § incomplete.
 - "Open on Steam" → `POST /steam/open-page` (`steam://url/CommunityFilePage/<digits>`); it is not a to-do entry.
 
+## Steam libraries
+- Steam's Workshop folders are `WorkshopDownloader.SteamWorkshopRoots`: the `WorkshopFolder` setting, standard / Flatpak / snap Steam and every `libraryfolders.vdf` library (an absolute path only). Never write, move or delete in one.
+- Steam moved Wallpaper Engine to another library: `LibraryService.FollowMovedLinks` points a `local/<id>` link whose folder is gone, or left empty, at that id's folder in another root (an absolute one: the setting may be relative), once every file of it is there. By Workshop id only, never by name, and never an id queued for unsubscribing. The item's path stays, so its index entry, playlists and presets need no change.
+- It runs at `serve` start, `liascape restore`, `/library/sync`, an Undo, a download of that id, and live (`ItemFilesWatch.Follow`: on the item watcher's events, else within a minute).
+- Found nowhere: the link and its entry stay untouched (a drive that is away, a move half done and an item Steam deleted look the same). Never drop one, and never change the `WorkshopFolder` setting for a move: a drive that is only away looks like one.
+- Guard: `scripts/test-library-facts.sh` § 12.
+
 ## Workshop community: favourites, comments, creators (`Helpers/SteamCommunity.cs`, `Web/WorkshopSocialOps.cs`)
 - Reading works signed out (comments, a profile's XML); favourite / unfavourite and posting a comment need the sign-in's cookie and answer 403 `{error, signIn: true}` without one, sending nothing.
 - Without a usable sign-in the sidebar's star and comment box are "Favourite on Steam" / "Comment on Steam": the item's

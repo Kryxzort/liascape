@@ -32,6 +32,18 @@
 # 11. a slow GET /library logs one line naming the step it spent its time in (LibraryTiming): an index file, one item's
 #     folder, the unsubscribe queue and the wait for its lock, each made slow by a FIFO in place of the file; a normal answer
 #     logs none.
+# 12. Steam moves Wallpaper Engine to another of its libraries (fake libraries, listed in a fake libraryfolders.vdf): every
+#     local/<id> link follows its item to the folder of its id there, at the next start, at a sync and live, with or without
+#     filesystem events, its index entry (name, volume, speed, tags, scene picks, crash mark), the playlist bar and a preset's
+#     base as they were; pointing the Wallpaper Engine folder at the new library resets no entry; an item half moved, on a
+#     drive that is away, queued for unsubscribing, gone from every library, or whole where it is keeps its link; an Undo of
+#     one trashed before the move brings it back whole; an item added again takes its dead link's place; an imported link to the user's own folder never follows; a followed
+#     item opens and is revealed where it is now; four processes at once leave one good link each and nothing in the trash;
+#     nothing in a Steam library is written; a video that is itself a link out of every library doesn't open, and a relative
+#     path in libraryfolders.vdf, or as the Wallpaper Engine folder, takes no link; a video whose file is missing beside a
+#     leftover scene.pkg isn't whole; an item Steam downloads into the new library while the setting names the old one stays
+#     one item; an Undo tells the pages about the links it repaired, and one that can't look for them still puts the playlist
+#     back.
 # Never touches ~/.config/liascape or the real library; everything it started is stopped on exit.
 #
 # Usage: scripts/test-library-facts.sh [--no-build]   LIASCAPE_BACKEND_DLL=<dll>: another backend build (a RED run).
@@ -165,7 +177,7 @@ LOG=""
 start() {   # $1 = log name
   LOG=$T/$1.log
   rm -f "$XDG_CONFIG_HOME/liascape/serve.port"
-  (cd /tmp && exec "$DOTNET" "$DLL" serve > "$LOG" 2>&1) & BP=$!
+  (cd "${BECWD:-/tmp}" && exec "$DOTNET" "$DLL" serve > "$LOG" 2>&1) & BP=$!
   for _ in $(seq 1 300); do [ -s "$XDG_CONFIG_HOME/liascape/serve.port" ] && break; kill -0 $BP 2>/dev/null || break; sleep 0.1; done
   [ -s "$XDG_CONFIG_HOME/liascape/serve.port" ] || { bad "backend didn't start"; tail -15 "$LOG"; exit 1; }
   U=http://127.0.0.1:$(cat "$XDG_CONFIG_HOME/liascape/serve.port")
@@ -431,6 +443,196 @@ check "…naming the queue, and the wait for it" "$( { top 3; top 4; } | sort | 
 
 warm after; check "normal answers again: nothing more" "$(slows)" 4
 grep '^/library: ' "$LOG" | sed 's/^/     /'
+stopbe
+
+echo "== 12. Steam moves Wallpaper Engine to another library"
+mv "$LIB" "$T/library-11"; mkdir -p "$LIB/local" "$LIB/imported"
+printf '#!/bin/sh\nfor a; do printf "%%s|" "$a"; done >> %s\n' "'$T/opened'" > "$T/bin/xdg-open"
+printf '#!/bin/sh\nexit 1\n' > "$T/bin/dbus-send"; chmod +x "$T/bin/xdg-open" "$T/bin/dbus-send"; export PATH=$T/bin:$PATH
+IN=steamapps/workshop/content/431960
+A=$T/steam-a/$IN; B=$T/steam-b/$IN; C=$T/steam-c/$IN   # C: a drive that comes and goes
+mkdir -p "$A" "$B" "$C" "$H/.local/share/Steam/steamapps"
+printf '"libraryfolders"\n{\n\t"0"\n\t{\n\t\t"path"\t\t"%s"\n\t}\n\t"1"\n\t{\n\t\t"path"\t\t"%s"\n\t}\n\t"2"\n\t{\n\t\t"path"\t\t"%s"\n\t}\n}\n' \
+  "$T/steam-a" "$T/steam-b" "$T/steam-c" > "$H/.local/share/Steam/steamapps/libraryfolders.vdf"
+# …and a relative path, which Steam never writes: it names no library, though the backend's working directory has that folder
+BECWD=$T/cwd; D=$BECWD/steam-rel/$IN; mkdir -p "$D"
+printf '"libraryfolders"\n{\n\t"3"\n\t{\n\t\t"path"\t\t"steam-rel"\n\t}\n}\n' >> "$H/.local/share/Steam/steamapps/libraryfolders.vdf"
+WE=$A
+V=920000001 S=920000002 GONE=920000003 BOTH=920000004 HALF=920000005 BLOCKED=920000007 P=920000008
+for i in $V $GONE $BOTH $HALF $BLOCKED; do we_item $i video '["Anime"]' 320x180; done
+we_item $S scene '["Abstract"]'
+mkdir -p "$A/$P"; printf '{"dependency":"%s","preset":{"rate":1},"title":"we-%s"}' $S $P > "$A/$P/project.json"; ln -s "$A/$P" "$LIB/local/$P"
+# REL's folder is only in the relative one, INREL's link points there; LINKED's video is itself a link out of every library
+REL=920000011 INREL=920000012 LINKED=920000013
+WE=$D; for i in $REL $INREL; do we_item $i video '["Anime"]' 320x180; done; ln -sfn "$A/$REL" "$LIB/local/$REL"
+WE=$A; we_item $LINKED video '["Anime"]' 320x180; mkdir -p "$T/elsewhere"
+mv "$A/$LINKED/v.mp4" "$T/elsewhere/o.mp4"; ln -s "$T/elsewhere/o.mp4" "$A/$LINKED/v.mp4"
+WE=$C; AWAY=920000006; we_item $AWAY video '["Anime"]' 320x180
+cp -a "$A/$BOTH" "$B/$BOTH"
+# the user's own folder, linked by a folder import, and a Workshop item of the same id in a Steam library
+OWN=920000010; mkdir -p "$T/mine/$OWN"; WE=$B; we_item $OWN video '["Anime"]' 320x180 arrival; cp -a "$B/$OWN/." "$T/mine/$OWN/"
+ln -s "$T/mine/$OWN" "$LIB/imported/mine"
+printf '{"mine":{"title":"mine","workshopId":"%s","sourceUrl":"import:%s","volume":12}}' $OWN "$T/mine/$OWN" > "$LIB/imported/index.json"
+PICK=$SF/ddddddddddd1; mkdir -p "$PICK" "$SF/ddddddddddd0"; : > "$PICK/p.png"; : > "$SF/ddddddddddd0/p.png"
+jq -n --arg pick "$PICK/p.png" --arg s $S --arg v $V '
+  def e(t): {title: t, tags: ["Video", "Everyone", "1920 x 1080", "Anime"], trailerCheckedAt: 4102444800};
+  reduce ("920000003", "920000004", "920000005", "920000006", "920000007", "920000008", "920000011", "920000012", "920000013") as $k ({}; .[$k] = e("named-" + $k) + {workshopId: $k, volume: 33})
+  | .[$v] = e("My name") + {workshopId: $v, volume: 40, speed: 1.25, whitelist: true, addedAt: 1700000000}
+  | .[$s] = e("My scene") + {workshopId: $s, isScene: true, crashed: true, sceneProps: {tex: $pick}}
+  | .["920000008"].isScene = true' > "$LIB/local/index.json"
+echo "{\"Pending\":[],\"Blocked\":[\"$BLOCKED\"]}" > "$UNSUB"
+jq -n --arg l "$LIB/local" '{VideoPaths: [$l + "/920000001/v.mp4", $l + "/920000002", $l + "/920000003/v.mp4"]}' > "$XDG_CONFIG_HOME/liascape/playlist_state.json"
+wefolder() { printf '{"WorkshopFolder":"%s","AutoAddWeWallpapersToLibrary":true,"AutoAddLibraryToPlaylist":true,"AllowScenes":true,"NoAudio":true}' "$1" > "$XDG_CONFIG_HOME/liascape/settings.json"; }
+wefolder "$A"
+kept() { jq -cS 'map_values({title, volume, speed, whitelist, tags, addedAt, crashed, sceneProps, isScene, workshopId} | with_entries(select(.value)))' "$LIB/local/index.json"; }
+bar() { jq -c '(.VideoPaths // .videoPaths)' "$XDG_CONFIG_HOME/liascape/playlist_state.json"; }
+to() { readlink "$LIB/local/$1" | sed "s|^$T/steam-\(.\)/$IN/|\1:|"; }             # "b:<id>": the library an item's link points into
+listed_in() { lib | jq -c --arg k "/$1/$2" '[.[] | select(.videoPath | contains($k)) | .title]'; }
+listed() { lib | jq -c --arg k "/local/$1" '[.[] | select(.videoPath | contains($k)) | .title]'; }
+steams() { find "$T"/steam-? -printf '%P %y %s %T@ %l\n' | sort | sha1sum; }
+# Steam's move of some items (an empty folder left there by an earlier one goes)
+moved() { local id; for id in "${@:3}"; do [ -d "$2/$id" ] && rmdir "$2/$id"; mv "$1/$id" "$2/$id"; done; }
+within() { local n=$(( $1 * 10 )); shift; for _ in $(seq 1 $n); do "$@" && return 0; sleep 0.1; done; return 1; }
+follows() { [ "$(to "$1")" = "$2" ]; }
+export LIASCAPE_WATCH_DEBOUNCE_MS=300 LIASCAPE_WATCH_STABLE_MS=500 LIASCAPE_WATCH_RESCAN_MS=600000
+KEPT=$(kept); BAR=$(bar)
+start run12a
+check "before the move: every item listed, its base found" "$(listed $V)$(listed $S)$(listed $AWAY) $(item $P | jq -c .basePath)" "[\"My name\"][\"My scene\"][\"named-$AWAY\"] \"$LIB/local/$S\""
+stopbe
+
+# the move, with the app closed: three items whole in the new library, one half there, one gone from Steam, C's drive away
+moved "$A" "$B" $V $S $P $BLOCKED $LINKED
+mkdir -p "$B/$HALF"; mv "$A/$HALF/project.json" "$B/$HALF/"; : > "$B/$HALF/v.mp4"; mv "$A/$HALF/v.mp4" "$T/half.mp4"
+mv "$A/$GONE" "$T/gone"; mv "$T/steam-c" "$T/steam-c.away"
+SUM=$(steams)
+start run12b
+swept ddddddddddd0
+within 20 follows $V b:$V
+check "moved while the app was closed: the next start lists it again" "$(listed $V) $(item $V | jq -c '[.volumeOverride, .speedOverride, .isWhitelisted]')" '["My name"] [40,1.25,true]'
+check "…its link, a scene's and a preset's follow to the new library" "$(to $V) $(to $S) $(to $P)" "b:$V b:$S b:$P"
+check "…the preset's base is found again" "$(item $P | jq -c '[.presetReason, .basePath]')" "[null,\"$LIB/local/$S\"]"
+check "…every entry as it was, those still away too" "$(kept)" "$KEPT"
+check "…the scene's picked file too" "$([ -f "$PICK/p.png" ] && echo kept || echo deleted)" kept
+check "…and the playlist" "$(bar)" "$BAR"
+check "half moved, gone from Steam, on a drive that is away, queued for unsubscribing: each link as it was" "$(to $HALF) $(to $GONE) $(to $AWAY) $(to $BLOCKED)" "a:$HALF a:$GONE c:$AWAY a:$BLOCKED"
+check "in both libraries: the link stays where the item is whole" "$(to $BOTH)" "a:$BOTH"
+check "an imported link to the user's own folder is left alone" "$(readlink "$LIB/imported/mine")" "$T/mine/$OWN"
+check "nothing in a Steam library was written" "$(steams)" "$SUM"
+# opened and shown in the file manager where it is now, the Wallpaper Engine folder still naming the old library
+: > "$T/opened"; api -X POST "$U/open/media" -d "$(jq -nc --arg p "$LIB/local/$V/v.mp4" '{path: $p}')" >/dev/null
+within 3 test -s "$T/opened"; check "a followed video opens in the user's app" "$(cat "$T/opened")" "$B/$V/v.mp4|"
+openst() { : > "$T/opened"; curl -s -m 10 -o /dev/null -w '%{http_code}' -H "X-Liascape-Token: $TOKEN" -H 'Content-Type: application/json' -X POST "$U/open/media" -d "$(jq -nc --arg p "$LIB/local/$1/v.mp4" '{path: $p}')"; }
+check "a followed item whose video is a link out of every library: refused" "$(to $LINKED) $(openst $LINKED)" "b:$LINKED 403"
+sleep 0.5; check "…nothing was opened" "$(cat "$T/opened")" ""
+check "a relative path in libraryfolders.vdf is no library: nothing follows into it" "$(to $REL)" "a:$REL"
+check "…nor opens from it" "$(openst $INREL)" 403
+sleep 0.5; check "…nothing was opened" "$(cat "$T/opened")" ""
+: > "$T/opened"; api -X POST "$U/open" -d "$(jq -nc --arg p "$LIB/local/$S" --arg w $S '{path: $p, reveal: true, isScene: true, workshopId: $w}')" >/dev/null
+within 3 test -s "$T/opened"; check "a followed scene is revealed in its folder" "$(cat "$T/opened")" "$B/$S|"
+stopbe
+
+# the user points the Wallpaper Engine folder at the new library
+wefolder "$B"
+start run12c
+api -X POST "$U/library/sync" -d '{}' >/dev/null || bad "POST /library/sync"
+check "the Wallpaper Engine folder pointed at the new library: no entry is reset" "$(kept)" "$KEPT"
+check "…nor joins the playlist again" "$(bar)" "$BAR"
+
+# the half-moved one's file lands, the drive is back: a sync
+mv "$T/half.mp4" "$B/$HALF/v.mp4"; mv "$T/steam-c.away" "$T/steam-c"
+api -X POST "$U/library/sync" -d '{}' >/dev/null || bad "POST /library/sync"
+check "the rest of a half-moved item lands: a sync follows it" "$(to $HALF) $(listed $HALF)" "b:$HALF [\"named-$HALF\"]"
+check "the drive back: its item is there as it was" "$(to $AWAY) $(listed $AWAY)" "c:$AWAY [\"named-$AWAY\"]"
+
+# live, by filesystem events; then trashed, moved, undone
+sleep 1
+moved "$B" "$A" $V $S
+within 10 follows $V a:$V; within 10 follows $S a:$S
+check "moved while the app runs: followed live" "$(to $V) $(to $S) $(listed $V)" "a:$V a:$S [\"My name\"]"
+api -X POST "$U/library/trash" -d "$(jq -nc --argjson i "$(item $V)" '{items: [$i]}')" >/dev/null || bad "POST /library/trash"
+moved "$A" "$B" $V
+api -X POST "$U/library/undo" >/dev/null || bad "POST /library/undo"
+check "trashed, moved, undone: back whole" "$(to $V) $(listed $V)" "b:$V [\"My name\"]"
+check "…every entry as it was" "$(kept)" "$KEPT"
+stopbe
+
+# a whole library folder renamed, no event for any of its items: the periodic pass
+export LIASCAPE_WATCH_NO_EVENTS=1 LIASCAPE_WATCH_RESCAN_MS=1000
+start run12d
+sleep 3
+moved "$B" "$A" $V $HALF $P
+within 10 follows $P a:$P; within 10 follows $V a:$V
+check "moved with no filesystem events: the periodic pass follows" "$(to $V) $(to $HALF) $(to $P)" "a:$V a:$HALF a:$P"
+stopbe
+unset LIASCAPE_WATCH_NO_EVENTS
+
+# four processes at once
+moved "$A" "$B" $V $S $HALF $P
+SUM=$(steams)
+for n in 1 2 3 4; do (cd /tmp && exec timeout -k 5 60 "$DOTNET" "$DLL" restore > "$T/restore$n.log" 2>&1) & R[$n]=$!; done
+for n in 1 2 3 4; do wait "${R[$n]}"; done
+check "four restores at once: every link followed once" "$(to $V) $(to $S) $(to $HALF) $(to $P)" "b:$V b:$S b:$HALF b:$P"
+check "…every entry as it was" "$(kept)" "$KEPT"
+check "…nothing left in the library or its trash" "$(ls "$LIB/local" | grep -vc '^9200000\|^index\.json') $(find "$LIB/.trash" -maxdepth 1 -type l | wc -l)" "0 0"
+check "…nothing in a Steam library was written" "$(steams)" "$SUM"
+check "still gone from every library: its link and entry stay" "$(to $GONE) $(jq -c --arg k $GONE '.[$k].volume' "$LIB/local/index.json")" "a:$GONE 33"
+
+# a link removed by hand: the next sync brings the item back with its entry; one Steam had deleted, subscribed again and added
+# from Browse before any pass has seen it: the download gives the old link its folder
+export LIASCAPE_WATCH_NO_EVENTS=1 LIASCAPE_WATCH_RESCAN_MS=600000
+rm "$LIB/local/$V"
+start run12e
+within 20 follows $V b:$V
+check "a link removed by hand comes back with its entry" "$(to $V) $(kept)" "b:$V $KEPT"
+sleep 2; mv "$T/gone" "$B/$GONE"
+SRC=$(api "$U/sources" | jq '[.[] | select(.name == "Wallpaper Engine (Local)") | .index][0]')
+api -X POST "$U/download" -d "$(jq -nc --argjson s "${SRC:-null}" --arg id $GONE --arg p "$B/$GONE/v.mp4" '{source: $s, apply: false, result: {title: "again", thumbnailUrl: "", pageUrl: $p, workshopId: $id, isScene: false}}')" >/dev/null || bad "POST /download"
+check "an item added again gets its old link's place" "$(to $GONE) $(lib | jq -c --arg id $GONE '[.[] | select(.workshopId == $id) | .videoPath]') $(jq -c --arg k $GONE '.[$k].volume' "$LIB/local/index.json")" "b:$GONE [\"$LIB/local/$GONE/v.mp4\"] 33"
+stopbe
+
+# the Wallpaper Engine folder still names the old library
+wefolder "$A"
+TWO=920000014 BAD=920000015
+WE=$A; for i in $TWO $BAD; do we_item $i video '["Anime"]' 320x180; done
+jq --argjson e '{"title":"named","tags":["Video"],"trailerCheckedAt":4102444800}' '.["920000014"] = $e | .["920000015"] = $e' "$LIB/local/index.json" > "$T/i.json" && mv "$T/i.json" "$LIB/local/index.json"
+for n in ub uf; do mkdir -p "$LIB/imported/$n"; vid "$LIB/imported/$n/$n.mp4" 320x180; done
+jq '.ub = {title: "ub"} | .uf = {title: "uf"}' "$LIB/imported/index.json" > "$T/i.json" && mv "$T/i.json" "$LIB/imported/index.json"
+sizeof() { jq -r --arg k "$1" '.[$k].diskBytesOf // "" | split("|")[0]' "$LIB/local/index.json" | sed "s|^$T/steam-\(.\)/$IN/|\1:|"; }
+measured() { [ "$(sizeof "$1")" = "$2" ]; }
+trash() { api -X POST "$U/library/trash" -d "$(jq -nc --argjson i "$(item "$1")" '{items: [$i]}')" >/dev/null || bad "POST /library/trash"; }
+start run12f
+within 20 measured $TWO a:$TWO || bad "$TWO's size was never measured"
+mkdir "$B/$BAD"; cp "$A/$BAD/project.json" "$B/$BAD/"; cp "$B/$S/scene.pkg" "$B/$BAD/"; mv "$A/$BAD" "$T/bad"
+api -X POST "$U/library/sync" -d '{}' >/dev/null || bad "POST /library/sync"
+check "a video's folder with a leftover scene.pkg and no video isn't whole: the link waits" "$(to $BAD)" "a:$BAD"
+mv "$A/$TWO" "$B/$TWO"
+api -X POST "$U/download" -d "$(jq -nc --argjson s "${SRC:-null}" --arg id $TWO --arg p "$B/$TWO/v.mp4" '{source: $s, apply: false, result: {title: "again", thumbnailUrl: "", pageUrl: $p, workshopId: $id, isScene: false}}')" >/dev/null || bad "POST /download"
+check "downloaded into a library the setting doesn't name: still one item, its link follows" \
+  "$(to $TWO) $(lib | jq -c --arg id $TWO '[.[] | select(.workshopId == $id) | .videoPath]') $([ -e "$LIB/workshop/$TWO" ] && echo copied)" "b:$TWO [\"$LIB/local/$TWO/v.mp4\"] "
+sleep 2; within 20 measured $V b:$V || bad "$V's size was never measured"
+trash ub; moved "$B" "$A" $V
+api -X POST "$U/library/undo" >/dev/null || bad "POST /library/undo"
+within 15 measured $V a:$V
+check "an Undo of another item repairs a link: its facts are read again" "$(to $V) $(sizeof $V)" "a:$V a:$V"
+jq --arg p "$LIB/imported/uf/uf.mp4" 'if .VideoPaths then .VideoPaths += [$p] else .videoPaths += [$p] end' "$XDG_CONFIG_HOME/liascape/playlist_state.json" > "$T/i.json" && mv "$T/i.json" "$XDG_CONFIG_HOME/liascape/playlist_state.json"
+trash uf
+check "(the trashed item left the playlist)" "$(bar | grep -c /uf.mp4)" 0
+cp "$UNSUB" "$T/unsub"; echo '{"Pending":[],"Blocked":null}' > "$UNSUB"   # looking for moved links throws on it
+api -X POST "$U/library/undo" >/dev/null
+cp "$T/unsub" "$UNSUB"
+check "an Undo that can't look for moved links still puts the item back in the playlist" "$(bar | grep -c /uf.mp4) $(listed_in imported uf)" '1 ["uf"]'
+stopbe
+
+# the Wallpaper Engine folder is a relative path: a link there would count from local/, not from the backend's working directory
+wefolder "steam-rel/$IN"
+start run12g
+sync12() { api -X POST "$U/library/sync" -d '{}' >/dev/null || bad "POST /library/sync"; }
+sync12; sync12
+check "a relative Wallpaper Engine folder that holds the item: its link isn't pointed there" \
+  "$([ -f "$BECWD/steam-rel/$IN/$REL/v.mp4" ] && echo held) $(to $REL) $(grep -c "$REL: Steam moved it" "$LOG")" "held a:$REL 0"
+cp -a "$D/$REL" "$B/$REL"; sync12
+within 10 follows $REL b:$REL
+check "…it follows to the real library once it's there" "$(to $REL) $(listed $REL)" "b:$REL [\"named-$REL\"]"
 stopbe
 
 echo "RESULT pass=$PASS fail=$FAIL"

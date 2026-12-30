@@ -999,6 +999,66 @@ public static class LibraryService
         return null;
     }
 
+    // ---------- a Workshop item whose Steam library moved ----------
+    // Steam moves Wallpaper Engine, its Workshop items with it, to another of its libraries: a `local/<id>` link then points at
+    // a folder that is gone (or that the move left empty). Such a link follows to the item's folder in another Steam library:
+    // the same Workshop id (a link's name), in a folder that can only be Steam's (WorkshopDownloader.SteamWorkshopRoots), with
+    // all its files there. The item's path stays, so its index entry, the playlists, the session and a preset's base need no
+    // change. Nothing found = nothing touched: a drive that is away, a move not done yet and an item Steam deleted look the
+    // same from here, and the link waits. Never one queued for unsubscribing, whose folders are only what Steam still has to
+    // delete. Under the index lock, which a trash's move holds too (another process's as well): a link trashed or changed
+    // meanwhile stays as it is. → the ids that followed. Guard: scripts/test-library-facts.sh § 12
+    public static List<string> FollowMovedLinks(string workshopPath, string? onlyId = null)
+    {
+        var followed = new List<string>();
+        // one or two stats a link: this runs every minute (Web/FolderWatch.cs)
+        static bool There(string dir) => File.Exists(Path.Combine(dir, "project.json")) || File.Exists(Path.Combine(dir, "scene.pkg"));
+        // the new links are made in the trash's staging, then renamed over the old ones: no moment without the item
+        var stage = Path.Combine(TrashPath, $"link-{Guid.NewGuid():N}");
+        // never throws: an Undo (AppOps.RestoreUndo) still has the playlist to put back after it
+        try
+        {
+            var gone = LinksIn(LibraryStore.SourceDir(LibraryStore.Local))
+                .Where(l => l.Name.All(char.IsAsciiDigit) && (onlyId == null || l.Name == onlyId) && !There(l.FullName)).ToList();
+            if (gone.Count == 0) return followed;
+            // never a relative Wallpaper Engine folder: it counts from the working directory, a link's target from the link's folder
+            var roots = WorkshopDownloader.SteamWorkshopRoots(workshopPath).Where(Path.IsPathFullyQualified).ToList();
+            var blocked = WorkshopUnsubQueue.SnapshotBlockedSet();
+            var moves = new List<(string Id, string Link, string Was, string Now)>();
+            foreach (var l in gone)
+                if (!blocked.Contains(l.Name) && l.LinkTarget is { } was
+                    && roots.Select(r => Path.Combine(r, l.Name)).FirstOrDefault(d => SteamCopyWhole(d, l.Name) && !DownloadIncomplete(d)) is { } now)
+                    moves.Add((l.Name, l.FullName, was, now));
+            if (moves.Count == 0) return followed;
+            Directory.CreateDirectory(stage);
+            LibraryStore.UpdateIndex(LibraryStore.Local, _ =>
+            {
+                foreach (var (id, link, was, now) in moves)
+                {
+                    if (new FileInfo(link).LinkTarget != was) continue;
+                    var next = Path.Combine(stage, id);
+                    try { File.CreateSymbolicLink(next, now); }
+                    catch (Exception e) { Console.WriteLine($"library: {id}: its Steam library moved, but its link can't be made: {e.Message}"); continue; }
+                    // rename(2), as File.Move refuses a link to a folder; it never replaces a folder (the library's own copy)
+                    if (rename(next, link) == 0) { followed.Add(id); Console.WriteLine($"library: {id}: Steam moved it, its link follows: {was} -> {now}"); }
+                    else Console.WriteLine($"library: {id}: its Steam library moved, but its link can't be replaced: {System.Runtime.InteropServices.Marshal.GetLastPInvokeErrorMessage()}");
+                }
+                return followed.Count > 0; // written though no entry changed: whoever listens for an item that came back hears it (LibraryStore.Saved)
+            });
+        }
+        catch (Exception e) { Console.WriteLine($"library: following a moved Steam library failed: {e.Message}"); }
+        finally { TryDeleteDir(stage); }
+        return followed;
+    }
+    [System.Runtime.InteropServices.DllImport("libc", SetLastError = true)]
+    private static extern int rename(
+        [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPUTF8Str)] string from,
+        [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPUTF8Str)] string to);
+
+    // the links in a folder, those whose target is gone too (which Directory.GetDirectories leaves out)
+    private static List<FileSystemInfo> LinksIn(string dir)
+    { try { return new DirectoryInfo(dir).GetFileSystemInfos().Where(e => e.LinkTarget != null).ToList(); } catch { return []; } }
+
     // ---------- WE auto-import → local/<id> ----------
     public static List<string> SyncWallpaperEngine(string workshopPath, bool allowScenes, bool copyFilesInsteadOfSymlinking)
     {
@@ -1051,7 +1111,8 @@ public static class LibraryService
             }
         }
         if (adds.Count > 0)
-            LibraryStore.UpdateIndex(LibraryStore.Local, idx => { foreach (var (id, m) in adds) idx[id] = m; return true; });
+            // an entry already there (another process's same sync, a link the user removed by hand) keeps what the user set on it
+            LibraryStore.UpdateIndex(LibraryStore.Local, idx => { foreach (var (id, m) in adds) idx.TryAdd(id, m); return true; });
         return added;
     }
 
@@ -1103,7 +1164,8 @@ public static class LibraryService
     private static bool SteamCopyWhole(string dir, string id)
     {
         if (!Directory.Exists(dir) || !File.Exists(Path.Combine(dir, "project.json"))) return false;
-        if (IsSceneFolder(dir)) return true;
+        // (a scene.pkg left in a video's folder says nothing about the video)
+        if (IsSceneFolder(dir) && (File.Exists(Path.Combine(dir, "scene.pkg")) || Presets.Read(dir) != null)) return true;
         return ResolveItemMedia(dir, id) is { } media && File.Exists(media);
     }
 
@@ -1113,12 +1175,14 @@ public static class LibraryService
     // copy, never Steam's), and Steam's folder is the subscription's alone. Deleting or unsubscribing either side touches
     // only its own files (a link is unlinked, Steam removes its folder); once the imported item is gone, the next pass
     // links Steam's folder as usual. Guard: scripts/test-folder-import.sh § subscribed
+    // A `local/<id>` link whose folder is away counts: the item is the library's, its entry with it (FollowMovedLinks).
     private static HashSet<string> ExistingWorkshopIds()
     {
         var ids = new HashSet<string>(StringComparer.Ordinal);
         foreach (var src in new[] { LibraryStore.Workshop, LibraryStore.Local })
             foreach (var d in SafeDirs(LibraryStore.SourceDir(src)))
                 ids.Add(Path.GetFileName(d));
+        foreach (var l in LinksIn(LibraryStore.SourceDir(LibraryStore.Local))) ids.Add(l.Name);
         foreach (var m in LibraryStore.LoadIndex(LibraryStore.Imported).Values)
             if (m.WorkshopId is { Length: > 0 } w) ids.Add(w);
         return ids;
