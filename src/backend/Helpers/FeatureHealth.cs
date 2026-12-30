@@ -139,7 +139,7 @@ public static class FeatureHealth
             f.Add(new("realtime", "Real-time audio scheduling", rok, rok == false ? rwhy : null, []));
         }
         // auto-mute: the player's `automute` Signal hears other apps' audio itself — no pactl / parec / playerctl; "Only
-        // if MPRIS player active" needs a session bus. Its health part `automute` false (LIASCAPE_PLAYER_AUTOMUTE=0, its
+        // mute for media players" needs a session bus. Its health part `automute` false (LIASCAPE_PLAYER_AUTOMUTE=0, its
         // audio bus down): the backend's AudioMonitor mutes while the app is open, nothing with it closed — said so, with
         // AudioMonitor's tools (pactl + parec, playerctl). Unknown (no player ran yet, the gate on): unknown.
         var (amok, amwhy) = onPlayer ? Part(i.PlayerHealth, "automute") : (false, null);
@@ -148,7 +148,7 @@ public static class FeatureHealth
             f.Add(new("auto-mute", "Auto-mute", amok, null, ["autoMute"]));
             bool? mok = amok == true ? i.SessionBus : null;
             f.Add(new("mpris", "MPRIS check (auto-mute)", mok,
-                mok == false ? "no D-Bus session bus — \"Only if MPRIS player active\" can't see any player, so auto-mute never mutes with it on" : null,
+                mok == false ? "no D-Bus session bus — \"Only mute for media players\" can't see any player, so auto-mute never mutes with it on" : null,
                 ["autoMuteOnlyIfMprisActive"]));
         }
         else
@@ -161,12 +161,12 @@ public static class FeatureHealth
                     + (why != null ? $", and {why}" : "");
             f.Add(new("auto-mute", "Auto-mute", why == null, why, ["autoMute"]));
             bool pc = i.OnPath("playerctl");
-            f.Add(new("mpris", "MPRIS check (auto-mute)", pc, pc ? null : "playerctl not found in PATH — \"Only if MPRIS player active\" can't see any player, so auto-mute never mutes with it on",
+            f.Add(new("mpris", "MPRIS check (auto-mute)", pc, pc ? null : "playerctl not found in PATH — \"Only mute for media players\" can't see any player, so auto-mute never mutes with it on",
                 ["autoMuteOnlyIfMprisActive"]));
         }
         var ff = new[] { "ffmpeg", "ffprobe" }.Where(t => !i.OnPath(t)).ToArray();
         f.Add(new("ffmpeg", "ffmpeg", ff.Length == 0,
-            ff.Length == 0 ? null : $"{string.Join(" and ", ff)} not found in PATH — loudness can't be measured (Even out loudness), and imports, thumbnails, video previews and video durations fail",
+            ff.Length == 0 ? null : $"{string.Join(" and ", ff)} not found in PATH — loudness can't be measured (\"Audio normalization\"), and imports, thumbnails, video previews and video durations fail",
             ["normalizeAudio", "previewNotHovered"]));
         // "Start with your desktop": its entry runs only where something runs autostart entries (Autostart.Detect); a
         // compositor config that already runs restore needs none; unknown stays unknown
