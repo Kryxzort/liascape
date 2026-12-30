@@ -99,6 +99,9 @@
 //   lib:propsFoldKeep    one remembered fold for every scene: folded on s1 → s2 opens folded, a reload keeps it, opened on s2 → s1 open
 //   lib:propsCount       the header counts the shown properties, following s1's condition live (clock off → · 2); s2's group
 //                        heading, label and condition-hidden slider don't count; read late, the header never moves once shown
+//   lib:propsNotSaved    s1's clock changed and the save refused: the error modal says why and the checkbox is back on what holds.
+//                        Its bars slider moved twice, the first save refused while the second is on its way: the second stays and is saved;
+//                        Reset all refused after the slider moved on: that value stays too
 //   lib:propsStale       s1's Scene properties: an answer older than the newest shown is dropped (the first change's answer held
 //                        until the second's has landed: the checkbox keeps the second's value, the count and the saved file agree)
 //   lib:propsHead        once a property is changed ("Reset all" shows) at the usual sidebar width (1400 px window, ~364 px), the
@@ -2312,6 +2315,58 @@ app.whenReady().then(async () => {
       } finally { await post("/library/scene-props", { path: SC[0], reset: true }).catch(() => {}); await loadUi(); }
       return v;
     }));
+
+    await cell("lib:propsNotSaved", async () => {
+      const v = [];
+      try {
+        await post("/library/scene-props", { path: SC[0], reset: true });
+        await page(`localStorage.removeItem("${FOLD_KEY}");`); await loadUi();
+        await page(`await m.closeAll(); await m.openSide("s1");`); await waitProps("s1"); await sleep(500);
+        await page(`window.__sets = 0; const f = window.fetch; window.fetch = (u, o) => {
+          if (!(o?.method === "POST" && String(u).endsWith("/library/scene-props"))) return f(u, o);
+          window.__sets++; return Promise.resolve(new Response('{"error":"Not saved: a test"}', { status: 400, headers: { "Content-Type": "application/json" } })); };`);
+        const on = () => page(`return m.side().querySelector('[data-scene-prop="clock"] input[type=checkbox]')?.checked ?? null;`);
+        const was = await on(); if (was == null) return ["s1 has no clock checkbox: proved nothing"];
+        await page(`m.side().querySelector('[data-scene-prop="clock"] input[type=checkbox]').click();`); await sleep(600);
+        if (await page(`return window.__sets;`) !== 1) return ["no save went out: proved nothing"];
+        const said = await js(`document.querySelector(".err-modal .err-text")?.textContent ?? null`);
+        if (said !== "Not saved: a test") v.push(`the error modal says ${JSON.stringify(said)}, expected the refusal`);
+        if (await on() !== was) v.push(`the checkbox shows ${await on()}, the scene has ${was}`);
+        // from here each POST waits in __held for __answer(n, refuse): refused, or sent on to the backend
+        await loadUi(); await page(`await m.closeAll(); await m.openSide("s1");`); await waitProps("s1"); await sleep(500);
+        await page(`window.__held = []; const f = window.fetch; window.fetch = (u, o) => {
+          if (!(o?.method === "POST" && String(u).endsWith("/library/scene-props"))) return f(u, o);
+          return new Promise((go) => window.__held.push((no) => go(no ? new Response('{"error":"Not saved: a test"}', { status: 400, headers: { "Content-Type": "application/json" } }) : f(u, o)))); };`);
+        const bars = () => page(`return +(m.side().querySelector('[data-scene-prop="bars"] input[type=range]')?.value ?? NaN);`), held = () => page(`return window.__held.length;`);
+        const move = async (x) => { await page(`const i = m.side().querySelector('[data-scene-prop="bars"] input[type=range]');
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(i, "${x}"); i.dispatchEvent(new Event("input", { bubbles: true }));`); await sleep(500); };
+        const answer = async (n, no) => { await page(`window.__held[${n}](${no});`); await sleep(500); };
+        const first = await bars(), [A, B, C] = [1, 2, 3].map((d) => first + d);
+        await move(A); await move(B);
+        if (await held() !== 2 || await bars() !== B) return [...v, `${await held()} slider saves out, the slider on ${await bars()} (want 2, on ${B}): proved nothing`];
+        await answer(0, true);
+        if (await bars() !== B) v.push(`${A} refused while ${B} is being saved: the slider shows ${await bars()}`);
+        await answer(1, false);
+        const saved = async () => (await http("GET", "/library/scene-props?path=" + encodeURIComponent(SC[0]))).json?.props?.find((x) => x.name === "bars")?.value;
+        if (await bars() !== B || await saved() !== B) v.push(`${B} saved: the slider shows ${await bars()}, the scene has ${await saved()}`);
+        // Reset all, the slider moved on while its answer is out
+        if (!(await page(`const b = m.side().querySelector(".sp-reset"); b?.click(); return !!b;`))) return [...v, "no Reset all: proved nothing"];
+        await move(C);
+        if (await held() !== 4) return [...v, `${await held()} requests out after Reset all and a move, want 4: proved nothing`];
+        await answer(2, true);
+        if (await bars() !== C) v.push(`Reset all refused while ${C} is being saved: the slider shows ${await bars()}`);
+        await answer(3, false);
+        if (await bars() !== C || await saved() !== C) v.push(`${C} saved: the slider shows ${await bars()}, the scene has ${await saved()}`);
+        // a move that a reset cut off before it was saved goes back with the reset's refusal
+        await page(`const i = m.side().querySelector('[data-scene-prop="bars"] input[type=range]');
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(i, "${A}"); i.dispatchEvent(new Event("input", { bubbles: true })); m.side().querySelector(".sp-reset").click();`);
+        await sleep(500);
+        if (await held() !== 5) return [...v, `${await held()} requests out after a move and Reset all at once, want 5: proved nothing`];
+        await answer(4, true);
+        if (await bars() !== C) v.push(`Reset all refused, the move it cut off never saved: the slider shows ${await bars()}, the scene has ${C}`);
+      } finally { await post("/library/scene-props", { path: SC[0], reset: true }).catch(() => {}); await loadUi(); }
+      return v;
+    });
 
     // lib:propsStale — every answer replaces the editor's whole list, so an older one landing after a newer one's would show
     // the older values until the next change. s1's clock checkbox clicked twice (off, on), the first change's answer held until

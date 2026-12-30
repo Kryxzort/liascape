@@ -76,6 +76,8 @@ export function ScenePropsEditor({ path, place = null, preset = false, fv = null
   // change. Guard: probe-sidebar lib:propsStale
   const issued = useRef(0);
   const applied = useRef(0);
+  // the request each row's local value went out with, or that dropped it before it was sent (a reset)
+  const sentBy = useRef<Record<string, number>>({});
   const readyRef = useRef(onReady);
   useEffect(() => { readyRef.current = onReady; });
   // The item's files changed on disk while its sidebar is open (`fv`, its filesVersion, moves with the backend's
@@ -139,7 +141,14 @@ export function ScenePropsEditor({ path, place = null, preset = false, fv = null
     if (name != null && !persistRef.current[name]) setLocal((l) => { const n = { ...l }; delete n[name]; return n; });
     if (name == null && !stale) setLocal({});
   };
-  const persist = (name: string, value: unknown) => { const id = nextRequest(); return track(api.setSceneProp(path, name, value, at)).then((r) => landed(r, name, id)).catch(() => {}); };
+  // a save or a reset the backend refused: said (closed meanwhile too), and what request `id` sent back to the value
+  // that holds: a value still being dragged, or sent since, stays. Guard: probe-sidebar lib:propsNotSaved
+  const refused = (e: Error, id: number) => {
+    useStore.getState().setError(e.message);
+    if (!alive.current || nowKey.current !== key) return;
+    setLocal((l) => Object.fromEntries(Object.entries(l).filter(([n]) => sentBy.current[n] !== id || !!persistRef.current[n])));
+  };
+  const persist = (name: string, value: unknown) => { const id = sentBy.current[name] = nextRequest(); return track(api.setSceneProp(path, name, value, at)).then((r) => landed(r, name, id)).catch((e: Error) => refused(e, id)); };
   const queuePersist = (name: string, value: unknown) => {
     const d = persistRef.current[name];
     if (d) clearTimeout(d.tm);
@@ -151,11 +160,13 @@ export function ScenePropsEditor({ path, place = null, preset = false, fv = null
   // discrete controls: persist (saves + applies live) at once
   const commit = (name: string, value: unknown) => { setLocal((l) => ({ ...l, [name]: value })); persist(name, value); };
   const reset = (name?: string) => {
-    if (name) { const d = persistRef.current[name]; if (d) { clearTimeout(d.tm); delete persistRef.current[name]; } }
-    else { for (const d of Object.values(persistRef.current)) clearTimeout(d.tm); persistRef.current = {}; }
-    setFileErr((e) => (name ? omit(e, name) : {}));
     const id = nextRequest();
-    track(api.resetSceneProp(path, name, at)).then((r) => landed(r, name, id)).catch(() => {});
+    for (const n of name ? [name] : Object.keys(persistRef.current)) {
+      const d = persistRef.current[n];
+      if (d) { clearTimeout(d.tm); delete persistRef.current[n]; sentBy.current[n] = id; }
+    }
+    setFileErr((e) => (name ? omit(e, name) : {}));
+    track(api.resetSceneProp(path, name, at)).then((r) => landed(r, name, id)).catch((e: Error) => refused(e, id));
   };
   // a picture slot: the shell's picker filtered to what the slot takes; the backend copies the file into Liascape's own
   // folder, saves it and sets it live, or answers why it can't go in a scene (shown in the row, the old value kept). A new

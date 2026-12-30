@@ -196,12 +196,10 @@ public static class LibraryService
     // values it goes back to there being the wallpaper's own, else the scene's. Returns an error or null.
     public static string? SaveSceneProp(string scenePath, string? name, JsonElement? value, string? place = null)
     {
+        const string unread = "Not saved: the library's index file for this item can't be read";
         if (name == null)
-        {
-            if (place != null) InPlace(scenePath, place, (_, v) => v.SceneProps = null);
-            else LibraryStore.SetMeta(scenePath, m => { m.SceneProps = null; Everywhere(m, v => v.SceneProps = null); });
-            return null;
-        }
+            return (place != null ? InPlace(scenePath, place, (_, v) => v.SceneProps = null)
+                : LibraryStore.SetMeta(scenePath, m => { m.SceneProps = null; Everywhere(m, v => v.SceneProps = null); })) ? null : unread;
         var p = SceneProperties.Find(scenePath, name);
         if (p == null) return $"{name}: no such property in this scene's project.json";
         System.Text.Json.Nodes.JsonNode? v = null;
@@ -220,20 +218,21 @@ public static class LibraryService
             return d.Count == 0 ? null : d;
         }
         bool isDefault = v == null || SceneProperties.SameValue(p, v, p.Default);
+        bool saved;
         if (place != null)
-            InPlace(scenePath, place, (m, here) =>
+            saved = InPlace(scenePath, place, (m, here) =>
             {
                 // the scene's default is a value of its own there while the wallpaper's is another
                 bool same = m.SceneProps?.TryGetValue(name, out var own) == true && SceneProperties.Coerce(p, own) is ({ } o, null)
                     ? v != null && SceneProperties.SameValue(p, v, o) : isDefault;
                 here.SceneProps = With(here.SceneProps, v == null || same);
             });
-        else LibraryStore.SetMeta(scenePath, m =>
+        else saved = LibraryStore.SetMeta(scenePath, m =>
         {
             m.SceneProps = With(m.SceneProps, isDefault);
             Everywhere(m, here => { here.SceneProps?.Remove(name); if (here.SceneProps?.Count == 0) here.SceneProps = null; });
         });
-        return null;
+        return saved ? null : unread;
     }
 
     // false: not saved, the index can't be read
