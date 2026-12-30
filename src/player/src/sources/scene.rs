@@ -45,6 +45,7 @@ use crate::graph::props::{self, PropValue};
 use crate::graph::{ApiError, NodeKind};
 use crate::log::{self, Level};
 use crate::scene::budget::Budget;
+use crate::scene::pointer::{Clicks, Sample};
 use crate::units::{GainSlot, Gains, SILENT_DB};
 use crate::worker::dmabuf::{ImportedRing, Latch};
 use crate::worker::proto::{AUDIO_INPUT_MAX_FRAMES, AudioInput, AudioRoute, FromWorker, ToWorker};
@@ -558,6 +559,8 @@ pub struct SceneSource {
     input_dbfs: Option<f64>,
     /// The pointer over the scene in native pixels + buttons (re-sent after a restart).
     pointer: Option<(f64, f64, u32)>,
+    /// Presses and releases waiting for a frame of their own.
+    clicks: Clicks,
     /// A fresh load that knew no pointer at its `Ready` holds its first tick until the runtime's
     /// next pointer pass ([`Self::release_pointer_hold`]): the pointer, mapped only once the
     /// native size is known, then reaches the scene's first frame (WE's first frame sees the
@@ -950,6 +953,7 @@ impl SceneSource {
             input_cursor: None,
             input_dbfs: None,
             pointer: None,
+            clicks: Clicks::default(),
             pointer_hold: None,
             prop_results: BTreeMap::new(),
             gains: Gains::new(),
@@ -1687,6 +1691,9 @@ impl SceneSource {
                     self.gpu_ms.pop_front();
                 }
                 self.inflight = self.seq.saturating_sub(seq + 1);
+                if let Some(s) = self.clicks.framed(seq, self.seq) {
+                    self.give_pointer(s);
+                }
                 // F6b: a fence that already signalled is dropped here — the frame is ready
                 // like an fdpoll one (no epoll entry to add and remove, no poll at the latch).
                 let acquire = fds
@@ -1741,6 +1748,9 @@ impl SceneSource {
                 // waits for the runtime's pointer pass.
                 self.pointer_hold =
                     (!self.loaded && self.pointer.is_none()).then(|| now + POINTER_HOLD);
+                if let Some((x, y, buttons, _)) = self.clicks.settle() {
+                    self.pointer = Some((x, y, buttons));
+                }
                 if let Some((x, y, buttons)) = self.pointer {
                     self.send_pointer(x, y, buttons, self.loaded);
                 }
@@ -2163,11 +2173,25 @@ impl SceneSource {
     /// `jump` = it arrived here (entered the output) rather than moved here: the scene draws no
     /// stroke along the way (`ToWorker::Pointer`).
     pub fn set_pointer(&mut self, x: f64, y: f64, buttons: u32, jump: bool) {
-        if self.pointer == Some((x, y, buttons)) {
+        if self.pointer() == Some((x, y, buttons)) {
             return;
         }
-        self.pointer = Some((x, y, buttons));
         self.pointer_hold = None;
+        let s = (x, y, buttons, jump);
+        // frames keep coming: a press or release may have to wait for one (`Clicks`)
+        let now = if self.worker_ready && self.loaded && !self.paused {
+            self.clicks.offer(self.pointer.map_or(0, |p| p.2), s, self.seq)
+        } else {
+            self.clicks.settle();
+            Some(s)
+        };
+        if let Some(s) = now {
+            self.give_pointer(s);
+        }
+    }
+
+    fn give_pointer(&mut self, (x, y, buttons, jump): Sample) {
+        self.pointer = Some((x, y, buttons));
         if self.worker_ready {
             self.send_pointer(x, y, buttons, jump);
         }
@@ -2215,9 +2239,10 @@ impl SceneSource {
         self.paused
     }
 
-    /// The last pointer handed to the worker (native pixels + buttons).
+    /// The newest pointer given (native pixels + buttons): a press or release may still wait for its
+    /// frame, and what comes next goes on from there.
     pub fn pointer(&self) -> Option<(f64, f64, u32)> {
-        self.pointer
+        self.clicks.last().or(self.pointer)
     }
 
     /// The scene reacts to audio (its `Ready` said so): the runtime feeds it system audio.
@@ -2464,6 +2489,9 @@ impl SceneSource {
             self.exact_seq = None;
             self.flow_seen = false;
             self.rate_since = None;
+            if let Some(s) = self.clicks.settle() {
+                self.give_pointer(s);
+            }
         } else {
             self.next_tick = Some(now);
             self.arm_flowing();

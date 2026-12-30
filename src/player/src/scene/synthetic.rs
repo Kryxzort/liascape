@@ -25,7 +25,7 @@ pub enum Pattern {
     /// Top half `rgb`, bottom half `rgb2` (the orientation pin).
     SplitTb,
     /// `rgb2` background with an `rgb` dot (radius 16 px) at the last `Pointer` position
-    /// (sent in native pixels, drawn scaled to the ring).
+    /// (sent in native pixels, drawn scaled to the ring), inverted while the left button is down.
     PointerDot,
     /// Grey level = [`input_level`] of the tick's visualiser `input` (its RMS, so
     /// silence is black and a full-scale sine ~180); declares `wants_audio_input`.

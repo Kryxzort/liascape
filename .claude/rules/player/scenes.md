@@ -159,8 +159,9 @@ Walkthroughs: `docs/player/modules/scene-worker.md`, `docs/player/modules/scene-
   `tests/api.rs::a_fresh_scenes_first_pointer_is_a_move_a_restarts_a_jump`.
 - Desktop pointer (`signal/cursor.rs`): Hyprland's `cursorpos`, else ext-image-copy-capture cursor sessions
   (`signal/cursor_session.rs`), read off the loop and published only while an unpaused scene wants it; fall back to
-  the surface pointer. Never capture a frame for it. Guards: `tests/api.rs::desktop_pointer_from_a_fake_hyprland`,
-  `desktop_pointer_from_a_headless_sway`.
+  the surface pointer. Never capture a frame for it. A press goes only to the scenes of the output it was made on, and
+  each press and release gets a frame of its own (`scene::pointer::Clicks`). Guards: `tests/api.rs::desktop_pointer_from_a_fake_hyprland`,
+  `desktop_pointer_from_a_headless_sway`, `a_click_between_two_frames_reaches_the_scene`.
 - `scene_props` apply after load and live via `SetProperty`; a removed key keeps its value until reopened. A
   `scenetexture` set to an image, animated GIF or video file's absolute path shows that file in its slot, at open or
   live (the pass rebinds the slot on its next render, and builds its program again only when the slot's texture

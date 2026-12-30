@@ -67,18 +67,18 @@ until then; turned `true` by `HasAudio` when a `startsilent` sound first plays),
 
 A scene B is held in `srcs:` by its transition, so its worker spawns at `start`; opened paused it readies with its
 first frame. reveal/frozen hold a scene A by a snapshot of its latched frame. A scene is never a still but never
-ends: `align: end` on a lead A that is a scene starts now (it has no duration and no `Ended`, so it used to wait out
-`ALIGN_SLACK`), and the parked path hands off at once. A crash mid-effect holds B's frame and restarts it; a B that
+ends: `align: end` on a lead A that is a scene starts now (it has no duration and no `Ended`), and the parked path
+hands off at once. A crash mid-effect holds B's frame and restarts it; a B that
 breaks mid-effect fails the transition and snaps back.
 
 A slow scene load is waited for: `WaitingReady` fails a B with no first frame at `READY_TIMEOUT` (10 s) unless its
 observed `loading` is true, then up to `LOADING_READY_TIMEOUT` (50 s), with A playing untouched. 50 s sits under the
 backend's own 60 s wait, so the backend gets the player's verdict. A heavy scene's load measured 7 s quiet and
-13–20 s with 24–48 CPU-bound threads; scenes already playing kept their frame rate while it loaded. Running the
-load at a lower CPU priority would only stretch it ~10× under contention, so it isn't done.
+13–20 s with 24–48 CPU-bound threads; playing scenes kept their frame rate. A lower CPU priority
+would stretch it ~10× under contention.
 
-Test gotcha: a worker's first frame takes > 100 ms (its EGL setup alone), so an interrupt chain with plain 100 ms
-gaps only ever supersedes; choose gaps by condition.
+Test gotcha: a worker's first frame takes > 100 ms, so an interrupt chain with 100 ms gaps only ever supersedes;
+choose gaps by condition.
 
 ## Assets, properties, inputs
 
@@ -99,9 +99,8 @@ gaps only ever supersedes; choose gaps by condition.
   An image file's (png, jpg, jpeg, bmp, tga, gif) loads through stb; one that doesn't load, or is over 64 MiB,
   16384 px a side or 64 Mpx, keeps the slot's texture. A GIF of more than one frame (`isAnimatedGif`: its block
   headers walked, no pixel decoded) plays instead, through FFmpeg's GIF demuxer alone (`GLPlayer::kGifFormats`):
-  looped at its frames' own delays (the loop ends at the last frame's own end, `VideoDecoder m_lastDuration`: a GIF's
-  "frame rate" is its 100 fps time base), silent, on the scene clock, its transparency kept. A video file's (mp4,
-  m4v, webm, mkv, mov) plays there, streamed from the file (no byte cap), looped, silent and on the scene clock like
+  looped at its frames' own delays (the last one's included, `VideoDecoder m_lastDuration`), silent, on the scene clock,
+  its transparency kept. A video file's (mp4, m4v, webm, mkv, mov) plays there, streamed from the file (no byte cap), looped, silent and on the scene clock like
   a video texture; it opens only as MP4 / QuickTime or Matroska / WebM through the `file` protocol (FFmpeg picks a
   demuxer by the bytes). One that doesn't open so, or whose header says over 8192 px a side or 7680 × 4320 px, keeps
   the slot's texture, and a frame over those caps as displayed (a stream that grows, a stretching sample aspect) is
@@ -139,10 +138,12 @@ gaps only ever supersedes; choose gaps by condition.
   strokes from the top-left corner). The pointer maps from `Ready`'s native size, so a load that knew none holds its
   first tick for `Runtime::place_first_pointers` (the desktop reading, else the last surface sample); a worker
   restarted over a shown picture gets a jump.
+- **Clicks** (`scene::pointer::Clicks`): each press or release waits for a frame that shows the one before it, so a quick
+  click isn't lost; a pause drops them.
 - **Desktop pointer** (`signal/cursor.rs`, `signal/cursor_session.rs`): WE reads `GetCursorPos` over the whole
   desktop each frame. `lia-cursor` reads it at the unpaused scenes' highest demand, parked when there are
   none; the position goes through each output's desktop rect and the layer's fit unclamped (off the scene on other
-  monitors). The surface pointer then gives only buttons. Two sources:
+  monitors). The surface pointer then gives only buttons, each output's to the scenes it shows. Two sources:
   - **Hyprland** (`hyprland`): polls the read-only `cursorpos` request. Cost at 240 polls/s: `lia-cursor` ~1.4 % of
     a core, Hyprland ~0.6 %.
   - **Any other Wayland compositor** (`cursor-session`): one ext-image-copy-capture cursor session per output (Sway

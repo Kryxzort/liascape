@@ -8836,6 +8836,38 @@ fn pointer_reaches_scene_in_source_coords() {
     assert_eq!(r["scenes"], json!([]));
 }
 
+/// A press and its release between two frames (a quick click at a low "Scene frame rate") are both seen:
+/// one frame with the button down, the next with it up.
+#[test]
+fn a_click_between_two_frames_reaches_the_scene() {
+    let Some(srv) = scene_serve(&[]) else { return };
+    let mut c = srv.client();
+    let id = create_scene(&mut c, "api-ptr-click", &synth(Pattern::PointerDot), json!({}));
+    show_all(&mut c, &id);
+    c.step(16);
+    let buttons = |c: &mut Client, b: u32| {
+        c.ok(
+            "headless.pointer",
+            json!({"output": "VIRTUAL-1", "x": 160, "y": 90, "buttons": b}),
+        );
+    };
+    buttons(&mut c, 0);
+    c.step(16);
+    c.step(16);
+    buttons(&mut c, 1);
+    buttons(&mut c, 0);
+    let dot = |c: &mut Client, what: &str| {
+        c.step(16);
+        let p = srv.path("ptr-click.png");
+        c.ok("capture", json!({"target": id, "path": s(&p)}));
+        (png_pixel(&p, 160, 90), what.to_string())
+    };
+    let (px, what) = dot(&mut c, "the press (the dot inverted)");
+    near(px, [0, 255, 255], 0, &what);
+    let (px, what) = dot(&mut c, "the release");
+    near(px, [255, 0, 0], 0, &what);
+}
+
 /// The cursorripple fix's player side: a pointer that **entered** the output (Wayland `enter`)
 /// goes to the worker as a jump — Wallpaper Engine sees the cursor on the whole desktop, so it
 /// never jumps there and its ripple strokes no line along one — and a move after it doesn't;
@@ -14404,6 +14436,9 @@ fn desktop_pointer_from_a_fake_hyprland() {
     // 1920×1080, 3× VIRTUAL-1) only on VIRTUAL-1.
     let id = create_scene(&mut c, "api-desktop-ptr", &synth(Pattern::PointerDot), json!({}));
     c.ok("set", json!({"path": "lay:VIRTUAL-1:main.content", "value": id}));
+    // VIRTUAL-2 has the same scene as a wallpaper of its own
+    let other = create_scene(&mut c, "api-desktop-ptr-2", &synth(Pattern::PointerDot), json!({}));
+    c.ok("set", json!({"path": "lay:VIRTUAL-2:main.content", "value": other}));
     let until = |c: &mut Client, what: &str, f: &dyn Fn(&Value, &Value) -> bool| {
         let t = Instant::now();
         loop {
@@ -14446,6 +14481,8 @@ fn desktop_pointer_from_a_fake_hyprland() {
         w["pointer"] == json!([2400.0, 270.0, 1])
     });
     assert_eq!(w["pointer_jumps"], json!(j0), "the surface's enter is no jump now: {w}");
+    let o = worker_of(&mut c, &other);
+    assert_eq!(o["pointer"][2], json!(0), "a press on VIRTUAL-1 isn't VIRTUAL-2's too: {o}");
     assert!(
         requests.lock().unwrap().iter().all(|r| r == "cursorpos"),
         "read-only cursorpos requests only"

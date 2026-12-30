@@ -3825,6 +3825,8 @@ impl Runtime {
                 let dp = &mut self.desktop_pointer;
                 if dp.buttons.insert(s.output.clone(), s.buttons) != Some(s.buttons) {
                     dp.buttons_dirty = true;
+                    // each at once: a tap's press and release come in one batch
+                    reached.extend(self.desktop_pointer_forward(desktop));
                 }
                 continue;
             }
@@ -3899,13 +3901,19 @@ impl Runtime {
         }
         self.desktop_pointer.seen = v;
         self.desktop_pointer.buttons_dirty = false;
-        let buttons = self.desktop_pointer.buttons.values().fold(0, |a, b| a | b);
         // scene id → (output, output pixels, the cursor is on that output)
         let mut chosen: BTreeMap<String, (String, (f64, f64), bool)> = BTreeMap::new();
         let mut outs = self.backend.outputs();
         outs.sort_by(|a, b| a.name.cmp(&b.name));
+        self.desktop_pointer
+            .buttons
+            .retain(|o, _| outs.iter().any(|i| i.name == *o));
+        // The buttons of the outputs that show it: a press belongs to the screen it was made on, or a
+        // wallpaper on another one, off the pointer, would play its click too.
+        let mut pressed: BTreeMap<String, u32> = BTreeMap::new();
         for info in outs {
             let name = info.name;
+            let down = self.desktop_pointer.buttons.get(&name).copied().unwrap_or(0);
             let Some(rect) = self.backend.desktop_rect(&name) else {
                 continue;
             };
@@ -3918,6 +3926,7 @@ impl Runtime {
                 if self.host.scene(&id).is_none() {
                     continue;
                 }
+                *pressed.entry(id.clone()).or_default() |= down;
                 match chosen.get(&id) {
                     Some((_, _, true)) => {}
                     Some(_) if !on => {}
@@ -3935,6 +3944,7 @@ impl Runtime {
             let Some(sc) = self.host.scene_mut(&id) else {
                 continue;
             };
+            let buttons = pressed.get(&id).copied().unwrap_or(0);
             let jump = first || sc.pointer().is_none();
             if sc.pointer() != Some((n.0, n.1, buttons)) {
                 self.desktop_pointer.forwards += 1;

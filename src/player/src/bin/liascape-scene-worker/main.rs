@@ -1406,9 +1406,9 @@ impl Renderer {
                 }
                 // The pointer comes in native pixels; the dot is drawn in ring pixels.
                 let (nw, nh) = (self.native.0.max(1) as f64, self.native.1.max(1) as f64);
-                let (px, py, _) = self.pointer.unwrap_or_default();
+                let (px, py, buttons) = self.pointer.unwrap_or_default();
                 let p = ((px * w as f64 / nw) as f32, (py * h as f64 / nh) as f32);
-                s.render(&self.gfx, &slot.fbo, w, h, seq, self.level, p);
+                s.render(&self.gfx, &slot.fbo, w, h, seq, self.level, p, buttons & 1 != 0);
                 report_gpu_ms = s.report_gpu_ms();
             }
             #[cfg(feature = "lwe")]

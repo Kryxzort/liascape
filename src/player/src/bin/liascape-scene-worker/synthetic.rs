@@ -168,6 +168,7 @@ impl Synthetic {
         seq: u64,
         level: f32,
         pointer: (f32, f32),
+        pressed: bool,
     ) {
         let gl = &gfx.gl;
         let s = &self.spec;
@@ -187,7 +188,12 @@ impl Synthetic {
             gl.use_program(Some(self.prog));
             gl.uniform_1_i32(l(0), pattern);
             gl.uniform_1_i32(l(1), (seq & 0x7fff_ffff) as i32);
-            let (r, g, b) = rgb(s.rgb);
+            let dot = if pressed && s.pattern == Pattern::PointerDot {
+                s.rgb.map(|v| 255 - v)
+            } else {
+                s.rgb
+            };
+            let (r, g, b) = rgb(dot);
             gl.uniform_3_f32(l(2), r, g, b);
             let (r, g, b) = rgb(s.rgb2);
             gl.uniform_3_f32(l(3), r, g, b);
