@@ -543,11 +543,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       the Library: their `local/<id>` links lead nowhere, and the auto-import makes no new link where an old one is
       (`LibraryService.SyncWallpaperEngine`). Point them at Steam's folder of today, as a restored one already is
       (`LibraryTrash.Repoint`). Read in the code, not reproduced.
-- [ ] A watched folder that copies keeps an old copy for ever when its file goes and a different one comes at the same path
-      (deleted, then exported again a few seconds later): the library's copy was let go with the first file, and the new
-      file is taken for it (`FolderImportOps.WatchPassLockedAsync` `adopt`, which marks it with the new file's state).
-      Recommended: remember the state the copy was made from; the same file back is the folder's again, a different one
-      comes in as an item of its own beside the user's copy. Reproduced.
 - [ ] A wallpaper deleted from a folder watched inside another watched folder comes back at the next pass: only the folder it
       came in through skips it from then on (`FolderImportOps.Forget`), the other one imports it as new. Reproduced.
 - [ ] A video, gif or picture whose file name is over ~210 bytes (70 Japanese characters) can't be imported: the item's

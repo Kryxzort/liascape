@@ -331,6 +331,72 @@ public static partial class ImportService
         if (previous != null) LibraryService.TryDeleteDir(previous);
     }
 
+    // Whether the library's own copy at imported/<key> holds what `f` is now, byte for byte. A file's copy is the file under
+    // another name, whatever its kind; of a Lively package only its wallpaper file is kept as it is; a Wallpaper Engine folder's
+    // copy is every file of it, except one the item's card picture is written over. Stops at the first difference. null: can't
+    // tell (one that can't be read, gone meanwhile, `stop`).
+    // Guard: scripts/test-folder-import.sh § watch "back with a new date"
+    internal static bool? SameAsCopy(FolderScanner.Found f, string key, Func<bool> stop)
+    {
+        string item = Path.Combine(LibraryStore.SourceDir(LibraryStore.Imported), key);
+        try
+        {
+            if (f.Folder) return Tree(f.Path, item, top: true);
+            string src = f.Lively?.File ?? f.Path;
+            bool picture = ImageExtensions.Contains(Ext(src));
+            string copy = Path.Combine(item, picture ? LibraryService.StillName(key, Ext(src)) : key + (LibraryService.ImportedMediaExts.Contains(Ext(src)) ? Ext(src) : ".mp4"));
+            if (!File.Exists(copy)) return false;
+            if (f.Lively == null || !LivelyPackage.IsZipName(f.Path) || !File.Exists(f.Path)) return Files(src, copy);
+            return LivelyPackage.ReadMedia(f.Path, src, (from, length) =>
+            {
+                using var c = Open(copy);
+                return length == c.Length ? Streams(from, c) : false;
+            });
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            Console.WriteLine($"import: {f.Path}: can't be compared with imported/{key} yet: {e.Message}");
+            return null;
+        }
+
+        static FileStream Open(string p) => new(p, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.SequentialScan);
+
+        bool? Files(string a, string b)
+        {
+            using var x = Open(a);
+            using var y = Open(b);
+            return x.Length == y.Length ? Streams(x, y) : false;
+        }
+
+        bool? Streams(Stream a, Stream b)
+        {
+            var x = new byte[1 << 20];
+            var y = new byte[1 << 20];
+            while (true)
+            {
+                if (stop()) return null;
+                int n = a.ReadAtLeast(x, x.Length, throwOnEndOfStream: false);
+                if (n != b.ReadAtLeast(y, y.Length, throwOnEndOfStream: false) || !x.AsSpan(0, n).SequenceEqual(y.AsSpan(0, n))) return false;
+                if (n == 0) return true;
+            }
+        }
+
+        // a linked sub-folder was never copied (LibraryService.CopyTree)
+        bool? Tree(string dir, string copy, bool top)
+        {
+            foreach (var file in Directory.GetFiles(dir))
+            {
+                string name = Path.GetFileName(file), at = Path.Combine(copy, name);
+                if (top && name == key + ".jpg") continue;
+                if (!File.Exists(at)) return false;
+                if (Files(file, at) is not true and var no) return no;
+            }
+            foreach (var sub in Directory.GetDirectories(dir))
+                if (!LibraryService.IsSymlink(sub) && Tree(sub, Path.Combine(copy, Path.GetFileName(sub)), top: false) is not true and var no) return no;
+            return true;
+        }
+    }
+
     // `dest` appears whole or not at all: written as a side file, then renamed over it. The side file has no media extension:
     // a listing takes any video in an item's folder for the item's own. Guard: scripts/test-folder-import.sh § meanwhile
     private static async Task PlaceAsync(string dest, Func<string, Task> write)

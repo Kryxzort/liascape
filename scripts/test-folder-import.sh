@@ -15,6 +15,8 @@
 #          leaves the library and the playlist, a removed copy stays; a folder that is gone or reads as empty removes
 #          nothing; an item the user deletes never comes back; a scene waits for "Play scenes"; "Add new wallpapers to the
 #          playlist" adds what a watch brings; unwatching keeps the items and stops the pickup.
+#          A copy whose file comes back, its date new or not, is the folder's again; a different file at its path is an item of
+#          its own beside it, every kind compared by content; one that can't be read is left for a later pass.
 #  meanwhile: the library read while an import is putting its file in place: the half copy is never listed, the read never
 #          deletes the item's folder, the import comes in whole; an import that doesn't come in (its file gone, an index that
 #          can't be written) answers and logs why and leaves nothing behind.
@@ -523,6 +525,77 @@ echo "== watch without events (a mount that sends none): the periodic pass"
 startbe LIASCAPE_WATCH_NO_EVENTS=1 LIASCAPE_WATCH_DEBOUNCE_MS=300 LIASCAPE_WATCH_STABLE_MS=500 LIASCAPE_WATCH_RESCAN_MS=1500
 vid "$W2/k.mp4"
 if wait_for 10 has k; then ok "a new file comes in by the periodic pass"; else bad "a new file comes in by the periodic pass"; fi
+stopbe
+
+echo "== watch: the same file, or a different one, back at a copy's path"
+startbe LIASCAPE_WATCH_DEBOUNCE_MS=300 LIASCAPE_WATCH_STABLE_MS=500 LIASCAPE_WATCH_RESCAN_MS=1500
+WB=$T/back; mkdir -p "$WB"; vid "$WB/stays.mp4"; vid "$WB/back.mp4"; touch -d '1 hour ago' "$WB/back.mp4"
+post /library/watched "$(jq -nc --arg w "$WB" '{path: $w, copy: true}')" > /dev/null
+wait_for 10 has back; OLD=$(sha1sum < "$IMP/back/back.mp4")
+letgo() { [ "$(meta back | jq -r .watchedFrom)" = null ]; }
+mv "$WB/back.mp4" "$T/back.aside"
+if wait_for 8 letgo; then ok "the copy is let go with its file"; else bad "the copy is let go with its file (proved nothing)"; fi
+mv "$T/back.aside" "$WB/back.mp4"
+theirs() { [ "$(meta back | jq -r .watchedFrom)" = "$WB" ]; }
+if wait_for 8 theirs; then ok "the same file back: its copy is the folder's again"; else bad "the same file back: its copy is the folder's again"; fi
+check "…no second item" "$(lib | jq '[.[] | select(.title | startswith("back"))] | length')" 1
+rm "$WB/back.mp4"; wait_for 8 letgo
+vid "$WB/back.mp4" red
+newback() { cmp -s "$WB/back.mp4" "$IMP/back (1)/back (1).mp4" && [ "$(meta "back (1)" | jq -r .watchedFrom)" = "$WB" ]; }
+if wait_for 8 newback; then ok "a different file there comes in as an item of its own"; else bad "a different file there comes in as an item of its own"; fi
+check "…the user's copy as it was, no longer the folder's" "$(sha1sum < "$IMP/back/back.mp4") $(meta back | jq -r .watchedFrom)" "$OLD null"
+vid "$WB/back.mp4" green
+if wait_for 8 newback; then ok "…and follows its file from then on"; else bad "…and follows its file from then on"; fi
+check "…the user's copy still as it was, two items in all" "$(sha1sum < "$IMP/back/back.mp4") $(lib | jq '[.[] | select(.title | startswith("back"))] | length')" "$OLD 2"
+post /library/watched "$(jq -nc --arg w "$WB" '{path: $w, remove: true}')" > /dev/null
+stopbe
+
+echo "== watch: back with a new date (a sync that deletes and writes again, a restored backup): read against the copy"
+startbe LIASCAPE_WATCH_DEBOUNCE_MS=300 LIASCAPE_WATCH_STABLE_MS=500 LIASCAPE_WATCH_RESCAN_MS=1500
+ND=$T/newdate; NS=$T/newdate-src; mkdir -p "$ND" "$NS/nl" "$NS/nw/sub"
+vid "$NS/nv.mp4"; cp "$NS/nv.mp4" "$NS/nm.m4v"; pic "$NS/np.png"; pic "$NS/nj.jpg"
+ffmpeg -nostdin -loglevel error -y -f lavfi -i "color=c=red:s=32x32:rate=4:duration=1" "$NS/ng.gif"
+jq -n '{Title: "nl", Type: 1, FileName: "v.mp4"}' > "$NS/nl/LivelyInfo.json"; vid "$NS/nl/v.mp4" red
+jq -n '{Title: "nz", Type: 1, FileName: "v.mp4"}' > "$T/nz.json"
+python3 -I -c 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1], "w"); z.write(sys.argv[2], "LivelyInfo.json"); z.write(sys.argv[3], "v.mp4"); z.close()' "$NS/nz.zip" "$T/nz.json" "$NS/nv.mp4"
+wevid "$NS/nw" nw; pic "$NS/nw/nw.jpg"; echo one > "$NS/nw/sub/note"   # nw.jpg: the name the copy's card picture takes
+cp -r "$NS/." "$ND/"; vid "$ND/anchor.mp4"; find "$ND" -exec touch -d '1 hour ago' {} +
+post /library/watched "$(jq -nc --arg w "$ND" '{path: $w, copy: true}')" > /dev/null
+ALL='["ng","nj","nl","nm","np","nv","nw","nz"]'
+# the folder's items by name, and every item of these names
+folders() { jq -c --arg w "$ND" '[to_entries[] | select(.value.watchedFrom == $w and .key != "anchor") | .key] | sort' "$IMP/index.json"; }
+every() { jq -c '[keys[] | select(test("^n[gjlmpvwz]( |$)"))]' "$IMP/index.json"; }
+is() { [ "$($1)" = "$2" ]; }
+if wait_for 20 is folders "$ALL"; then ok "a file of every kind is copied in"; else bad "a file of every kind is copied in — $(folders)"; fi
+wait_for 10 idle
+S0=$(meta anchor | jq -r .sourceSig); touch "$ND/anchor.mp4"
+touched() { [ "$(meta anchor | jq -r .sourceSig)" != "$S0" ]; }
+wait_for 8 touched; sleep 1
+check "a file that never left, only touched, stays one item" "$(jq -c '[keys[] | select(startswith("anchor"))]' "$IMP/index.json")" '["anchor"]'
+goes() { find "$ND" -mindepth 1 -maxdepth 1 ! -name anchor.mp4 -exec rm -r {} +; wait_for 8 is folders '[]'; }
+goes; check "they go: every copy stays, let go" "$(folders) $(every)" "[] $ALL"
+cp -r "$NS/." "$ND/"
+if wait_for 12 is folders "$ALL"; then ok "back with new dates, each copy is the folder's again"; else bad "back with new dates, each copy is the folder's again — $(folders)"; fi
+sleep 1.5; check "…no second item of any kind" "$(every)" "$ALL"
+check "…its state is the file's new one" "$(meta nv | jq -r .sourceSig | cut -d: -f1) $([ "$(meta nv | jq -r .sourceSig)" = "$(jq -r .nm.sourceSig "$IMP/index.json")" ] && echo same || echo own)" "$(stat -c %s "$NS/nv.mp4") own"
+# a copy that can't be read for now (another program holds its lock) is neither the same nor another
+goes; exec 9< "$IMP/nv/nv.mp4"; flock -x 9; cp "$NS/nv.mp4" "$NS/nm.m4v" "$ND/"
+if wait_for 8 grep -q "can't be compared with imported/nv yet" "$LOG"; then ok "a copy that can't be read isn't compared"; else bad "a copy that can't be read isn't compared (proved nothing)"; fi
+sleep 2; check "…and stays as it is, no second item" "$(folders) $(every)" "[\"nm\"] $ALL"
+flock -u 9; exec 9<&-
+if wait_for 8 is folders '["nm","nv"]'; then ok "…until it can be read: the folder's again"; else bad "…until it can be read: the folder's again — $(folders)"; fi
+goes
+# the same size, other content: a file's last byte, a file deep in a Wallpaper Engine folder, a package's wallpaper
+cp -r "$NS/nw" "$NS/nl" "$NS/nz.zip" "$NS/nv.mp4" "$ND/"
+flip() { python3 -I -c 'import sys; f = open(sys.argv[1], "r+b"); f.seek(-1, 2); b = f.read(1); f.seek(-1, 2); f.write(bytes([b[0] ^ 1]))' "$1"; }
+flip "$ND/nv.mp4"; echo two > "$ND/nw/sub/note"; flip "$ND/nl/v.mp4"
+vid "$T/nz.mp4"; flip "$T/nz.mp4"
+python3 -I -c 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1], "w"); z.write(sys.argv[2], "LivelyInfo.json"); z.write(sys.argv[3], "v.mp4"); z.close()' "$ND/nz.zip" "$T/nz.json" "$T/nz.mp4"
+OTHERS='["nl (1)","nv (1)","nw (1)","nz (1)"]'
+if wait_for 12 is folders "$OTHERS"; then ok "the same size but other content: an item of its own"; else bad "the same size but other content: an item of its own — $(folders)"; fi
+check "…beside the user's copies as they were" "$(every) $(cmp -s "$NS/nl/v.mp4" "$IMP/nl/nl.mp4" && cmp -s "$NS/nv.mp4" "$IMP/nv/nv.mp4" && cmp -s "$NS/nv.mp4" "$IMP/nz/nz.mp4" && cat "$IMP/nw/sub/note")" \
+  '["ng","nj","nl","nl (1)","nm","np","nv","nv (1)","nw","nw (1)","nz","nz (1)"] one'
+post /library/watched "$(jq -nc --arg w "$ND" '{path: $w, remove: true}')" > /dev/null
 stopbe
 
 echo "== failed: an import that doesn't end in the library is told, by name and reason, until a page has shown it"

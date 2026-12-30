@@ -107,7 +107,8 @@ public sealed class LibMeta
     public long? AddedAt { get; set; }
     // An item a watched folder brought in (Web/FolderWatch.cs): that folder (its source = SourceUrl "import:<path>"), and its
     // source's state at the last import (FolderScanner.Found.Sig: a change imports it again). Only an item that carries the
-    // mark ever leaves the library with its source; absent = imported once, never touched by a watch.
+    // mark ever leaves the library with its source; absent = imported once, never touched by a watch. A SourceSig alone: a
+    // copy whose source went, and the state it was made from.
     public string? WatchedFrom { get; set; }
     public string? SourceSig { get; set; }
     // A preset's base as its download found it (Steam's details of the base): its kind ("scene", "web", …: one that isn't

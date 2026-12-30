@@ -366,8 +366,8 @@ public static class FolderImportOps
     //   - changed (its Sig): imported again in the form it has; a video's loudness is measured again.
     //   - gone: only an item this folder brought in (LibMeta.WatchedFrom). A link leaves the library (unlinked: AppOps.Trash
     //     without an undo, so the playlist and a playing wallpaper follow, like a delete); a copy stays as the user's own and
-    //     is no longer the folder's. Nothing is let go while the folder is missing or reads as empty (an unmounted drive's
-    //     mount point), or when the source sits under a folder the scan couldn't read. The user's files are never touched.
+    //     is no longer the folder's, until the same file is back at its path, whatever its date (another one there is an item of its own).
+    //     Nothing is let go while the folder is missing or reads as empty (an unmounted drive's mount point), or when the source sits under a folder the scan couldn't read. The user's files are never touched.
     //   - couldn't come in, new or changed: told once per state of the file, and one that can't as it is isn't tried again until
     //     it changes (ImportFailures). A file taken away while the pass ran is no failure.
     //   - the backend died on it three times, importing it or looking into it: told as failed, left alone until it changes, and
@@ -375,12 +375,29 @@ public static class FolderImportOps
     // Guard: scripts/test-folder-import.sh § watch, § failed, § cut off
     public static async Task<bool> WatchPassAsync(string root, TimeSpan stable)
     {
-        await _gate.WaitAsync();
-        try { return await WatchPassLockedAsync(root, stable); }
-        finally { _gate.Release(); }
+        // a file back at a let-go copy's path with only another date is read against the copy to tell whether it is the same
+        // one. Between two passes, never under the gate: gigabytes may be read, and a user's import would wait for them.
+        var compared = new Dictionary<(string Path, string Key, string Sig), bool?>();
+        while (true)
+        {
+            var ask = new List<(FolderScanner.Found File, string Key)>();
+            bool unsettled;
+            await _gate.WaitAsync();
+            try { unsettled = await WatchPassLockedAsync(root, stable, compared, ask); }
+            finally { _gate.Release(); }
+            if (ask.Count == 0) return unsettled;
+            foreach (var (f, key) in ask)
+            {
+                compared[(f.Path, key, f.Sig)] = await Task.Run(() => ImportService.SameAsCopy(f, key, () => PendingImports.Stopping));
+                if (PendingImports.Stopping) return false;
+            }
+        }
     }
 
-    private static async Task<bool> WatchPassLockedAsync(string root, TimeSpan stable)
+    // `compared`: what reading a file against a let-go copy told (null: couldn't be read, asked again at the next pass);
+    // `ask` takes the ones still to compare.
+    private static async Task<bool> WatchPassLockedAsync(string root, TimeSpan stable, Dictionary<(string Path, string Key, string Sig), bool?> compared,
+        List<(FolderScanner.Found File, string Key)> ask)
     {
         var s = SettingsService.Load();
         var w = s.WatchedFolders.FirstOrDefault(x => Norm(x.Path) == root);
@@ -400,10 +417,25 @@ public static class FolderImportOps
         var fresh = new List<FolderScanner.Found>();
         var again = new List<FolderScanner.Found>();
         var adopt = new List<(string Key, string Sig)>();
+        var apart = new List<string>();
         foreach (var f in scan.Items)
         {
             if (bySrc.TryGetValue(f.Path, out var have))
             {
+                if (have.Meta.WatchedFrom == null && Other(have.Meta, f))
+                {
+                    if (f.Subscription || (f.Kind == "scene" && !s.AllowScenes) || ImportFailures.Hopeless(f.Path, f.Sig)) continue;
+                    if (f.Mtime > cutoff) { unsettled = true; continue; }
+                    if (SizeOf(have.Meta.SourceSig!) == SizeOf(f.Sig))
+                    {
+                        if (!compared.TryGetValue((f.Path, have.Key, f.Sig), out var same)) { ask.Add((f, have.Key)); continue; }
+                        if (same == true) adopt.Add((have.Key, f.Sig));
+                        if (same != false) continue;
+                    }
+                    apart.Add(have.Key);
+                    fresh.Add(f);
+                    continue;
+                }
                 if (have.Meta.WatchedFrom != root) { if (have.Meta.WatchedFrom == null) adopt.Add((have.Key, f.Sig)); continue; }
                 if (ImportFailures.Hopeless(f.Path, f.Sig)) continue;
                 // in, but the last run stopped before its card picture was made: imported once more, as one of the new
@@ -427,6 +459,17 @@ public static class FolderImportOps
                 foreach (var (k, sig) in adopt) if (i.TryGetValue(k, out var m) && m.WatchedFrom == null) { m.WatchedFrom = root; m.SourceSig = sig; }
                 return true;
             });
+        }
+        // a copy let go keeps no source once another file is at its path: an import finds its item by the source, and would
+        // write the new file over the user's copy
+        if (apart.Count > 0)
+        {
+            LibraryStore.UpdateIndex(LibraryStore.Imported, i =>
+            {
+                foreach (var k in apart) if (i.TryGetValue(k, out var m) && m.WatchedFrom == null) { m.SourceUrl = null; m.SourceSig = null; }
+                return true;
+            }, out bool written);
+            if (!written) throw new IOException("the library's index couldn't be written");
         }
         // what the last run's pass landed before it was cut off still joins the playlist
         if (fresh.Count > 0 || pass.LandedBefore.Count > 0)
@@ -481,7 +524,7 @@ public static class FolderImportOps
             if (released.Count > 0)
                 LibraryStore.UpdateIndex(LibraryStore.Imported, i =>
                 {
-                    foreach (var k in released) if (i.TryGetValue(k, out var m)) { m.WatchedFrom = null; m.SourceSig = null; }
+                    foreach (var k in released) if (i.TryGetValue(k, out var m)) m.WatchedFrom = null;   // its SourceSig stays: Other
                     return true;
                 });
             if (links.Count > 0) AppOps.Trash(links, undoable: false);
@@ -494,6 +537,15 @@ public static class FolderImportOps
         if (changed) EventBus.Broadcast("library-synced", new Events.LibrarySynced(0));
         return unsettled;
     }
+
+    // The files at this let-go copy's path aren't in the state it was made from (its SourceSig): another wallpaper, or the same
+    // one with new dates (a sync, a restored backup), which only their content tells (ImportService.SameAsCopy). The same
+    // Workshop id is the same wallpaper whatever its files are.
+    private static bool Other(LibMeta copy, FolderScanner.Found f) =>
+        copy.SourceSig != null && copy.SourceSig != f.Sig && (f.WorkshopId == null || copy.WorkshopId != f.WorkshopId);
+
+    // the size a state (FolderScanner.Found.Sig) holds
+    private static string SizeOf(string sig) => sig[..sig.IndexOf(':')];
 
     // a pass's new items, each as its turn comes: one the backend died on three times is told instead
     private static IEnumerable<FolderScanner.Found> ToTry(List<FolderScanner.Found> fresh, PendingImports.Batch pass, List<ImportFailures.Failure> failed)

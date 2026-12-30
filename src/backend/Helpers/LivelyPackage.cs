@@ -173,6 +173,15 @@ public static class LivelyPackage
         return new Unpacked(p, media, TakePicture(p.Thumbnail, "thumbnail"), TakePicture(p.Preview, "preview"));
     }
 
+    // A playable package's wallpaper file (Package.File) read out of its zip, with the length the zip states: nothing is written
+    public static bool? ReadMedia(string zipPath, string file, Func<Stream, long, bool?> read)
+    {
+        using var zip = Open(zipPath);
+        if (Check(zip.Archive, "", out var files).Ok == null || !files.TryGetValue(file, out var e)) return null;
+        using var from = e.Open();
+        return read(from, e.Length);
+    }
+
     // An entry's bytes into `to`: at most `left` of them, counted down as they are written, and exactly what the zip states of
     // it (size and CRC; .NET cuts an entry at its stated size without a word). Else InvalidDataException.
     private static void Copy(ZipArchiveEntry e, Stream to, ref long left)
