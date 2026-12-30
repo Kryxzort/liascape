@@ -28,6 +28,8 @@
 //   bar:saveFails    an edit whose save fails (a 500): it stays through a read of the bar, is said once it goes on, and is saved
 //                    by itself when saves work again; one the backend refuses (a 400) is said and the bar is as last saved
 //   dialog:elsewhere a rename refused after the dialog was closed and Settings opened says why there
+//   dialog:saveFails a Save Playlist the backend can't do is said on the Library's line, the dialog closed; nothing is listed
+//   dialog:loadGone  a playlist deleted elsewhere since the list was read, then loaded: said, the bar as it was, its row gone
 //   text:count:<m>   the bar's count (components/EaseNumber.tsx) changes in place, never pops: a step of one rolls (the old number
 //                    leaves upwards, the new rises in, in-between opacities; motion off: only a cross-fade, nothing moves), a
 //                    jump of four counts through the numbers between without passing either end and the text is only ever the
@@ -685,6 +687,33 @@ app.whenReady().then(async () => {
         const said = () => js(`document.querySelector('.topbar > [data-notice="screens"]')?.textContent ?? null`);
         if (await until(said, 3000) === null) v.push("nothing on Settings says the rename was refused");
         else if (!/Another playlist is called "Night"/.test(await said())) v.push(`Settings says ${JSON.stringify(await said())}`);
+        return v;
+      } finally { await reload(); }
+    });
+    const lineSays = () => js(`document.querySelector(".playlist-bar-head .status .st-layer:not(.out)")?.textContent ?? ""`);
+    const inDialog = (label) => js(`[...document.querySelectorAll(".pl-modal button")].find((b) => b.textContent.trim() === ${JSON.stringify(label)}).click()`);
+    await cell("dialog:saveFails", async () => {
+      try {
+        await openLoad(true, ["Autumn"]); await inDialog("Cancel"); await sleep(600);
+        await page(`const f = window.fetch.bind(window); window.__asked = false;
+          window.fetch = (u, o) => { if (!String(u).split("?")[0].endsWith("/playlist/save")) return f(u, o); window.__asked = true; return Promise.resolve(new Response("", { status: 500 })); };
+          document.querySelector('.playlist-bar-head [title="Save playlist"]').click();`); await sleep(500);
+        await win.webContents.insertText("Winter"); await sleep(100); key("Enter");
+        if (await until(() => js("window.__asked"), 3000) === null) return ["the save was never sent: proved nothing"];
+        return await until(async () => /Couldn't save the playlist "Winter"/.test(await lineSays()), 3000) === null ? [`the save failed and the line says ${JSON.stringify(await lineSays())}`] : [];
+      } finally { await reload(); }
+    });
+    await cell("dialog:loadGone", async () => {
+      const v = [], bar = () => page(`return [...document.querySelectorAll(".pl-item:not([data-leaving])")].map((e) => e.dataset.key).join();`);
+      try {
+        await openLoad(true, ["Autumn", "Night"]);
+        const was = await bar();
+        await post("/playlist/delete", { name: "Night" });
+        await clickOn(`${rowOf("Night")} .pl-name`); await sleep(200); await inDialog("Load");
+        if (await until(async () => /The playlist "Night" isn't saved any more/.test(await lineSays()), 3000) === null) v.push(`the line says ${JSON.stringify(await lineSays())}`);
+        if ((await bar()) !== was) v.push(`the bar changed: ${was} to ${await bar()}`);
+        await page(`document.querySelector('.playlist-bar-head [title="Load playlist"]').click();`); await sleep(900);
+        if ((await named()).join() !== "Autumn") v.push(`the dialog still lists ${await named()}`);
         return v;
       } finally { await reload(); }
     });

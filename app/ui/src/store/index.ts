@@ -1653,10 +1653,13 @@ export const useStore = create<State>((set, get) => ({
   },
   async savePlaylistAs(name) {
     const at = bars.here();
-    await api.savePlaylist(name, { videoPaths: get().playlist, settings: get().playlistSettings, name });
+    // the dialog has closed: one that fails is said, or the user believes the playlist is kept. Guard: probe-plbar dialog:saveFails
+    try { await api.savePlaylist(name, { videoPaths: get().playlist, settings: get().playlistSettings, name }); }
+    catch (e) { get().tell(`Couldn't save the playlist "${name}": ${whyFailed(e)}`); return; }
     // the bar is that playlist now: said to the backend too (the tray, a restore, a rename or delete of it follow the name)
     bars.name(at, name);
-    set({ playlistNames: await api.playlistNames() });
+    const names = await api.playlistNames().catch(() => null);
+    set({ playlistNames: names ?? [...new Set([...get().playlistNames, name])] });
     get().setStatus(`Saved playlist "${name}"`);
   },
   // Load Playlist's delete and rename. The bar's own saves go first, waiting or on their way: landing after, one would name the
@@ -1679,11 +1682,19 @@ export const useStore = create<State>((set, get) => ({
     if (now !== name) get().setStatus(`Renamed playlist "${name}" to "${now}"`);
   },
   async loadNamedPlaylist(name) {
-    const of = get().barOf, p = await api.loadPlaylist(name);
-    if (p) {
-      bars.put(of, { videoPaths: p.videoPaths, settings: p.settings, name });
-      get().setStatus(`Loaded playlist "${name}" (${p.videoPaths.length} wallpapers)`);
+    const of = get().barOf;
+    let p: Awaited<ReturnType<typeof api.loadPlaylist>>;
+    try { p = await api.loadPlaylist(name); }
+    catch (e) { get().tell(`Couldn't load the playlist "${name}": ${whyFailed(e)}`); return; }
+    // gone since the list was read (deleted in another window), or its file can't be read. Guard: probe-plbar dialog:loadGone
+    if (!p) {
+      const names = await api.playlistNames().catch(() => null);
+      if (names) set({ playlistNames: names });
+      get().tell(names && !names.includes(name) ? `The playlist "${name}" isn't saved any more` : `Couldn't read the playlist "${name}"`);
+      return;
     }
+    bars.put(of, { videoPaths: p.videoPaths, settings: p.settings, name });
+    get().setStatus(`Loaded playlist "${name}" (${p.videoPaths.length} wallpapers)`);
   },
 
   // ---- settings ----
