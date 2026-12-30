@@ -462,7 +462,7 @@ interface State {
   // library
   loadLibrary(): Promise<void>;
   // `browse`: asked on Browse (its card says why an item can't play)
-  applyItem(path: string, browse?: boolean): Promise<void>;
+  applyItem(path: string, browse?: boolean, on?: string): Promise<void>; // `on`: the screen ("all" or an id), else the selected one
   // `unsaved`: its save is still to go out, through saveItem
   patchLibraryItem(path: string, partial: Partial<LibraryItem>, unsaved?: boolean): void;
   // a save of what patchLibraryItem changed; a refused one reads the library again, so the page shows what holds
@@ -532,7 +532,39 @@ let todoWords: string | null = null; // the message setTodoStatus said last
 let settingsSavePending = false;
 let resyncing: Promise<boolean> | null = null;
 let resyncAgain = false;
-const dlCtrls: Record<string, AbortController> = {}; // per-download abort (cancel)
+// each page's running download or link import, one at a time: what its Cancel stops, the screen its own request plays it on, the
+// screens an apply was asked for since it started (last ask last) and what those asks were told, and how it ended (in the library, why it failed, or null: cancelled or skipped)
+type DlEnd = { path: string; title: string } | { why: string } | null;
+interface DlRun { ctrl: AbortController; on?: string; applyTo: string[]; said?: string; ended: Promise<DlEnd>; end(e: DlEnd): void }
+const dlRuns: Record<string, DlRun> = {};
+const newRun = (): DlRun => {
+  let end: DlRun["end"] = () => {};
+  const ended = new Promise<DlEnd>((ok) => { end = ok; });
+  return { ctrl: new AbortController(), applyTo: [], ended, end };
+};
+// an apply asked for while it runs: on the screen it names, once it is in, and said so on every tab (a card shows its progress,
+// not that it will play). Guard: probe-libops browse:dlThenApply
+function applyAfter(get: () => State, run: DlRun, on: string, title: string) {
+  if (run.applyTo.length || run.on !== on) run.applyTo = [...run.applyTo.filter((x) => x !== on), on];
+  run.said = `Plays once it's downloaded: ${title}`;
+  get().tell(run.said, { error: false });
+}
+// it won't play after all (cancelled, failed, skipped): the words go, unless newer ones took their place
+function unsayApply(get: () => State, run: DlRun) {
+  if (!run.said) return;
+  if (get().status === run.said) get().refreshPlayingStatus();
+  if (get().notices.screens?.text === run.said) get().notify("screens", "");
+}
+// It is over: off its card first, so an ask from here on is one of its own; then the applies that waited for it
+async function endRun(get: () => State, set: (p: Partial<State>) => void, id: string, run: DlRun, e: DlEnd) {
+  delete dlRuns[id];
+  const d = { ...get().downloads }; delete d[id];
+  const st = { ...get().downloadStatus }; delete st[id];
+  set({ downloads: d, downloadStatus: st });
+  run.end(e);
+  if (!e || !("path" in e)) { unsayApply(get, run); return; }
+  for (const on of run.applyTo) await get().applyItem(e.path, true, on);
+}
 
 // Reset-to-defaults for the playback/mpv fields.
 // Mirrors AppSettings defaults (the user-editable subset — NOT daemon-owned fields like lastSession
@@ -1352,10 +1384,19 @@ export const useStore = create<State>((set, get) => ({
     get().retrySources(get().streams.filter((x) => !x.cooled).map((x) => x.src));
   },
   async download(source, w, apply, oneOff = false) {
+    // under way already (in a selection, a second double-click or Enter, its pasted link): never a second request, which its
+    // Cancel wouldn't stop with the first. An apply asked for meanwhile plays on the screen shown now, once the download is in.
+    // Guard: probe-libops browse:dlTwice, browse:dlThenApply, browse:dlThenLink
+    if (w.pageUrl in get().downloads) {
+      const run = dlRuns[w.pageUrl];
+      if (apply && run) applyAfter(get, run, get().selected, w.title);
+      return;
+    }
     // the one rule (components/subscribeMode.ts actionBlocked): every way in (a button, Enter, a double-click, a selection)
     // stops here with the reason, nothing sent. Guard: probe-steam side:blocked:download
     const off = isWorkshopItem(w) ? actionBlocked(get().settings, get().steam, oneOff ? "oneOff" : "download") : null;
-    const key = failKeyOf(w), fail = (text: string) => get().failItem(key, text, () => { void get().download(source, w, apply, oneOff); });
+    const run = newRun(), ctrl = run.ctrl;
+    const key = failKeyOf(w), fail = (text: string) => get().failItem(key, text, () => { void get().download(source, w, apply || run.applyTo.length > 0, oneOff); });
     if (off) { fail(off); return; }
     // the user may be on another tab by now: said there too
     const failed = (why: string) => { fail(`Download failed: ${why}`); get().tell(`Couldn't download ${w.title}: ${why}`, { not: onBrowse(get(), key) }); };
@@ -1363,12 +1404,15 @@ export const useStore = create<State>((set, get) => ({
     // screen shown then. Guard: probe-screens screens:apply:download
     const target = get().selected;
     get().dismissFailed(key);
-    const ctrl = new AbortController(); dlCtrls[w.pageUrl] = ctrl;
+    if (apply) run.on = target;
+    dlRuns[w.pageUrl] = run;
+    let end: DlEnd = null;
     set({ downloads: { ...get().downloads, [w.pageUrl]: 0 } });
     try {
       const item = await api.download(source, w, apply, target, ctrl.signal, oneOff);
       if (item.skipped) return; // the Steam to-do's Skip / Stop
       await get().loadLibrary();
+      end = { path: item.videoPath, title: item.title };
       // downloaded but not played: a preset still without its base, or a screen that refuses it (no scenes there, unplugged
       // since the click): with why. Guard: probe-screens screens:apply:refused
       if (item.notApplied) {
@@ -1380,13 +1424,8 @@ export const useStore = create<State>((set, get) => ({
       // nothing more to say: the card and the sidebar show the download's end, the Library's line what an apply plays
     } catch (e) {
       // on its card and in its sidebar, with a Retry. Guard: probe-libops notice:browseFail
-      if (!ctrl.signal.aborted) failed((e as Error).message);
-    } finally {
-      delete dlCtrls[w.pageUrl];
-      const d = { ...get().downloads }; delete d[w.pageUrl];
-      const st = { ...get().downloadStatus }; delete st[w.pageUrl];
-      set({ downloads: d, downloadStatus: st });
-    }
+      if (!ctrl.signal.aborted) { failed((e as Error).message); end = { why: (e as Error).message }; }
+    } finally { await endRun(get, set, w.pageUrl, run, end); }
   },
   // the sidebar's Redownload of a Workshop item Steam left empty (POST /library/redownload: the download mode's order). Its
   // progress rides the item's page URL as a Browse download's does (WS download-progress), so the button shows it; the
@@ -1413,7 +1452,8 @@ export const useStore = create<State>((set, get) => ({
       set({ downloads: d, downloadStatus: st });
     }
   },
-  cancelDownload(id) { dlCtrls[id]?.abort(); }, // cancel an in-flight download
+  // cancel an in-flight download, and the applies waiting for it (it may have landed already, its library read still out)
+  cancelDownload(id) { const run = dlRuns[id]; if (run) { run.applyTo = []; unsayApply(get, run); run.ctrl.abort(); } },
   setDownload(id, v, status, cooldownMs) {
     if (!(id in get().downloads)) return; // a late event for a download that already ended (finished / cancelled)
     // held for Steam's cooldown: the event says how long is left, the one end every notice counts down to (applyCooldown)
@@ -1519,7 +1559,7 @@ export const useStore = create<State>((set, get) => ({
     const p = (i: LibraryItem) => (i.videoPath === path ? { ...i, ...partial } : i);
     set((s) => ({ libraryItems: s.libraryItems.map(p) }));
   },
-  async applyItem(path, browse = false) {
+  async applyItem(path, browse = false, on) {
     // an item that can't play (a preset: its base scene gone; any scene while the scene renderer is missing) plays nothing:
     // the status line says why (the card, Enter and the sidebar's picture alike). Guard: probe-sidebar lib:preset:needsBase,
     // lib:scenesBlocked
@@ -1534,9 +1574,9 @@ export const useStore = create<State>((set, get) => ({
     }
     // most recent wins: on a screen it gets the wallpaper as its own, on All every screen follows All again.
     // Guard: probe-screens screens:apply:screen, screens:apply:all
-    const target = get().selected, mine = ++applies;
+    const target = on ?? get().selected, mine = ++applies;
     // a scene on a screen (or on All with one) whose popover has scenes off: nothing is sent. Guard: probe-screens screens:pop:scenes
-    const off = it && (it.isScene || it.isPreset) ? scenesOff(get()) : null;
+    const off = it && (it.isScene || it.isPreset) ? scenesOff({ screens: get().screens, selected: target }) : null;
     if (off) {
       get().tell(off, { not: browse ? "browse" : undefined });
       if (browse) get().failItem(failKeyOf(it!), off, () => { void get().applyItem(path, true); });
@@ -1759,23 +1799,37 @@ export const useStore = create<State>((set, get) => ({
   closeImport() { set({ importAt: null }); },
   openLink(url = "") { set({ importAt: { paths: [], watch: false, link: url } }); },
   async importLink(url, target, req) {
+    // its card's download is under way: that one is the import, and its Cancel stops both. Guard: probe-libops browse:dlThenLink
+    const other = dlRuns[target.id];
+    if (other) {
+      const e = await other.ended;
+      if (e && "why" in e) return e.why; // the card and the message of the download said it too
+      if (e) get().tell(`Imported: ${e.title}`, { error: false });
+      return null;
+    }
+    const run = dlRuns[target.id] = newRun();
+    let end: DlEnd = null;
     set({ downloads: { ...get().downloads, [target.id]: 0 } });
     linkImports.set(target.id, req);
     try {
-      const r = await api.importLink(url);
+      const r = await api.importLink(url, run.ctrl.signal);
       if (r.already) get().tell(`Already in your library: ${r.title}`, { error: false });
       else if (r.skipped) get().tell(`Skipped: ${target.title}`, { error: false }); // the Steam to-do's Skip / Stop
       else { await get().loadLibrary(); get().tell(`Imported: ${r.title}`, { error: false }); }
+      if (r.videoPath) end = { path: r.videoPath, title: r.title };
       return null;
     } catch (e) {
+      if (run.ctrl.signal.aborted) { // its card's Cancel: nothing to say, and a Steam step said last goes
+        if (get().importAt !== req) { get().refreshPlayingStatus(); get().notify("screens", ""); }
+        return null;
+      }
       const why = (e as Error).message || "The link couldn't be imported";
+      end = { why };
       if (get().importAt !== req) { get().setError(`Import failed: ${why}`); get().refreshPlayingStatus(); get().notify("screens", ""); }
       return why;
     } finally {
       linkImports.delete(target.id);
-      const d = { ...get().downloads }; delete d[target.id];
-      const st = { ...get().downloadStatus }; delete st[target.id];
-      set({ downloads: d, downloadStatus: st });
+      void endRun(get, set, target.id, run, end);
     }
   },
 

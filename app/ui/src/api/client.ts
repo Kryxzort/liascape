@@ -443,7 +443,7 @@ export const api = {
   // API: an import from a link (Web/LinkImportOps.cs): what it names (400 {error} = why it can't be imported), then the
   // import — the item, {already} when the library has it, {skipped} from the Steam to-do, 400 {error} with why
   resolveLink: (url: string, signal?: AbortSignal) => jpost<LinkTarget>("/library/link", { url } satisfies B.ServerHostLinkReq, signal),
-  importLink: (url: string) => jpost<LibraryItem & { already?: boolean; skipped?: boolean; message?: string }>("/library/import-link", { url } satisfies B.ServerHostLinkReq),
+  importLink: (url: string, signal?: AbortSignal) => jpost<LibraryItem & { already?: boolean; skipped?: boolean; message?: string }>("/library/import-link", { url } satisfies B.ServerHostLinkReq, signal),
   importFound: (body: { paths: string[]; copy: boolean; watch?: string | null; skip?: string[]; roots?: string[] }) =>
     jpost<{ queued: number }>("/library/import-found", body),
   // API: the failed imports no page has shown yet (WS `import-failures` carries them too); `seen` = shown here, and closed

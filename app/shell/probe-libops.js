@@ -42,6 +42,14 @@
 //   notice:browseFail  the backend refuses a download: the item's card shows why (as many lines of it as fit) with Retry, its sidebar the
 //                    whole reason with Retry, no error modal; Retry sends the same download again and clears both; Dismiss clears
 //                    both; a refused Subscribe (an own copy's) shows the same and its Retry subscribes. libops-browsefail-*.png
+//   browse:dlTwice   a selection that holds a card still downloading (the toolbar's Download): one request a card, the running
+//                    one's not asked again; its Cancel stops it, the other goes on
+//   browse:dlThenApply  a card downloading without being applied, then double-clicked twice: no second request; once it is in it
+//                    is applied, once; cancelled it isn't; failed, its Retry downloads and applies. Each ask says "Plays once
+//                    it's downloaded: X" in the notice, gone once cancelled or failed; a card downloading to be applied is
+//                    applied by its own request alone
+//   browse:dlThenLink  a card downloading and its link imported from the Library: no request of its own, the card's Cancel ends
+//                    both; the link importing first and its card double-clicked: no /download, applied once it is in
 //   notice:browseFailLow  the same on a 16:9 thumbnail's low card: the reason, Retry and the dismiss all clear of the card's title
 //                    and of each other, each button the one under the pointer; Retry works. Then on every card size, square and
 //                    16:9: the words of a short reason all seen, uncut, clear of the title and the buttons, neither button smaller
@@ -225,11 +233,14 @@ async function sweep(q, pics) {
 
 // a page opened with `fakeBrowse`: the Workshop's list is six fake items a page, and the backend's answers to a page's own
 // download, subscribe, undo and list are what window.__b says ({dl, sub, undo, browse, more}: an error's words, "hold" = no
-// answer, null = let it through / succeed); every one asked is recorded in __b.calls
+// answer, null = let it through / succeed); every one asked is recorded in __b.calls. dl "wait": each download and link import
+// stays out until __b.go[page's id](answer, status) or its abort (__b.aborted), and an /apply is recorded, never sent on
 const FAKE_BROWSE = `(() => {
   if (!new URLSearchParams(location.search).has("fakeBrowse")) return;
   const b = window.__b = { calls: [], dl: null, sub: null, undo: null, browse: null, more: null, own: new URLSearchParams(location.search).get("own"),
-    ...JSON.parse(new URLSearchParams(location.search).get("says") ?? "{}") };
+    go: {}, aborted: [], ...JSON.parse(new URLSearchParams(location.search).get("says") ?? "{}") };
+  const wait = (id, signal) => new Promise((ok, no) => { b.go[id] = (x, s = 200) => ok(res(x, s));
+    signal?.addEventListener("abort", () => { b.aborted.push(id); no(new DOMException("Aborted", "AbortError")); }); });
   const page = (n) => Array.from({ length: 6 }, (_, i) => ({ title: "fb-" + n + "-" + i, thumbnailUrl: "", animatedThumbnailUrl: null, isScene: false, resolution: "1920 x 1080",
     pageUrl: "https://steamcommunity.com/sharedfiles/filedetails/?id=" + (940000 + n * 10 + i), workshopId: String(940000 + n * 10 + i), addedAt: null, authorName: "probe",
     authorId: "76561190000000007", fileSizeBytes: 1000, subscriptions: 1, favorites: 1, tags: ["Anime"], trailerKnown: true }));
@@ -240,6 +251,10 @@ const FAKE_BROWSE = `(() => {
     const p = String(u).replace(/^https?:\\/\\/[^/]+/, "").split("?")[0], m = (o.method || "GET").toUpperCase(), body = m === "POST" && o.body ? JSON.parse(o.body) : null;
     if (m !== "POST") return p === "/library" && b.own ? f(u, o).then(async (r) => { const j = await r.json(); j[0] = { ...j[0], workshopId: b.own, subscribed: false }; return res(j); }) : f(u, o);
     if (p === "/browse" && body.filter) { b.calls.push({ p, body }); return body.page > 1 ? say(b.more, page(body.page)) : say(b.browse, page(1)); }
+    if (b.dl === "wait" && p === "/download") { b.calls.push({ p, body }); return wait(body.result.workshopId, o.signal); }
+    if (b.dl === "wait" && p === "/library/import-link") { b.calls.push({ p, body }); return wait(body.url.split("?id=")[1], o.signal); }
+    if (b.dl === "wait" && p === "/library/link") return res({ kind: "workshop", id: body.url, title: "fb-link", source: "Steam Workshop", media: "video", inLibrary: false });
+    if (b.dl === "wait" && p === "/apply") { b.calls.push({ p, body }); return res({}); }
     if (p === "/download") { b.calls.push({ p, body }); return say(b.dl, {}); }
     if (p === "/workshop/subscribe") { b.calls.push({ p, body }); return say(b.sub, { subscribed: true, inSteamTodo: false, message: "" }); }
     if (p === "/library/undo" && b.undo) return res({ ok: false, count: 0, title: null, message: b.undo });
@@ -1133,6 +1148,113 @@ app.whenReady().then(async () => {
         if (subs.length !== 2 || subs.some((c) => c.body.workshopId !== "940011") || (await bCalls("/download")).length !== 3) v.push(`the subscribe's Retry sent ${J(subs.map((c) => c.body))}`);
         if ((await failLook("940011")).side) v.push("the subscribe's Retry worked and its failure stayed");
       }
+      await loadLibrary();
+      return v;
+    });
+
+    // the cells of a card asked for again while its download runs (window.__b.dl "wait")
+    const running = (id) => js(`return !!${cardOf(id)}?.querySelector("[data-dl-label]")`);
+    const asked = async (id) => (await bCalls("/download")).filter((c) => c.body.result.workshopId === id).map((c) => c.body.apply);
+    const applied = async () => (await bCalls("/apply")).map((c) => c.body);
+    const land = (id) => js(`window.__b.go[${J(id)}]({ videoPath: "/nowhere/fb-${id}.mp4", title: "fb-${id}" }); return true`);
+    const dbl = (id) => js(`${cardOf(id)}.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true })); return true`);
+    // the notice that a play waits for its download (gone: null)
+    const promise = (n) => `Plays once it's downloaded: fb-1-${n}`;
+    const noticed = () => js(`return [...document.querySelectorAll("[data-notice=screens]")].find((e) => e.getClientRects().length && !e.classList.contains("out"))?.textContent.trim() ?? null`);
+    const says = async (v, want, when) => { await sleep(400); const n = await noticed(); if (n !== want) v.push(`${when}: the notice says ${J(n)} (want ${J(want)})`); };
+    const cancelCard = (id) => js(`const x = ${cardOf(id)}?.querySelector(".dl-x"); if (!x) return false; x.click(); return true`);
+    // the cards ctrl-clicked, then the selection toolbar's Download: downloads that apply nothing
+    const downloadSel = async (...ids) => {
+      for (const id of ids) { await js(`${cardOf(id)}.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true })); return true`); await sleep(100); }
+      if (!(await waitFor(() => js(`return document.querySelectorAll(".scroll:not(.lib-scroll) .card.selected").length === ${ids.length}`), 2000))) throw new Error(`${J(ids)} never got selected — proved nothing`);
+      await js(`document.querySelector(".sel-toolbar .btn.accent").click(); return true`); await sleep(400);
+    };
+
+    await cell("browse:dlTwice — a selection with a card still downloading asks for the others alone, and that card's Cancel stops it", async () => {
+      const v = [], A = "940010", B = "940011";
+      await browsePage({ dl: "wait" });
+      if (!(await waitFor(() => js(`return !!${cardOf(A)} && !!${cardOf(B)}`), 5000))) return ["the fake Workshop's cards never came — proved nothing"];
+      await downloadSel(A);
+      if (!(await running(A)) || J(await asked(A)) !== J([false])) return [`the first download isn't running (asked ${J(await asked(A))}) — proved nothing`];
+      await downloadSel(A, B);
+      if (J(await asked(A)) !== J([false])) v.push(`the card still downloading was asked for ${(await asked(A)).length} times (want 1)`);
+      if (J(await asked(B)) !== J([false]) || !(await running(B))) v.push(`the other card: asked ${J(await asked(B))}, running ${await running(B)} (want one plain download)`);
+      if (!(await cancelCard(A))) v.push("no Cancel on the downloading card");
+      await sleep(500);
+      const off = await js(`return window.__b.aborted`);
+      if (off.length !== (await asked(A)).length || off.some((x) => x !== A)) v.push(`Cancel stopped ${J(off)} of its ${(await asked(A)).length} requests`);
+      if (await running(A)) v.push("cancelled, its card still shows a download");
+      if (!(await running(B))) v.push("the other card's download went with it");
+      await loadLibrary();
+      return v;
+    });
+
+    await cell("browse:dlThenApply — a double-click on a card downloading plainly applies it once it is in, with no second request", async () => {
+      const v = [], A = "940010", B = "940011", C = "940012";
+      await browsePage({ dl: "wait" });
+      if (!(await waitFor(() => js(`return !!${cardOf(A)} && !!${cardOf(C)}`), 5000))) return ["the fake Workshop's cards never came — proved nothing"];
+      await downloadSel(A, B, C);
+      if (await noticed()) v.push(`plain downloads say ${J(await noticed())}`);
+      for (const [id, n] of [[A, 0], [A, 0], [B, 1], [C, 2]]) { await dbl(id); await says(v, promise(n), `a double-click on ${id}`); }
+      for (const id of [A, B, C]) if (J(await asked(id)) !== J([false])) v.push(`${id} was asked for ${J(await asked(id))} (want its one plain download)`);
+      if ((await applied()).length) v.push(`applied before it was in: ${J(await applied())}`);
+      await land(A);
+      await waitFor(async () => (await applied()).length, 5000);
+      await sleep(400);
+      if (J(await applied()) !== J([{ path: `/nowhere/fb-${A}.mp4`, screen: "all" }])) v.push(`in the library, ${A} was applied as ${J(await applied())} (want once, on all)`);
+      if (await running(A)) v.push("in the library, its card still shows a download");
+      await dbl(B); await says(v, promise(1), `${B} asked for again`);
+      await cancelCard(B); await says(v, null, `${B} cancelled`);
+      if ((await applied()).length !== 1) v.push(`a cancelled one was applied: ${J(await applied())}`);
+      await dbl(C); await says(v, promise(2), `${C} asked for again`);
+      await js(`window.__b.go[${J(C)}]({ error: "boom" }, 500); return true`); await says(v, null, `${C} failed (its card says it)`);
+      if (!(await waitFor(async () => (await failLook(C)).retry, 3000, 30))) v.push("the failed one shows no Retry");
+      else {
+        await js(`${cardOf(C)}.querySelector("[data-card-failed] [data-retry]").click(); return true`); await sleep(400);
+        if (J(await asked(C)) !== J([false, true])) v.push(`Retry after a failed download asked to be applied sent apply ${J((await asked(C)).slice(1))} (want true)`);
+        // its own request applies it now: one more ask says so and adds no second /apply
+        await dbl(C); await says(v, promise(2), `${C} asked for while its own request applies it`);
+        await land(C); await waitFor(async () => !(await running(C)), 5000); await sleep(400);
+        if ((await applied()).length !== 1) v.push(`${C}, applied by its own request, was applied again: ${J(await applied())}`);
+      }
+      await loadLibrary();
+      return v;
+    });
+
+    await cell("browse:dlThenLink — a card's download and an import of its link are one: one request, one Cancel, an apply that waits for it", async () => {
+      const v = [], A = "940010", B = "940011", url = (id) => `https://steamcommunity.com/sharedfiles/filedetails/?id=${id}`;
+      const tab = async (t) => { await js(`[...document.querySelectorAll(".tab")].find((x) => x.textContent.trim() === ${J(t)}).click(); return true`); await sleep(700); };
+      const imports = async () => (await bCalls("/library/import-link")).length;
+      // pasted on the Library, its Import pressed, the dialog closed on the running import
+      const importLink = async (id) => {
+        await tab("Library");
+        await js(`document.activeElement?.blur?.(); const dt = new DataTransfer(); dt.setData("text/plain", ${J(url(id))});
+          document.body.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true })); return true`);
+        if (!(await waitFor(() => js(`const b = document.querySelector("[data-import-go]"); return !!b && !b.disabled`), 4000))) throw new Error("the link's dialog never offered Import — proved nothing");
+        await js(`document.querySelector("[data-import-go]").click(); return true`); await sleep(500);
+        if (!(await js(`return !!document.querySelector("[data-import-link-progress]")`))) v.push(`${id}: the dialog shows no import running`);
+        await js(`[...document.querySelectorAll(".imp-actions .btn.ghost")].find((b) => b.textContent.trim() === "Close")?.click(); return true`); await sleep(600);
+        await tab("Browse");
+        if (!(await waitFor(() => js(`return !!${cardOf(id)}`), 5000))) throw new Error("Browse's cards never came back — proved nothing");
+      };
+      await browsePage({ dl: "wait" });
+      if (!(await waitFor(() => js(`return !!${cardOf(A)} && !!${cardOf(B)}`), 5000))) return ["the fake Workshop's cards never came — proved nothing"];
+      await downloadSel(A);
+      await importLink(A);
+      if (await imports()) v.push("the link of a card still downloading sent an import of its own");
+      if (!(await running(A))) v.push("the card's download doesn't show any more");
+      await cancelCard(A); await sleep(500);
+      const off = await js(`return window.__b.aborted`);
+      if (J(off) !== J([A])) v.push(`the card's Cancel stopped ${J(off)} (want its one download)`);
+      if (await running(A)) v.push("cancelled, its card still shows a download");
+      // the other way round
+      await importLink(B);
+      if ((await imports()) !== 1 || !(await running(B))) v.push(`the link's import: ${await imports()} sent, its card shows it: ${await running(B)}`);
+      await dbl(B); await says(v, promise(1), "a double-click on a card whose link is importing");
+      if ((await asked(B)).length) v.push(`a double-click on a card whose link is importing asked for ${(await asked(B)).length} downloads (want none)`);
+      await land(B);
+      await waitFor(async () => (await applied()).length, 5000);
+      if (J(await applied()) !== J([{ path: `/nowhere/fb-${B}.mp4`, screen: "all" }])) v.push(`the imported link was applied as ${J(await applied())} (want once, on all)`);
       await loadLibrary();
       return v;
     });
