@@ -361,6 +361,7 @@ impl App {
                 self.look = Some(l.look.clone());
                 let m = Model::new(l);
                 self.pos.snap(m.sel as f64);
+                self.error = m.left_out().map(str::to_string);
                 self.model = Some(m);
                 self.trace_selection();
             }
@@ -1328,11 +1329,7 @@ impl App {
                         }
                     }
                 } else {
-                    let msg = if m.query.is_empty() {
-                        "Your library is empty: add wallpapers in Liascape first.".to_string()
-                    } else {
-                        format!("Nothing in your library matches “{}”.", m.query.trim())
-                    };
+                    let msg = m.empty_words(false);
                     if let Some(l) = Self::label(
                         &mut self.labels,
                         &mut self.fonts,

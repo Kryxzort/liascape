@@ -49,18 +49,9 @@ public static class HiddenItems
         return s;
     }
 
-    // GET /hidden: an unreadable file throws, so the page can say it doesn't know what is hidden instead of showing it
+    // For every reader (GET /hidden, a POST's answer, the switcher): an unreadable file throws and stays as it is on disk, so
+    // each says that it doesn't know what is hidden, never that nothing is
     public static State Saved() { lock (Gate) return Read(); }
-
-    // for the other readers (the switcher, a POST's answer): an unreadable file reads as nothing hidden, logged; it stays as it is on disk
-    public static State Load()
-    {
-        lock (Gate)
-        {
-            try { return Read(); }
-            catch (Exception e) { Console.Error.WriteLine($"hidden: {FilePath} unreadable ({e.Message}) — showing nothing hidden"); return new State(); }
-        }
-    }
 
     // Hide `hide` and unhide `unhide` in one scope's map, leaving every other key and the other scope as saved. → the new state;
     // `added`: the keys this change hid (not hidden already, as the file was under the lock)

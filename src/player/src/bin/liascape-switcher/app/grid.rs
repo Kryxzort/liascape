@@ -407,14 +407,7 @@ impl App {
         }
         // nothing to show: say why where the cards would be
         if m.shown.is_empty() {
-            let msg = match (m.query.trim().is_empty(), m.tab) {
-                (true, Tab::Library) => "Your library is empty: add wallpapers in Liascape first.".to_string(),
-                (true, Tab::Playlist) => format!("{} is empty.", m.playlist_label()),
-                (false, Tab::Library) => {
-                    format!("Nothing in your library matches “{}”.", m.query.trim())
-                }
-                (false, Tab::Playlist) => format!("Nothing in {} matches “{}”.", m.playlist_label(), m.query.trim()),
-            };
+            let msg = m.empty_words(true);
             if let Some(l) = Self::label(
                 &mut self.labels,
                 &mut self.fonts,

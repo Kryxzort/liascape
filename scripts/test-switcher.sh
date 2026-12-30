@@ -9,6 +9,7 @@
 #            screens, the list of the one Enter acts on ("Keybinds act on"; `--opened-on <json>`, or `-`: named on stdin): its
 #            own wallpaper or rotation and bar, All's for one that follows All, out of use, unknown, unplugged or not named;
 #            a rotation stepping meanwhile; the only screen; no player (none started); stopped.
+#            An unreadable hidden.json: none of the library is listed or searched, and it says so; the playlists as ever.
 #  previews: an item's widest preview clip of its current file (another file's clip never), its gif, its still; the clip
 #            store read once per listing, however many videos it lists.
 #  pick:     `switcher-pick <path>` plays it (no backend: here; a backend serving: through its /switcher/pick, which needs
@@ -165,6 +166,15 @@ check "list: no playlist → the library by recent (played newest first, then th
 check "list: …the search covers all of it" "$(jq -r '"\(.library)/\(.items|length)"' <<<"$J")" "4/4"
 check "list: …nothing plays: the selection starts on the first" "$(jq -r '"\(.start) \(.current)"' <<<"$J")" "0 null"
 check "list: …and the app's look comes along" "$(jq -r '"\(.look.theme.accent) glows=\(.look.glows) motion=\(.look.motion)"' <<<"$J")" "#89b4fa glows=true motion=true"
+echo "== list: an unreadable list of hidden wallpapers"
+cp "$D/hidden.json" "$T/hidden.keep"; printf '{"library": {' > "$D/hidden.json"
+J=$(list)
+check "list: hidden.json unreadable → none of the library, and it says so" "$(jq -r '"\(.hiddenUnread) \(.library) \(.list|length) \(.items|length)"' <<<"$J")" "true 0 0 0"
+jq -nc '{VideoPaths: $ARGS.positional, Settings: {Order: 0}}' --args "$(P desert)" "$(P aurora)" > "$C/playlist_state.json"
+J=$(list)
+check "list: …a playlist lists as ever, nothing for typing to search" "$(jq -r '"\(.hiddenUnread) \(.library)"' <<<"$J") $(titles <<<"$J")" "true 0 Desert Wind, Aurora Night"
+rm -f "$C/playlist_state.json"; cp "$T/hidden.keep" "$D/hidden.json"
+check "list: …readable again: the library without the hidden card" "$(list | jq -r '"\(.hiddenUnread) \(.library)"')" "false 4"
 bar() { jq -nc --argjson o "$1" '{VideoPaths: $ARGS.positional, Settings: {Order: $o}}' --args "${@:2}" > "$C/playlist_state.json"; }
 bar 1 "$(P desert)" "$(P aurora)" "$(P forest)"
 J=$(list)
@@ -640,6 +650,15 @@ PY
   if [ -n "$med" ] && [ "$med" -gt 0 ] && [ "$med" -lt 300 ]; then ok "drive: it opens in ${med} ms (median of 3; under 300)"
   else bad "drive: open time ${med:-?} ms (median of ${times[*]}), want under 300"; fi
   check "drive: …with the desktop copied for the blur" "$(jq -r .capture <<<"$l")" done
+
+  # hidden.json unreadable: typing finds nothing, and it says why (the words: model.rs's test; the look: this shot)
+  cp "$XDG_DATA_HOME/liascape/hidden.json" "$T/hidden.keep"; printf '{"library": {' > "$XDG_DATA_HOME/liascape/hidden.json"
+  open; ev '.ev == "shown"' 10 >/dev/null; ev '.ev == "selected"' 5 >/dev/null
+  wtype rain
+  check "drive: an unreadable list of hidden wallpapers → the library isn't searched" "$(ev '.ev == "query" and .q == "rain"' 3 | jq -r '.titles | length')" 0
+  sleep 0.5; shot hidden-unread
+  key Escape; [ "$(gone 1)" = "exit 0" ] || { key Escape; gone >/dev/null; }
+  cp "$T/hidden.keep" "$XDG_DATA_HOME/liascape/hidden.json"
 
   open; ev '.ev == "shown"' 10 >/dev/null
   check "drive: it opens on what plays (the list's start)" "$(ev '.ev == "selected"' 2 | jq -r .title)" "$T0"

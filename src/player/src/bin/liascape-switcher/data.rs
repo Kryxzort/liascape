@@ -133,6 +133,9 @@ pub struct Listing {
     pub items: Vec<Item>,
     #[serde(default)]
     pub library: Option<usize>,
+    /// The backend couldn't read which wallpapers the user hid: it lists none of the library (`Model::empty_words`).
+    #[serde(default)]
+    pub hidden_unread: bool,
     /// What Ctrl+Tab steps through, the list above first (`SwitcherOps.List`).
     #[serde(default)]
     pub playlists: Vec<Playlist>,

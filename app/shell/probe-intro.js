@@ -65,8 +65,13 @@
 //                     card, but the words that the hidden wallpapers aren't known, with Retry and Show them all; /hidden
 //                     answering at last, the cards come by themselves, the hidden one in no frame
 //   intro:hiddenFail  /hidden refused (a 500): the same words and no card until a button is pressed; Retry brings the cards
-//                     without the hidden one, Show them all every card.
+//                     without the hidden one (failing again, it says so and why, each time), Show them all every card.
 //                     Refused as by a closed port (not up yet): asked again, the cards come and those words never show
+//   browse:hiddenHang a card of each source hidden and /hidden held: at the store's bound Browse's first load goes out, and
+//                     Browse shows no card but the same words and buttons; Show them all shows every card with /hidden still
+//                     out, and its answer takes the hidden ones away
+//   browse:hiddenFail …and /hidden refused: no card until a button is pressed; Retry brings them without the hidden ones, Show
+//                     them all every card, on the Library too
 //   intro:sideFail    GET /library refused (a 500 with the backend's words) while a side read of the same pass (/library/ops)
 //                     is held: the Library shows the backend's own words at once, never "backend isn't answering"; Retry,
 //                     the backend answering again, brings the cards
@@ -188,7 +193,7 @@ async function shot(name) { const img = await win.webContents.capturePage(); fs.
 // with GET /settings answered SLOW_DATA_MS after the page's first frame (the sampler's), `wait` = `many` with GET /library
 // answered `ms` after it, `fit` = its items 3 times over, answered right after the first frame past `ms`, `sideHang` = `many` with GET /library/ops (a side read) held 30 s, `hiddenHang` = the same
 // with GET /hidden, `steamLate` = `many` with GET /steam/status and `hiddenLate` = GET /hidden answered `ms` after it, `favLate` = `steamLate` with a signed-in status, `gone` = `many`
-// with GET /library and Browse's first ask refused as by a closed port, all back after it, `no<path>` = `many` with the first GET of that path answered with a 500 (`window.__closed`: refused as by a closed port), `steam500` / `steamRefused` = `many`
+// with GET /library and Browse's first ask refused as by a closed port, all back after it, `no<path>` = `many` with the first GET of that path answered with a 500 (`window.__closed`: refused as by a closed port; `window.__refuseMore`: the later ones too), `steam500` / `steamRefused` = `many`
 // with GET /steam/status answered with a 500 / refused as by a closed port, `failed` = GET /library refused with the backend's words (a 500), `dead` = every request refused
 // as by a closed port (a TypeError, as fetch throws), `hung` = every request never answered, `sideFail` = `failed` with GET
 // /library/ops held; the last four until the cell sets window.__libUp (the backend back: a hung request stays hung;
@@ -204,7 +209,7 @@ const STUB = (kind, ms = 0) => `(() => { const f = window.fetch.bind(window), ma
     if (get && p === ({ sideHang: "/library/ops", hiddenHang: "/hidden" })[${J(kind)}]) { await new Promise((ok) => setTimeout(ok, 30000)); return f(u, o); }
     // the backend gone for the library and for Browse's first ask, back right after that ask
     if (${J(kind)} === "gone" && !window.__back && (p === "/library" || p === "/browse/many")) { if (p === "/library") window.__libGone = true; else window.__back = true; throw new TypeError("Failed to fetch"); }
-    if (${J(kind)} === "no" + p && get && !window.__refused) { window.__refused = true; if (window.__closed) throw new TypeError("Failed to fetch");
+    if (${J(kind)} === "no" + p && get && (!window.__refused || window.__refuseMore)) { window.__refused = true; if (window.__closed) throw new TypeError("Failed to fetch");
       return new Response(JSON.stringify({ error: "it can't be read" }), { status: 500, headers: { "Content-Type": "application/json" } }); }
     if (get && p === "/library") window.__libAsks = (window.__libAsks ?? 0) + 1;
     // the answer ready beforehand and handed over just after a frame: the page renders it with most of a frame to go. __fit.early:
@@ -217,7 +222,7 @@ const STUB = (kind, ms = 0) => `(() => { const f = window.fetch.bind(window), ma
       await new Promise((ok) => requestAnimationFrame(() => setTimeout(ok)));
       return new Response(out, { status: 200, headers: { "Content-Type": "application/json" } }); }
     // Browse's pages, for the browse: cells: three cards a source, each ask kept
-    if (["steamLate", "favLate", "gone", "no/settings", "no/sources"].includes(${J(kind)}) && p === "/browse/many") { const asks = JSON.parse(o.body).asks; (window.__asks ??= []).push(...asks.map((a) => a.source + ":" + a.page));
+    if (["steamLate", "favLate", "gone", "no/settings", "no/sources", "no/hidden", "hiddenHang"].includes(${J(kind)}) && p === "/browse/many") { const asks = JSON.parse(o.body).asks; (window.__asks ??= []).push(...asks.map((a) => a.source + ":" + a.page));
       return new Response(asks.map((a) => JSON.stringify({ source: a.source, page: a.page, items: a.page > 1 ? [] : [1, 2, 3].map((i) => ({ title: "late-" + a.source + "-" + i, thumbnailUrl: "",
         animatedThumbnailUrl: null, pageUrl: "https://fixture.invalid/late/" + a.source + "/" + i, addedAt: null })) }) + "\\n").join(""), { status: 200, headers: { "Content-Type": "application/x-ndjson" } }); }
     if (${J(kind)} === "favLate" && p === "/workshop/my-favorites") { window.__favAsked = Math.round(performance.now());
@@ -932,6 +937,16 @@ app.whenReady().then(async () => {
       if (n.any) v.push(`cards showed in ${n.any} frame(s) before it, the hidden ones not known`);
     };
     const cardKeys = () => js(`(() => { const k = [...document.querySelectorAll(".lib-scroll .grid > .card[data-key]")].map((e) => e.dataset.key); return k.length && !document.querySelector('[data-wf-none="hiddenError"]') ? k : null; })()`);
+    // Retry twice with /hidden still refused: each try is said with why, under the buttons
+    const retryFails = async (page, v) => {
+      const note = () => js(`document.querySelector('${page} [data-wf-none="hiddenError"] .wf-none-note')?.textContent || null`);
+      const press = () => js(`[...document.querySelectorAll('${page} [data-wf-none="hiddenError"] button')].find((b) => b.textContent === "Retry")?.click()`);
+      await js("window.__refuseMore = true");
+      await press(); const one = await until(note, 2000);
+      await press(); const two = await until(async () => { const t = await note(); return t && t !== one ? t : null; }, 2000);
+      await js("window.__refuseMore = false");
+      if (!one?.includes("it can't be read") || !two?.includes("it can't be read")) v.push(`Retry failing again says ${J(one)}, then ${J(two)} (want why, and each time anew)`);
+    };
     await cell("intro:hiddenHang", async () => {
       const h = await hideOne(); if (!h) return ["couldn't hide a card of the stack's library — proved nothing"];
       try {
@@ -976,6 +991,7 @@ app.whenReady().then(async () => {
           if (!n) { v.push(`nothing says that the hidden wallpapers couldn't be read (the hidden card in ${await js("window.__had")} frames)`); continue; }
           noteJudge(n, v);
           await sleep(1000); // it stays until the user chooses
+          if (button === "Retry") await retryFails(".lib-scroll", v);
           if (await js("window.__any")) v.push("cards came with nobody asking for them");
           await js(`[...document.querySelectorAll('[data-wf-none="hiddenError"] button')].find((b) => b.textContent === ${J(button)})?.click()`);
           const keys = await until(cardKeys, 5000);
@@ -987,6 +1003,68 @@ app.whenReady().then(async () => {
         }
         return v;
       } finally { await h.unhide(); }
+    });
+    // Browse's: the first of the stub's cards of every source hidden (its page URL ends in /1), watched for in every frame
+    const hideBrowse = async () => {
+      const srcs = (await http("GET", "/sources")).json ?? [], keys = srcs.map((x) => `https://fixture.invalid/late/${x.index}/1`);
+      const r = srcs.length ? await http("POST", "/hidden", { scope: "browse", hide: srcs.map((x, i) => ({ key: keys[i], title: "late", source: x.name })) }) : null;
+      return r?.status === 200 ? () => http("POST", "/hidden", { scope: "browse", unhide: keys }) : null;
+    };
+    const BR_KEYS = `[...document.querySelectorAll(".br-scroll .grid > .card[data-key]:not(.skel-card)")].map((e) => e.dataset.key)`;
+    const BR_WATCH = `window.__brAny = 0; window.__brHad = 0; { const f = () => { const ks = ${BR_KEYS}; if (ks.length) window.__brAny++; if (ks.some((k) => k.endsWith("/1"))) window.__brHad++; requestAnimationFrame(f); }; requestAnimationFrame(f); }`;
+    const brNote = (ms) => until(() => js(`(() => { const e = document.querySelector('.br-scroll [data-wf-none="hiddenError"]');
+      if (!e || +getComputedStyle(e).opacity < 0.99) return null; return { text: e.querySelector("span")?.textContent ?? "", buttons: [...e.querySelectorAll("button")].map((b) => b.textContent), any: window.__brAny,
+        others: [...document.querySelectorAll(".br-scroll [data-wf-none], .br-scroll .skel-card")].length - 1 }; })()`), ms);
+    const brPress = (b) => js(`[...document.querySelectorAll('.br-scroll [data-wf-none="hiddenError"] button')].find((x) => x.textContent === ${J(b)})?.click()`);
+    const brKeys = () => js(`(() => { const k = ${BR_KEYS}; return k.length && !document.querySelector('.br-scroll [data-wf-none="hiddenError"]') ? k : null; })()`);
+    const brJudge = (n, v) => { noteJudge(n, v); if (n.others) v.push(`${n.others} placeholders or other messages show beside the words`); };
+    await cell("browse:hiddenHang", async () => {
+      const unhide = await hideBrowse(); if (!unhide) return ["couldn't hide a card of the sources — proved nothing"];
+      try {
+        await open({ stub: "hiddenHang", pre: BR_WATCH });
+        if (!(await until(openBrowse, 5000))) return ["no Browse tab"];
+        const n = await brNote(DOWN_MS + DOWN_LATE_MS + 3000), v = [];
+        if (!n) return [`Browse says nothing about the hidden wallpapers (cards in ${await js("window.__brAny")} frames)`];
+        console.log(`        ${J(n)}`);
+        brJudge(n, v); await shot("browse-hiddenHang");
+        if (!(await until(async () => (await firstPages()).length > 0, 3000))) v.push("Browse's first load still waits for /hidden after the bound");
+        await sleep(500);
+        if (await js("window.__brAny")) v.push("cards came with nobody asking for them");
+        await brPress("Show them all");
+        const keys = await until(brKeys, 5000);
+        if (!keys) return [...v, "Show them all brought no card"];
+        if (!keys.some((k) => k.endsWith("/1"))) v.push(`Show them all left the hidden cards out (${J(keys.slice(0, 3))}), or /hidden had answered already — proved nothing`);
+        const less = await until(async () => { const k = await brKeys(); return k && !k.some((x) => x.endsWith("/1")) ? k : null; }, 20000);
+        if (!less) v.push("the hidden cards stayed after /hidden had answered");
+        return v;
+      } finally { await unhide(); }
+    });
+    await cell("browse:hiddenFail", async () => {
+      const unhide = await hideBrowse(); if (!unhide) return ["couldn't hide a card of the sources — proved nothing"];
+      const v = [];
+      try {
+        for (const [button, wantHidden] of [["Retry", false], ["Show them all", true]]) {
+          await open({ stub: "no/hidden", pre: BR_WATCH });
+          if (!(await until(openBrowse, 5000))) return [...v, "no Browse tab"];
+          const n = await brNote(8000);
+          if (!(await js("!!window.__refused"))) return [...v, "the page never asked /hidden — proved nothing"];
+          if (!n) { v.push(`Browse says nothing about the hidden wallpapers (a hidden card in ${await js("window.__brHad")} frames)`); continue; }
+          brJudge(n, v);
+          await until(async () => (await firstPages()).length > 0, 5000); await sleep(1000); // its list lands behind the words
+          if (button === "Retry") await retryFails(".br-scroll", v);
+          if (await js("window.__brAny")) v.push("cards came with nobody asking for them");
+          await brPress(button);
+          const keys = await until(brKeys, 5000);
+          if (!keys) { v.push(`${button} brought no card`); continue; }
+          await sleep(500);
+          const had = await js("window.__brHad") > 0;
+          if (had !== wantHidden) v.push(`${button}: the hidden cards ${had ? "showed" : "didn't show"} (want them ${wantHidden ? "there: every card was asked for" : "never"})`);
+          // one answer for both grids
+          await js(`[...document.querySelectorAll(".tab")].find((x) => x.textContent.trim() === "Library")?.click()`);
+          if (!(await until(cardKeys, 3000))) v.push(`${button} in Browse left the Library without its cards`);
+        }
+        return v;
+      } finally { await unhide(); }
     });
     await errorCell("intro:sideFail", "sideFail", false);
     await errorCell("intro:hung", "hung", false);

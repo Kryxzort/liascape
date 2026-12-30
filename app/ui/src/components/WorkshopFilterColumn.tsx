@@ -8,6 +8,7 @@ import { SourcesSection } from "./SourcesSection";
 import { useSmoothScroll } from "../hooks/useSmoothScroll";
 import { useLinger } from "../hooks/useLinger";
 import { useMotion } from "./motion";
+import { SwapText } from "./SwapText";
 import { groupsFor, usePresetsOn, visibleGroups, type Group, type GroupMatch, type Tag } from "./workshopFilter";
 import { FAVORITES_TAG } from "../views/localSet";
 import { WorkshopListFields } from "./WorkshopListFields";
@@ -219,9 +220,10 @@ export const WorkshopFilterColumn = memo(function WorkshopFilterColumn({ mode, s
 
 // a local filter that leaves nothing of the list: say so where the grid would be, with the way out (`clear` its words; null =
 // nothing to clear, no button). `kind` tells the cases apart: "" a local folder's filter, "set" a Yours row's set (Browse).
-// `also`: a second way on, beside it. `leaving`: it goes over what comes in its place (index.css .wf-none.leaving)
-export function NoMatch({ onClear, text = "No wallpapers match these filters.", clear = "Clear filters", kind = "", also, leaving = false }:
-  { onClear: () => void; text?: string; clear?: string | null; kind?: string; also?: { label: string; onClick: () => void }; leaving?: boolean }) {
+// `also`: a second way on, beside it. `note`: what came of pressing it, under the buttons so they stay where they are (null =
+// nothing yet: the line is there for a screen reader to follow). `leaving`: it goes over what comes in its place (index.css .wf-none.leaving)
+export function NoMatch({ onClear, text = "No wallpapers match these filters.", clear = "Clear filters", kind = "", also, note, leaving = false }:
+  { onClear: () => void; text?: string; clear?: string | null; kind?: string; also?: { label: string; onClick: () => void }; note?: string | null; leaving?: boolean }) {
   return (
     <div className={`wf-none${leaving ? " leaving" : ""}`} data-wf-none={kind}>
       <span>{text}</span>
@@ -229,6 +231,7 @@ export function NoMatch({ onClear, text = "No wallpapers match these filters.", 
         {clear && <button type="button" className="btn ghost" onClick={onClear}>{clear}</button>}
         {also && <button type="button" className="btn ghost" onClick={also.onClick}>{also.label}</button>}
       </div>}
+      {note !== undefined && <div className="wf-none-note" role="status">{note && <SwapText block value={note} />}</div>}
     </div>
   );
 }

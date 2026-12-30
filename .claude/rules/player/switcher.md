@@ -24,7 +24,8 @@ layer-shell client". Guard for everything below: `scripts/test-switcher.sh`.
   program's `upcoming` (`Order::upcoming`: what successive nexts play, to the cycle's end), never an order guessed
   beside it. With no rotation, the bar's order (sequential) or the ones played lately left of the rest (shuffled); with
   no bar, the library, its rest by newest added to the right; what plays is in that list even when it is hidden in the
-  Library (the search still leaves it out). Read the
+  Library (the search still leaves it out). With an unreadable `hidden.json` the library is left out of the list and the
+  search and the switcher says so (`hiddenUnread`, `Model::empty_words`), never listed whole. Read the
   clip store once per listing (`ClipStore.WidestFiles`), never once per video: the list names the whole library.
   Read the player once for it (`src/backend/Player/PlayerState.cs`: the screens, what plays and the rotation's order of one `state`),
   never a second read for what plays: a rotation step between two reads marks another item playing than the one the list

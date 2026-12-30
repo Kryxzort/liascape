@@ -835,7 +835,7 @@ public static class ServerHost
                 s = AppOps.Hide(r.Scope!, entries);
             }
             if (r.Unhide is { Count: > 0 } un) s = AppOps.Unhide(r.Scope!, un);
-            s ??= HiddenItems.Load();
+            s ??= HiddenItems.Saved(); // unreadable: a 500, as the page would take an empty answer for nothing hidden
             return Results.Json(new HiddenAnswer(s.Library, s.Browse, AppOps.UndoDepth()));
         });
         app.MapGet("/library/undo-depth", () => Results.Json(AppOps.UndoDepth()));

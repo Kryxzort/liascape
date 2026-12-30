@@ -52,6 +52,8 @@ const keyOfWallpaper = (w: Wallpaper) => w.pageUrl;
 const FAV_CHECK_MS = 60_000;
 const isYours = (t: string) => t === LIBRARY_TAG || t === FAVORITES_TAG;
 
+const HIDDEN_UNREAD_WORDS = "Liascape couldn't read which wallpapers you hid, so it isn't showing any here yet.";
+const NOTE_OUT_MS = 260; // index.css .wf-none.leaving
 // PERF: memo'd (App passes a stable onShowInLibrary) — App's re-renders don't reach the grid
 export const Browse = memo(function Browse({ onShowInLibrary }: { onShowInLibrary: (path: string) => void }) {
   const wallpapers = useStore((s) => s.wallpapers);
@@ -168,8 +170,14 @@ export const Browse = memo(function Browse({ onShowInLibrary }: { onShowInLibrar
   // the local WE folder's section offers the tags its cards know: the hidden ones' while the Hidden row shows them
   const known = useMemo(() => (!local ? null : knownTags((hidOn ? Object.values(hiddenHere).flatMap((e) => (e.card ? [e.card] : [])) : wallpapers).filter((w) => w.src === weIdx), (w) => w.pageUrl)),
     [local, weIdx, hidOn, hiddenHere, wallpapers]);
-  const sorted = useMemo(() => (hidOn ? hiddenCards : Object.keys(hiddenHere).length ? listed.filter((w) => !hiddenHere[w.pageUrl]) : listed),
-    [hidOn, hiddenCards, hiddenHere, listed]);
+  // no card shows until the hidden ones are known, or the user says to show them all (store hiddenGate); the list loads behind
+  // the words that say so. Guard: probe-intro browse:hiddenHang, browse:hiddenFail
+  const hiddenGate = useStore((s) => s.hiddenGate), showAllCards = useStore((s) => s.showAllCards), retryHidden = useStore((s) => s.retryHidden);
+  const hiddenRetry = useStore((s) => s.hiddenRetry);
+  const gated = hiddenGate !== "open";
+  const hiddenErr = useLinger(hiddenGate === "failed" && view.length > 0 ? HIDDEN_UNREAD_WORDS : null, NOTE_OUT_MS, motion);
+  const sorted = useMemo(() => (gated ? [] : hidOn ? hiddenCards : Object.keys(hiddenHere).length ? listed.filter((w) => !hiddenHere[w.pageUrl]) : listed),
+    [gated, hidOn, hiddenCards, hiddenHere, listed]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const [sel, setSel] = useState<Set<string>>(new Set());
   const anchor = useRef<string | null>(null);
@@ -229,7 +237,7 @@ export const Browse = memo(function Browse({ onShowInLibrary }: { onShowInLibrar
     const io = new IntersectionObserver((e) => { if (e.some((x) => x.isIntersecting)) loadMore(); }, { root: sc, rootMargin: "400px" });
     for (const el of els) io.observe(el);
     return () => io.disconnect();
-  }, [loadMore, hasMore, wallpapers, answers, failed]);
+  }, [loadMore, hasMore, wallpapers, answers, failed, gated]);
 
   // the focused item (a search / sort / filter reload may drop it for a moment: the sidebar keeps the last copy it had)
   // (or an item the list doesn't hold, shown on purpose: a preset's base scene, store showBrowseItem)
@@ -383,11 +391,13 @@ export const Browse = memo(function Browse({ onShowInLibrary }: { onShowInLibrar
     <div className="scroll br-scroll" ref={smoothRef} onClick={onBgClick} onPointerDown={onMarquee}>
       {/* the Workshop's own load and cooldown line over the grid, while it shows alone (beside others its row says it) */}
       {wsAlone && <WsSetLoad />}
-      {localAlone && match && !sorted.length && wallpapers.length > 0 && <NoMatch onClear={() => clearTags("weLocal")} />}
-      {setEmpty && <NoMatch kind="set" text={noFavs ? "No favourites yet. Star a Workshop wallpaper in its sidebar and it shows here." : "Nothing here matches"} clear={setClear} onClear={clearOthers} />}
+      {hiddenErr.value && <NoMatch kind="hiddenError" text={hiddenErr.value} clear="Retry" onClear={() => void retryHidden()}
+        also={{ label: "Show them all", onClick: showAllCards }} note={hiddenRetry} leaving={hiddenErr.closing} />}
+      {!gated && localAlone && match && !sorted.length && wallpapers.length > 0 && <NoMatch onClear={() => clearTags("weLocal")} />}
+      {setEmpty && !gated && <NoMatch kind="set" text={noFavs ? "No favourites yet. Star a Workshop wallpaper in its sidebar and it shows here." : "Nothing here matches"} clear={setClear} onClear={clearOthers} />}
       {/* the Hidden row's ✓ with nothing (left) to show: say so, with the way back to the list. Guard: probe-hidden hide:filter */}
-      {hidOn && !sorted.length && scope && <NoMatch kind="hidden" text="Nothing hidden here. A wallpaper you hide (Hide in its sidebar) leaves the list and shows here." clear="Show the list" onClear={() => setTagState(HIDDEN_TAG, null, scope)} />}
-      {empty && !hidOn && <NoMatch kind={`browse-${empty.kind}`} text={empty.text} clear={empty.clear} onClear={empty.onClear} />}
+      {hidOn && !gated && !sorted.length && scope && <NoMatch kind="hidden" text="Nothing hidden here. A wallpaper you hide (Hide in its sidebar) leaves the list and shows here." clear="Show the list" onClear={() => setTagState(HIDDEN_TAG, null, scope)} />}
+      {empty && !hidOn && !gated && <NoMatch kind={`browse-${empty.kind}`} text={empty.text} clear={empty.clear} onClear={empty.onClear} />}
       {noSource && <NoMatch kind="browse-noSource" text="Every source is switched off. Switch one on in Settings to browse it." clear="Open Settings" onClear={() => navigate("settings", "sources")} />}
       {noneTicked && <NoMatch kind="browse-noneTicked" text="No source ticked. Tick one in Sources to browse it." clear="Tick all" onClear={tickAll} />}
       <WsListNote />
@@ -404,13 +414,13 @@ export const Browse = memo(function Browse({ onShowInLibrary }: { onShowInLibrar
               load trigger: one coming toward view fires loadMore, which inserts the next page before the
               block and pushes a fresh batch down. */}
           {/* a local set shows whole: no placeholders even over a hasMore the set's own reload hasn't cleared yet */}
-          {hasMore && !failed && !setOn && !hidOn && Array.from({ length: 72 }).map((_, i) => (
+          {hasMore && !failed && !setOn && !hidOn && hiddenGate !== "failed" && Array.from({ length: 72 }).map((_, i) => (
             <div className="card lib skel-card" key={`ph${i}`}>
               <div className="thumb-wrap skel" />
             </div>
           ))}
         </div>
-      {!setOn && !hidOn && <GridMsg empty={!wallpapers.length} />}
+      {!setOn && !hidOn && hiddenGate !== "failed" && <GridMsg empty={!wallpapers.length} />}
 
       {sel.size > 0 && (
         <div className="sel-toolbar">

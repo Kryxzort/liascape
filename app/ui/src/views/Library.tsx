@@ -70,7 +70,7 @@ export const Library = memo(function Library({ onShowInBrowse }: { onShowInBrows
   const retryLibrary = useStore((s) => s.retryLibrary);
   // no card shows until the hidden ones are known, or the user says to show them all (store hiddenGate)
   const hiddenGate = useStore((s) => s.hiddenGate);
-  const showAllCards = useStore((s) => s.showAllCards);
+  const showAllCards = useStore((s) => s.showAllCards), retryHidden = useStore((s) => s.retryHidden), hiddenRetry = useStore((s) => s.hiddenRetry);
   const welcomeOpen = useStore((s) => s.welcomeOpen);
   const libSort = useStore((s) => s.libSort);
   const playingPath = useStore((s) => s.playingPath);
@@ -345,8 +345,8 @@ export const Library = memo(function Library({ onShowInBrowse }: { onShowInBrows
   return (
     <>
     <div className={`scroll lib-scroll${welcome.value ? " has-welcome" : ""}`} ref={smoothRef} onClick={onBgClick} onPointerDown={welcomeWanted ? undefined : onMarquee}>
-      {libErr.value && <NoMatch kind={hiddenErr ? "hiddenError" : "libError"} text={libErr.value} clear="Retry" onClear={() => void retryLibrary()}
-        also={hiddenErr ? { label: "Show them all", onClick: showAllCards } : undefined} leaving={libErr.closing} />}
+      {libErr.value && <NoMatch kind={hiddenErr ? "hiddenError" : "libError"} text={libErr.value} clear="Retry" onClear={() => void (hiddenErr ? retryHidden() : retryLibrary())}
+        also={hiddenErr ? { label: "Show them all", onClick: showAllCards } : undefined} note={hiddenErr ? hiddenRetry : undefined} leaving={libErr.closing} />}
       {welcome.value && <Welcome empty={items.length === 0} entering={swap.entering === "welcome"} leaving={welcome.closing} />}
       {!welcomeWanted && <>
       <WsSetLoad scope="library" />

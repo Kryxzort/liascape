@@ -37,7 +37,12 @@ public static class SwitcherOps
     public static object List(Func<OpenedOn?>? openedOn = null)
     {
         var s = SettingsService.Load();
-        var hidden = HiddenItems.Load().Library;
+        // null: hidden.json can't be read. The library is then left out of the list and the search, and `hiddenUnread` has the
+        // switcher say so, never the hidden cards listed as if nothing were hidden; the playlists list as ever.
+        // Guard: scripts/test-switcher.sh § "list: an unreadable list of hidden wallpapers"
+        Dictionary<string, HiddenItems.Entry>? hidden = null;
+        try { hidden = HiddenItems.Saved().Library; }
+        catch (Exception e) { Console.Error.WriteLine($"switcher-list: {HiddenItems.FilePath} unreadable ({e.Message}): the library isn't listed"); }
         var lib = LibraryService.LoadAll()
             .Where(i => !string.IsNullOrEmpty(i.VideoPath) && Playable(i.VideoPath, i.IsScene, s))
             .GroupBy(i => i.VideoPath).Select(g => g.First())
@@ -69,7 +74,7 @@ public static class SwitcherOps
 
         // the library by recent: the search's corpus and the list without a playlist (hidden cards stay out of both, as the
         // Library hides them, but for the one that plays: the list opens on it)
-        var shown = lib.Where(i => !hidden.ContainsKey(i.VideoPath))
+        var shown = lib.Where(i => hidden != null && !hidden.ContainsKey(i.VideoPath))
             .OrderBy(i => rank.TryGetValue(i.VideoPath, out var r) ? r : int.MaxValue)
             .ThenByDescending(i => i.AddedAt)
             .ThenBy(i => i.Title, StringComparer.OrdinalIgnoreCase)
@@ -181,6 +186,7 @@ public static class SwitcherOps
             items,
             // how many of `items` typing searches: the library by recent; any after it are the bar's alone
             library = shown.Count,
+            hiddenUnread = hidden == null,
             look = new
             {
                 theme,

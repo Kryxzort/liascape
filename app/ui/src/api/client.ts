@@ -109,8 +109,8 @@ export const cardStill = (w: Pick<Wallpaper, "thumbnailUrl" | "animatedThumbnail
 export const CLIENT_ID = globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2);
 
 const ofScreen = (screen: string) => (screen === "all" ? "" : `?screen=${encodeURIComponent(screen)}`);
-async function jget<T>(path: string): Promise<T> {
-  const r = await fetch(`${API}${path}`, { headers: authHeaders() });
+async function jget<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const r = await fetch(`${API}${path}`, { headers: authHeaders(), signal });
   if (!r.ok) throw await apiError(path, r);
   return r.json();
 }
@@ -475,7 +475,7 @@ export const api = {
   undoDepth: () => jget<UndoDepth>("/library/undo-depth"),
   // API: the cards hidden from a grid (Helpers/HiddenItems.cs): `hide` goes on the Undo stack, `unhide` doesn't; both answer
   // the whole state (WS `hidden-changed` carries it too)
-  hidden: () => jget<HiddenState>("/hidden"),
+  hidden: (signal?: AbortSignal) => jget<HiddenState>("/hidden", signal),
   hide: (scope: HiddenScope, hide: HideEntry[]) => jpost<HiddenState & { undo: UndoDepth }>("/hidden", { scope, hide } satisfies B.ServerHostHiddenReq),
   unhide: (scope: HiddenScope, keys: string[]) => jpost<HiddenState>("/hidden", { scope, unhide: keys } satisfies B.ServerHostHiddenReq),
   libraryOps: () => jget<{ ops: LibraryOp[] }>("/library/ops").then((r) => r.ops),

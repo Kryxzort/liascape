@@ -54,7 +54,11 @@ pub struct Model {
     pub query: String,
     /// What plays now (an index into `items`).
     pub current: Option<usize>,
+    /// The library is left out: which of it is hidden couldn't be read.
+    hidden_unread: bool,
 }
+
+const HIDDEN_UNREAD: &str = "Liascape couldn't read which wallpapers you hid, so your library isn't listed here.";
 
 impl Model {
     pub fn new(l: Listing) -> Model {
@@ -84,6 +88,7 @@ impl Model {
             sel: 0,
             query: String::new(),
             current: l.current,
+            hidden_unread: l.hidden_unread,
         };
         m.rebuild(None, start);
         m
@@ -118,6 +123,27 @@ impl Model {
             (None, "library") => "Recent".to_string(),
             (None, _) => "Playlist".to_string(),
         }
+    }
+
+    /// Why no card shows, where the cards would be: in the grid, or (`grid` false) in the strip.
+    /// Guard: tests::a_library_left_out_is_never_called_empty
+    pub fn empty_words(&self, grid: bool) -> String {
+        let q = self.query.trim();
+        let playlist = grid && self.tab == Tab::Playlist;
+        match (q.is_empty(), playlist) {
+            // typing searches the library, in the Playlist tab too
+            (false, _) | (true, false) if self.hidden_unread => HIDDEN_UNREAD.to_string(),
+            (true, false) => "Your library is empty: add wallpapers in Liascape first.".to_string(),
+            (true, true) => format!("{} is empty.", self.playlist_label()),
+            (false, false) => format!("Nothing in your library matches “{q}”."),
+            (false, true) => format!("Nothing in {} matches “{q}”.", self.playlist_label()),
+        }
+    }
+
+    /// What to say beside the cards as it opens: the library's list holds only what plays, the rest left out.
+    pub fn left_out(&self) -> Option<&'static str> {
+        let cut = self.hidden_unread && self.playlists[self.pl].mode == "library";
+        (cut && !self.shown.is_empty()).then_some(HIDDEN_UNREAD)
     }
 
     /// Move the selection by `d` (clamped at both ends): whether it moved.
@@ -511,6 +537,27 @@ mod tests {
         let mut m = model(&["a"], &[0], 0, 1);
         m.type_text("x\u{8}\ny");
         assert_eq!(m.query, "xy");
+    }
+
+    #[test]
+    fn a_library_left_out_is_never_called_empty() {
+        let mut m = model(&[], &[], 0, 0);
+        assert!(m.empty_words(false).contains("is empty") && m.left_out().is_none());
+        m.type_text("rain");
+        assert!(m.empty_words(false).contains("matches “rain”"));
+        m.hidden_unread = true;
+        assert_eq!(m.empty_words(false), HIDDEN_UNREAD, "a search finds nothing because nothing was searched");
+        m.set_query("");
+        assert_eq!(m.empty_words(false), HIDDEN_UNREAD);
+        assert!(m.left_out().is_none(), "said once, where the cards would be");
+
+        let mut m = model(&["Playing"], &[0], 0, 0);
+        m.playlists[0].mode = "library".into();
+        assert!(m.left_out().is_none());
+        m.hidden_unread = true;
+        assert_eq!(m.left_out(), Some(HIDDEN_UNREAD), "only what plays shows: why the rest doesn't");
+        m.playlists[0].mode = "sequential".into();
+        assert!(m.left_out().is_none(), "a playlist's list is whole");
     }
 
     #[test]

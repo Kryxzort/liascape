@@ -1409,10 +1409,13 @@ input[type=range]:focus-visible { outline: none; }
 /* nothing in the list passes the filter (Library.tsx, Browse.tsx) */
 .wf-none { display: grid; justify-items: center; gap: 12px; padding: 12vh 16px; color: var(--muted); animation: side-rise-sm .25s ease-out; }
 .wf-none-acts { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+/* what a Retry that failed again says */
+.wf-none-note { justify-self: stretch; text-align: center; font-size: 12.5px; }
+.wf-none-note > * { animation: side-rise-sm .25s ease-out; }
 /* leaving over what comes in its place (the Library's error once its read answers: views/Library.tsx), as the welcome does */
 .wf-none.leaving { position: absolute; top: var(--gap); left: var(--gap); right: var(--gap); pointer-events: none;
   animation: welcome-out .26s ease-in forwards; }
-:root.bg-live .wf-none > span { filter: drop-shadow(0 0 3.5px #000); }
+:root.bg-live .wf-none > :is(span, .wf-none-note) { filter: drop-shadow(0 0 3.5px #000); }
 /* ---- the top bar's split button: the filter panel's toggle + the sort (components/SortFilterButton.tsx) ----
    One control of two halves sharing the select's frame: the divider is the left half's own right border (the sort draws no
    left one), so the toggle's glyph sits between two edges of its own — its lit fill and its hover ring are whole, and the
@@ -1917,7 +1920,7 @@ input[type=range]:focus-visible { outline: none; }
 :root.text-shadow :not(.topbar) > .notice { filter: drop-shadow(2px 1.9px 1px var(--ts-c)); text-shadow: none; }
 :root.text-shadow :not(.topbar) > .notice.err { filter: drop-shadow(0 0 1px var(--ts-tint)); }
 /* under bg-live the loose text over the wallpaper already carries this shadow as a filter: never twice */
-:root.text-shadow.bg-live :is(.grid-msg > span, .wf-none > span, .wf-title, .wf-clear, .wsl-text) { text-shadow: none; }
+:root.text-shadow.bg-live :is(.grid-msg > span, .wf-none > span, .wf-none-note, .wf-title, .wf-clear, .wsl-text) { text-shadow: none; }
 
 /* Settings levels: the note about changed settings a lower level hides (views/Settings.tsx, .claude/rules/ui/state-and-api.md § Settings page) */
 .help.hidden-changed { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
@@ -1940,7 +1943,7 @@ input[type=range]:focus-visible { outline: none; }
 /* the filter panel and its scrim fade in and out, a group's rows fade in, the count fades in on a change and out at 0 */
 :root.no-motion .wf-col, :root.no-motion .wf-none, :root.no-motion .wf-col *, :root.no-motion .wf-scrim,
 :root.no-motion :is(.ss-filter, .ss-n) { animation: none !important; transition: none !important; }
-:root.no-motion .wf-col.entering, :root.no-motion .wf-col[data-mode="drawer"], :root.no-motion .wf-scrim, :root.no-motion .wf-none,
+:root.no-motion .wf-col.entering, :root.no-motion .wf-col[data-mode="drawer"], :root.no-motion .wf-scrim, :root.no-motion .wf-none, :root.no-motion .wf-none-note > *,
 :root.no-motion .wf-col .wf-body, :root.no-motion .wf-col .wf-why, :root.no-motion .wf-col .wf-field-err, :root.no-motion .ss-filter :is(.ss-n.pop, .ss-warn) { animation: nm-in var(--fade-dur) linear !important; }
 :root.no-motion .wf-none.leaving, :root.no-motion .wf-col.closing, :root.no-motion .wf-col .wf-why.closing, :root.no-motion .wf-col .wf-field-err.closing, :root.no-motion .ss-filter :is(.ss-n, .ss-warn).out { animation: nm-out var(--fade-dur) linear forwards !important; }
 /* a source's count, spinner and warning fade in place; the spinner still turns: progress isn't motion */
