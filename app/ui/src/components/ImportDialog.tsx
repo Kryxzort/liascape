@@ -121,12 +121,6 @@ export function ImportDialog() {
     }).catch((e) => { if (alive) setFailed((e as Error).message || "The folder couldn't be read"); });
     return () => { alive = false; };
   }, [req]);
-  useEffect(() => {
-    if (!req) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); close(); } };
-    addEventListener("keydown", onKey);
-    return () => removeEventListener("keydown", onKey);
-  }, [req, close]);
 
   const open = req != null;
   const root = scan && scan.roots.length === 1 && scan.folders.length === 1 ? scan.folders[0] : null;

@@ -3,6 +3,9 @@ import { shortcutsBlocked } from "./rangeDrag";
 // a dialog or the screen settings are up: no key reaches the cards behind them. Guard: probe-select lib:dialogKeys
 export const dialogUp = () => !!document.querySelector(".screen-pop, .modal-backdrop");
 
+// the backdrop of the dialog on top: they share one z-index, so the last in the page covers the others
+export const topDialog = () => [...document.querySelectorAll(".modal-backdrop:not([data-closing])")].at(-1) ?? null;
+
 // Keyboard focus in the Library / Browse grids (the WE-style sidebar): ← → step one card, ↑ ↓ one row (the
 // grid's `--cols`, set by useGridFit), Enter acts on the focused card, Escape closes the sidebar. The grid owns a key only
 // when nothing else wants it: no dropdown / modal open, no slider held, and — for arrows and Enter — the key isn't

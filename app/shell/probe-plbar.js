@@ -34,6 +34,8 @@
 //                    leaves upwards, the new rises in, in-between opacities; motion off: only a cross-fade, nothing moves), a
 //                    jump of four counts through the numbers between without passing either end and the text is only ever the
 //                    true number (motion on, motion off, prefers-reduced-motion); picture plbar-text-count-on.png
+//   dialog:escape    Escape closes the dialog on top alone, whatever has the focus: the transitions picker, then Playlist settings
+//                    under it; Load Playlist, but not from a name being edited, which it leaves first
 //   dialog:rename:<on|off>  Load Playlist's rename, by keys and pointer: the name turns into a field in place (a fade), a taken name
 //                    is refused with why and the edit stays, Escape leaves it, Enter saves; the renamed row glides to its place
 //                    (motion off: takes it at once); pictures with glow off and the live wallpaper behind the page too
@@ -714,6 +716,28 @@ app.whenReady().then(async () => {
         if ((await bar()) !== was) v.push(`the bar changed: ${was} to ${await bar()}`);
         await page(`document.querySelector('.playlist-bar-head [title="Load playlist"]').click();`); await sleep(900);
         if ((await named()).join() !== "Autumn") v.push(`the dialog still lists ${await named()}`);
+        return v;
+      } finally { await reload(); }
+    });
+    const dialogs = () => js(`document.querySelectorAll(".modal-backdrop:not([data-closing])").length`);
+    const left = async (n) => (await until(async () => (await dialogs()) === n, 1500)) !== null;
+    await cell("dialog:escape", async () => {
+      const v = [];
+      try {
+        await open();
+        await page(`const b = document.querySelector('.playlist-bar-head [title="Playlist settings"]'); b.focus(); b.click();`); await sleep(700);
+        await page(`document.querySelector(".tr-open").click();`); await sleep(700);
+        if ((await dialogs()) !== 2) return [`${await dialogs()} dialogs open, want Playlist settings and its transitions — proved nothing`];
+        key("Escape");
+        if (!(await left(1))) return [`Escape on the transitions: ${await dialogs()} dialogs open, want 1`];
+        if (await js(`document.querySelector(".tr-modal")?.closest(".modal-backdrop").matches(":not([data-closing])") ?? false`)) v.push("Escape closed the settings under the transitions");
+        await sleep(900); key("Escape");
+        if (!(await left(0))) v.push("Escape doesn't close Playlist settings");
+        await openLoad(true, ["Autumn"]);
+        await clickOn('.pl-modal [aria-label="Rename Autumn"]'); await sleep(400); key("Escape"); await sleep(600);
+        if ((await dialogs()) !== 1 || await js(`!!document.querySelector(".pl-rename")`)) v.push("Escape in a name being edited doesn't leave the edit alone");
+        key("Escape");
+        if (!(await left(0))) v.push("Escape doesn't close Load Playlist");
         return v;
       } finally { await reload(); }
     });
