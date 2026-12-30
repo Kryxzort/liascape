@@ -1,0 +1,125 @@
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { createPortal } from "react-dom";
+import { AnimatePresence, motion } from "framer-motion";
+import { Film, Layers, Undo2 } from "lucide-react";
+import { still, type TrashItem } from "../api/client";
+import { usePresence } from "../hooks/usePresence";
+import { useStore } from "../store";
+import { FADE, useFadeOff, useMotion } from "./motion";
+import { ModalBackdrop } from "./ModalBackdrop";
+import { magnetRef } from "./magnet";
+import { fmtSize } from "./sideFormat";
+
+// The library's trash (Settings → Housekeeping → Deleted wallpapers): every deleted wallpaper, newest first, with its picture,
+// its size and when it went; the ticked ones come back as an Undo of their delete brings them. Undo knows only this run's
+// deletes: this list is read from the disk. One the library can't take now (its name is taken, or it was downloaded again)
+// has no tick and says why. Nothing here deletes for good: when the trash is emptied is still open (docs/TODO.md).
+// A restored row leaves as the others close the gap; the last one leaves the empty list's words. Escape, Close or a click
+// outside closes it. Guard: probe-hidden trash:*
+const keyOf = (i: { batch: string; source: string; key: string }) => `${i.batch}/${i.source}/${i.key}`;
+const whyId = (key: string) => `trash-why-${encodeURIComponent(key)}`; // a title's spaces would make it several ids
+const wallpapers = (n: number) => `${n} wallpaper${n === 1 ? "" : "s"}`;
+const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+export function TrashDialog({ open, items, reread, onClose }: { open: boolean; items: TrashItem[]; reread: () => Promise<void>; onClose: () => void }) {
+  const fadeOff = useFadeOff();
+  const motionOn = useMotion();
+  const restoreTrashed = useStore((s) => s.restoreTrashed);
+  const box = useRef<HTMLDivElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const { list, leaving } = usePresence(items, keyOf, box, motionOn, "self");
+  const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
+  const [why, setWhy] = useState<Record<string, string>>({}); // a refused restore's reason, on its row
+  const [note, setNote] = useState<{ text: string; error: boolean } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [room, setRoom] = useState(0); // the rows it opened with: the list keeps their height
+  // each opening starts clean (reset during render on the change: no frame shows the last one's ticks)
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) { setWasOpen(open); if (open) { setTicked(new Set()); setWhy({}); setNote(null); setRoom(items.length); } }
+
+  const free = useMemo(() => items.filter((i) => !i.blocked), [items]);
+  const picked = free.filter((i) => ticked.has(keyOf(i)));
+  const bytes = items.reduce((n, i) => n + i.diskBytes, 0);
+  const tick = (key: string, on: boolean) => setTicked((t) => { const n = new Set(t); if (on) n.add(key); else n.delete(key); return n; });
+  const restore = async () => {
+    if (busy || !picked.length) return; // one at a time: a double click asks once
+    setBusy(true); setNote(null);
+    try {
+      const r = await restoreTrashed(picked.map(({ batch, source, key }) => ({ batch, source, key })));
+      const kept = r.failed.filter((f) => !f.gone), waits = r.restored.filter((x) => x.waits).length;
+      setWhy(Object.fromEntries(kept.map((f) => [keyOf(f), f.reason])));
+      setTicked(new Set());
+      const back = r.restored.length === 1 ? `${r.restored[0].title} is back in your library` : `${wallpapers(r.restored.length)} are back in your library`;
+      setNote(kept.length ? { text: `${r.restored.length ? `${back}. ` : ""}${wallpapers(kept.length)} stayed here`, error: true }
+        : r.restored.length ? { text: waits ? `${back}, once Steam has downloaded ${waits === 1 ? "it" : "them"} again` : back, error: false } : null);
+    } catch (e) {
+      setNote({ text: `Couldn't restore: ${e instanceof Error ? e.message : String(e)}`, error: true });
+    }
+    await reread();
+    setBusy(false);
+    // the ticked box went with its row: the keyboard stays in the dialog, never on the page behind it
+    if (panel.current && !panel.current.contains(document.activeElement)) panel.current.focus({ preventScroll: true });
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    const back = document.activeElement as HTMLElement | null;
+    panel.current?.focus({ preventScroll: true });
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); onClose(); } };
+    addEventListener("keydown", onKey, true);
+    return () => { removeEventListener("keydown", onKey, true); back?.focus({ preventScroll: true }); };
+  }, [open, onClose]);
+
+  return createPortal(
+    <AnimatePresence>
+      {open && (
+        <ModalBackdrop onClick={onClose}>
+          <motion.div className="modal trash-modal" role="dialog" aria-label="Deleted wallpapers" data-trash-dialog tabIndex={-1} ref={panel}
+            {...fadeOff({ initial: { scale: 0.96, opacity: 0 }, animate: { scale: 1, opacity: 1 },
+              exit: { scale: 0.96, opacity: 0 }, transition: { type: "spring", stiffness: 320, damping: 28 } })}
+            onClick={(e) => e.stopPropagation()}>
+            <h2>Deleted wallpapers</h2>
+            <label className={`ck trash-all${free.length ? "" : " off"}`}>
+              <input type="checkbox" data-trash-all checked={free.length > 0 && picked.length === free.length} disabled={!free.length || busy}
+                onChange={(e) => setTicked(new Set(e.target.checked ? free.map(keyOf) : []))} />
+              <span>Select all</span>
+              <span className="trash-sum" data-trash-sum>{items.length ? `${wallpapers(items.length)}, ${bytes > 0 ? fmtSize(bytes) : "no space"}` : ""}</span>
+            </label>
+            <div className="trash-list" ref={box} style={{ "--rows": Math.max(room, 1) } as CSSProperties}>
+              {list.length === 0
+                ? <motion.p className="muted" data-empty="trash" {...FADE}>Nothing here. A wallpaper you delete can be brought back from here, also after a restart.</motion.p>
+                : list.map((i) => {
+                  const key = keyOf(i), gone = leaving(key), reason = i.blocked ?? why[key];
+                  const pic = i.thumbnailPath ?? i.animatedThumbnailPath;
+                  return (
+                    <label key={key} className={`ck trash-row${i.blocked ? " off" : ""}`} data-key={key} data-title={i.title} data-blocked={i.blocked ? "" : undefined}>
+                      <input type="checkbox" checked={!i.blocked && ticked.has(key)} disabled={!!i.blocked || gone || busy} onChange={(e) => tick(key, e.target.checked)}
+                        aria-label={i.title} aria-describedby={reason || i.note ? whyId(key) : undefined} />
+                      <span className="trash-pic" aria-hidden="true">
+                        {i.isScene ? <Layers size={18} /> : <Film size={18} />}
+                        {pic && <img src={still(pic, 160, i.filesVersion)} alt="" loading="lazy" decoding="async" onError={(e) => { e.currentTarget.hidden = true; }} />}
+                      </span>
+                      <span className="trash-text">
+                        <span className="trash-title" title={i.title}>{i.title}</span>
+                        <span className="trash-meta">{when(i.deletedAt)} · {i.link ? "only a link" : fmtSize(i.diskBytes)}</span>
+                        {(reason ?? i.note) && <span id={whyId(key)} className={`trash-why${reason ? " refused" : ""}`} data-trash-why>{reason ?? i.note}</span>}
+                      </span>
+                    </label>
+                  );
+                })}
+            </div>
+            <div className="modal-actions">
+              <span className="trash-note" role="status">
+                <AnimatePresence mode="popLayout" initial={false}>
+                  {note && <motion.span key={note.text} className={note.error ? "refused" : undefined} data-trash-note {...FADE}>{note.text}</motion.span>}
+                </AnimatePresence>
+              </span>
+              <button className="btn ghost" data-trash-close onClick={onClose}>Close</button>
+              <button className="btn accent ico" ref={magnetRef} data-trash-restore disabled={!picked.length || busy} onClick={() => void restore()}>
+                <Undo2 size={15} /> {picked.length > 1 ? `Restore ${picked.length}` : "Restore"}</button>
+            </div>
+          </motion.div>
+        </ModalBackdrop>
+      )}
+    </AnimatePresence>, document.body);
+}

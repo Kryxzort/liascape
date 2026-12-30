@@ -1,0 +1,44 @@
+---
+paths:
+  - "src/backend/Helpers/LibraryTrash.cs"
+  - "app/ui/src/components/TrashDialog.tsx"
+  - "scripts/test-trash-view.sh"
+---
+
+# The deleted wallpapers' list
+
+Settings → "Deleted wallpapers" lists what is in the library's trash and brings it back, also after a restart
+(`LibraryTrash`, `AppOps.RestoreTrashed`, GET `/library/trash`, POST `/library/trash/restore`). How a delete fills the
+trash and what Undo does: `library.md` § Trash, delete and Delete from Source.
+
+- It only lists and restores: no emptying, no "delete forever". No path deletes a wallpaper's files from the trash: an Undo of
+  one the library has again puts the saved details onto that one and leaves the deleted copy in the list
+  (`LibraryService.RestoreAll`). Guard: `scripts/test-trash-view.sh` § copies.
+- The user picks one copy of several: it leaves every Undo step (`AppOps.OutOfSteps`) and the other copies' records become
+  `ListOnly` (`LibraryTrash.Supersede`), so no Undo, another process's neither, puts their details onto it.
+- Stricter than Undo about a taken name: whatever stands under it keeps it, a newer copy of the same item (in either
+  Workshop folder) and an index entry without a folder too. The trashed one stays as it is and `blocked` / `reason` say why.
+- The move refuses an existing target (`LibraryService.MoveNew`, `renameat2` with `RENAME_NOREPLACE`): a download makes its
+  folder outside the index lock, so a check before the move proves nothing. Guard: `scripts/test-trash-view.sh` § between.
+- Every restore, Undo's too, runs under `LibraryService.Restoring` (one at a time over all processes), so a wallpaper comes
+  back once. Guard: `scripts/test-trash-view.sh` § once.
+- A request names batch, source and key (`LibraryTrash.Valid`), never a path; a bad name refuses the whole request (400).
+  Guard: `scripts/test-trash-view.sh` § refused.
+- Not listed: staging, a deleted saved playlist (`pl-*`), a record whose folder is gone, a batch that is a link. A record
+  that can't be read is listed with why and stays. An older build's batch is listed from what it has.
+- A trash that can't be read is a 500, never an empty list: the button in Settings says "Nothing deleted" only when a read said so.
+- An index entry with no folder that equals the record's own holds no name (a delete cut short left it). A restore cut short
+  before its entry was written is ended by `LibraryTrash.Mend` at serve's start: the record's `Inode` tells its folder.
+- A delete takes the index lock, not `Restoring`. So whoever writes an entry from a record, or drops or changes the record,
+  judges it and moves its folder inside one hold of that source's index lock (`LibraryStore.UpdateIndex`); a verdict from
+  before the lock may be a running delete's. Guard: `scripts/test-trash-view.sh` § list during a delete, § delete during an Undo.
+- A batch's `places.json` holds where its items were on the bars, used while a bar is still the same: by its playlist's name, or
+  for an unnamed one by what else was on it (`BarPlaces.Same`), in the run that deleted them too. An Undo uses them as
+  well while the bar is the same, and the step's own numbers on another bar (`AppOps.PutBack`). `Order` is the bar's whole order with the ones deleted before, so restores in any order put each back
+  beside its neighbours. A bar that loads another playlist naming a deleted one replaces that bar's places
+  (`AppOps.KeepPlaces`). Guard: `scripts/test-trash-view.sh` § other bar.
+- A bar renamed, or an unnamed one saved under a name, between the delete and the restore counts as another one: the wallpaper
+  comes back to the library, not to that bar. Meant: a playlist with the same items can't be told from a loaded one.
+- A restore waits for the delete that is still filling its batch (`AppOps.WaitFilled`).
+- A restored `local/` link that leads nowhere is pointed at Steam's folder of today (`LibraryTrash.Repoint`).
+- Guard: `scripts/test-trash-view.sh`, probe-hidden `trash:`.

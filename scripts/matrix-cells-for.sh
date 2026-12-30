@@ -262,6 +262,9 @@ for f in $FILES; do
     # the hidden cards: their file has its own script, the menu, Hide / Undo / Unhide and the Hidden row their probe
     scripts/test-saved-playlists.sh) echo "  $f → nothing (its own script — run it)" >&2 ;;
     src/backend/Helpers/HiddenItems.cs|scripts/test-hidden.sh) echo "  $f → nothing in the matrix (bash scripts/test-hidden.sh; --probe probe-hidden.js)" >&2; runs probe-hidden.js ;;
+    # the deleted wallpapers' list in Settings and their way back
+    src/backend/Helpers/LibraryTrash.cs|app/ui/src/components/TrashDialog.tsx|scripts/test-trash-view.sh)
+      echo "  $f → nothing in the matrix (bash scripts/test-trash-view.sh; --probe probe-hidden.js --only trash:)" >&2; runs probe-hidden.js 'trash:' ;;
     # the shell itself: no matrix cell loads main.js; probe-recover.js runs it as a child per cell
     app/shell/main.js|app/shell/renderer-recovery.js) echo "  $f → nothing in the matrix (--probe probe-recover.js; the page's flags: --probe probe-intro.js)" >&2; runs probe-recover.js; runs probe-intro.js 'intro:absent|intro:plays|intro:once' ;;
     # the shell's outside-link rules: the sidebar probe runs them with a recording openExternal

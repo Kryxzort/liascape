@@ -824,6 +824,17 @@ public static class AppOps
                 places!.RemoveAll(x => x.Path == path);
                 places.Add((path, index - gone.Count(x => x.Index < index && x.Step < step)));
             }
+            // for a restore from the list too: with the places the bar had while it is the same one, in their stead when it isn't
+            if (PlaylistService.LoadState(target) is not { } now) return;
+            foreach (var step in gone.GroupBy(x => x.Step, x => x.Path))
+            {
+                var saved = LibraryTrash.LoadPlaces(_undo[step.Key].BatchDir);
+                var at = new LibraryTrash.BarPlaces(now.Name, step.Distinct().ToList(), now.VideoPaths, sent.Distinct().ToList());
+                if (saved.TryGetValue(target, out var old) && old.Same(now))
+                    at = at with { Items = at.Items.Union(old.Items).ToList(), Order = LibraryTrash.Into(at.Order, old.Order, _ => true) };
+                saved[target] = at;
+                LibraryTrash.SavePlaces(_undo[step.Key].BatchDir, saved);
+            }
         }
     }
 
@@ -918,6 +929,18 @@ public static class AppOps
     {
         if (items.Count == 0) return "";
         string batchDir = Path.Combine(LibraryService.TrashPath, Guid.NewGuid().ToString("N")[..8]);
+        lock (_filling) _filling.Add(batchDir);
+        try { return TrashInto(batchDir, items, undoable, failed, client); }
+        finally { lock (_filling) { _filling.Remove(batchDir); Monitor.PulseAll(_filling); } }
+    }
+
+    // The batches a delete is still filling. A restore from the list waits for the delete's end: the wallpaper is off the bars and
+    // in an Undo step only then, and a restore before that would be undone by both. Guard: scripts/test-trash-view.sh § meanwhile
+    private static readonly HashSet<string> _filling = new(StringComparer.Ordinal);
+    private static void WaitFilled(string batchDir) { lock (_filling) while (_filling.Contains(batchDir)) Monitor.Wait(_filling); }
+
+    private static string TrashInto(string batchDir, List<LibraryItem> items, bool undoable, List<LibraryItem>? failed, string? client)
+    {
         var done = new List<LibraryItem>();
         var shown = ShownOrIncoming();
         // what each screen of its own shows: it moves on by itself, and All's advance below is only for what All shows
@@ -933,6 +956,8 @@ public static class AppOps
         {
             try { if (undoable) LibraryService.Trash(item, batchDir); else LibraryService.Delete(item); done.Add(item); } catch { failed?.Add(item); }
         }
+        // one another process has restored already is in the library: it leaves no bar and has no Undo
+        if (undoable) done.RemoveAll(i => !LibraryTrash.Holds(batchDir, i.VideoPath));
         if (done.Count == 0) return batchDir;
         // their preview clips live as long as they are in the library (an undo makes them again)
         foreach (var i in done) if (LibraryStore.Locate(i.VideoPath) is { } l) ClipStore.ForgetUnder(LibraryStore.ItemDir(l));
@@ -946,11 +971,14 @@ public static class AppOps
         // each screen's own bar loses them too, shown there or not (a rotation would play a trashed file); the Undo puts
         // them back where they were. Guard: adapter IT § "screens: a playlist per screen"
         var fromScreens = new Dictionary<string, List<(string Path, int Index)>>(StringComparer.Ordinal);
+        var places = new Dictionary<string, LibraryTrash.BarPlaces>(); // the same for a restore from the trash's list
+        if (undoable && PlacesOn("all", barWas, pl, del, batchDir) is { } onAll) places["all"] = onAll;
         foreach (var sc in ScreensService.Load().Screens)
         {
             var (was, gone) = TakeOut(sc.Id, del);
             if (gone.Count == 0) continue;
             fromScreens[sc.Id] = gone;
+            if (undoable && PlacesOn(sc.Id, was, null, del, batchDir) is { } onOwn) places[sc.Id] = onOwn;
             ApplyBar(sc.Id, was);
         }
         if (undoable) lock (_undoLock)
@@ -962,6 +990,7 @@ public static class AppOps
             var waited = _undo.Where(b => b.Tried && b.Items.Any(i => LibraryStore.Locate(i.VideoPath) is { } l && names.Contains(l))).ToList();
             _undo.RemoveAll(waited.Contains);
             _undo.AddRange(waited);
+            if (places.Count > 0) LibraryTrash.SavePlaces(batchDir, places);
         }
 
         // a trashed base scene's presets can't play now: off screen like a trashed item, skipped by the rotation, but
@@ -1247,8 +1276,112 @@ public static class AppOps
         }
         var (back, left, taken) = RestoreUndo(batch, w.Unsubscribed, client);
         if (back.Count == 0 && left.Count == 0)
-            return new(false, 0, null, batch.Items.Count == 1 ? $"Can't restore {batch.Items[0].Title}: its files aren't in the trash any more" : "Can't restore them: their files aren't in the trash any more");
+            return new(false, 0, null, batch.Items.Any(i => LibraryTrash.Holds(batch.BatchDir, i.VideoPath)) && Directory.Exists(batch.BatchDir)
+                ? batch.Items.Count == 1 ? $"{batch.Items[0].Title} is in your library again. The copy you deleted is in Settings, under Deleted wallpapers"
+                    : "They are in your library again. The copies you deleted are in Settings, under Deleted wallpapers"
+                : batch.Items.Count == 1 ? $"Can't restore {batch.Items[0].Title}: its files aren't in the trash any more" : "Can't restore them: their files aren't in the trash any more");
         return new(back.Count > 0, back.Count, back.FirstOrDefault()?.Title, Paths: back.Select(i => i.VideoPath).ToList(), Failed: left.Select(i => (i, taken.Contains(i))).ToList());
+    }
+
+    // Where a delete's wallpapers were on a bar, for a restore from the trash's list: `was` the bar before it left them out,
+    // `began` as it was when the delete began (the page may have saved its bar without them since). With the ones deleted from that
+    // bar earlier in their places too. null: none was on it.
+    private static LibraryTrash.BarPlaces? PlacesOn(string target, CustomPlaylist? was, CustomPlaylist? began, HashSet<string> del, string batchDir)
+    {
+        var at = was == null ? null : LibraryTrash.BarPlaces.Of(was, del);
+        if (began != null && LibraryTrash.BarPlaces.Of(began, del) is { Items.Count: > 0 } first)
+            at = at == null || (at.Items.Count == 0 && !first.Same(was)) ? first
+                : first.Same(was) ? at with { Items = at.Items.Union(first.Items).ToList(), Order = LibraryTrash.Into(at.Order, first.Order, del.Contains) } : at;
+        if (at is not { Items.Count: > 0 }) return null;
+        var bar = new CustomPlaylist { Name = at.Name, VideoPaths = at.Order };
+        var before = LibraryTrash.PlacesBefore(batchDir, target).FirstOrDefault(b => b.Same(bar, del));
+        return before == null ? at : at with { Order = LibraryTrash.Into(at.Order, before.Order, _ => true) };
+    }
+
+    // ---- a deleted wallpaper picked from the trash (Settings → Deleted wallpapers; Helpers/LibraryTrash.cs) ----
+    // `Waits`: its files come once Steam has downloaded it again. `Gone`: it wasn't in the trash any more (a second click, another
+    // window), which is no failure to show
+    [ApiShape] public sealed record TrashRestored(string Batch, string Source, string Key, string Title, string VideoPath, bool Waits);
+    [ApiShape] public sealed record TrashKept(string Batch, string Source, string Key, string Title, string Reason, bool Gone);
+    [ApiShape] public sealed record TrashRestoreAnswer(List<TrashRestored> Restored, List<TrashKept> Failed, ServerHost.UndoDepthAnswer Undo);
+
+    // Each picked wallpaper back as an Undo of its delete brings it, but never over one the library has by now
+    // (LibraryTrash.Restore). Its unsubscribe is taken back first, one Steam already carried out is undone (subscribed again), and
+    // it leaves the Undo step it was in, if this run made it: that Undo then brings back only the rest.
+    // `client`: as Trash's. Guard: scripts/test-trash-view.sh
+    public static TrashRestoreAnswer RestoreTrashed(IEnumerable<LibraryTrash.Id> ids, string? client)
+    {
+        var restored = new List<TrashRestored>();
+        var failed = new List<TrashKept>();
+        var back = new List<LibraryItem>();
+        var bars = new List<string>();
+        var again = new List<string>(); // Workshop ids to subscribe again
+        foreach (var batch in ids.Distinct().GroupBy(i => i.Batch!))
+        {
+            var dir = LibraryTrash.BatchDir(batch.Key);
+            WaitFilled(dir);
+            var saved = LibraryTrash.LoadPlaces(dir); // before its last item takes the file with it
+            var here = new List<LibraryItem>();
+            foreach (var id in batch)
+            {
+                void Stays(string title, string reason, bool gone = false) => failed.Add(new(id.Batch!, id.Source!, id.Key!, title, reason, gone));
+                var look = LibraryTrash.LookAt(id);
+                if (look.Gone) { Stays(look.Title, "It isn't in the trash any more.", gone: true); continue; }
+                if (look.Blocked != null) { Stays(look.Title, look.Blocked); continue; } // its unsubscribe stays as it is
+                var w = look.WorkshopId is { } wid ? WorkshopUnsubQueue.Withdraw([wid]) : new([], []);
+                if (w.Sending.Count > 0) { Stays(look.Title, "Steam is unsubscribing it right now. Try again in a moment."); continue; }
+                var r = LibraryTrash.Restore(id);
+                if (r.Item is not { } item)
+                {
+                    // as an Undo that can't put the item back (RestoreUndo): what Steam carried out stays so until it is back
+                    foreach (var x in w.Unsubscribed) WorkshopUnsubQueue.Block(x);
+                    Stays(look.Title, r.Why ?? "It isn't in the trash any more.", r.Gone);
+                    continue;
+                }
+                here.Add(item);
+                if (look.WorkshopId is { } subscribe && (w.Unsubscribed.Count > 0 || r.SteamRemoved)) again.Add(subscribe);
+                restored.Add(new(id.Batch!, id.Source!, id.Key!, look.Title, item.VideoPath, r.SteamRemoved));
+            }
+            if (here.Count == 0) continue;
+            back.AddRange(here);
+            var paths = here.Select(i => i.VideoPath).ToHashSet(StringComparer.Ordinal);
+            foreach (var p in paths) _trashed.TryRemove(p, out _);
+            OutOfSteps(paths);
+            // onto a bar that is still the one the wallpaper was on: days later, in this run too, another playlist may be loaded
+            foreach (var (target, places) in saved)
+                if (EditPlaylistState(target, bar =>
+                {
+                    if (bar == null || !places.Same(bar)) return null;
+                    var with = LibraryTrash.Into(bar.VideoPaths, places.Order, p => paths.Contains(p) && places.Items.Contains(p));
+                    return with.Count == bar.VideoPaths.Count ? null : new CustomPlaylist { VideoPaths = with, Settings = bar.Settings, Name = bar.Name };
+                }) && !bars.Contains(target)) bars.Add(target);
+        }
+        if (back.Count > 0) TellBack(back, bars, client);
+        foreach (var i in back) if (i.WorkshopId is { } wid) SteamTodo.DropUnsubscribe(wid);
+        SubscribeAgain(again.Distinct().ToList(), back);
+        return new(restored, failed, UndoDepth());
+    }
+
+    // The restored wallpapers out of every Undo step: one deleted more than once has a copy in each, and the user chose this one, so
+    // no Undo may put another over it (LibraryTrash.Supersede says the same to other processes); those copies stay in the trash's
+    // list. Guard: scripts/test-trash-view.sh § copies
+    private static void OutOfSteps(HashSet<string> paths)
+    {
+        var keys = paths.Select(LibraryStore.Locate).ToHashSet();
+        bool Out(string path) => LibraryStore.Locate(path) is { } l && keys.Contains(l);
+        List<(string Path, int Index)> Left(List<(string Path, int Index)> from) => from.Where(x => !Out(x.Path)).ToList();
+        lock (_undoLock)
+        {
+            for (int at = _undo.Count - 1; at >= 0; at--)
+            {
+                var b = _undo[at];
+                var left = b.Items.Where(i => !Out(i.VideoPath)).ToList();
+                if (left.Count == b.Items.Count) continue;
+                if (left.Count == 0) _undo.RemoveAt(at);
+                else _undo[at] = b with { Items = left, FromPlaylist = Left(b.FromPlaylist), FromScreens = b.FromScreens?.ToDictionary(s => s.Key, s => Left(s.Value), StringComparer.Ordinal) };
+                _undoVersion++;
+            }
+        }
     }
 
     // What an Undo couldn't bring back stays a step of its own, so Undo tries it again. On top at first: the next press is the
@@ -1264,14 +1397,18 @@ public static class AppOps
     }
 
     // The items that came back, into one bar where the trash found them (`gone`). One still in the trash that stood before them
-    // leaves its place out, so it goes back in front of them once an Undo brings it. → whether the bar changed. Guard: scripts/test-item-actions.sh § undo fails
-    private static bool PutBack(string target, List<(string Path, int Index)> gone, HashSet<string> backPaths)
+    // leaves its place out, so it goes back in front of them once an Undo brings it. `places`: the batch's own for that bar. While it is
+    // still that bar they go beside their neighbours there: a number counts without the ones deleted before, which a restore from the
+    // trash's list may have put back since. On another bar the number is all there is. → whether the bar changed.
+    // Guard: scripts/test-item-actions.sh § undo fails, scripts/test-trash-view.sh § other bar "Undo"
+    private static bool PutBack(string target, List<(string Path, int Index)> gone, HashSet<string> backPaths, LibraryTrash.BarPlaces? places)
     {
         if (!gone.Any(x => backPaths.Contains(x.Path))) return false;
         return EditPlaylistState(target, bar =>
         {
             if (bar == null) return null;
-            var paths = new List<string>(bar.VideoPaths);
+            var paths = places?.Same(bar) == true ? LibraryTrash.Into(bar.VideoPaths, places.Order, p => backPaths.Contains(p) && gone.Any(x => x.Path == p))
+                : new List<string>(bar.VideoPaths);
             int missing = 0;
             foreach (var (p, i) in gone.OrderBy(x => x.Index))
                 if (!backPaths.Contains(p)) { if (!paths.Contains(p)) missing++; }
@@ -1285,31 +1422,30 @@ public static class AppOps
     // took back that Steam had unsubscribed already (WorkshopUnsubQueue.Withdraw)
     private static (List<LibraryItem> Back, List<LibraryItem> Left, List<LibraryItem> Taken) RestoreUndo(UndoBatch batch, IReadOnlyCollection<string> unsubscribed, string? client)
     {
-        var (keys, takenKeys, emptied) = LibraryService.RestoreBatch(batch.BatchDir);
+        var places = LibraryTrash.LoadPlaces(batch.BatchDir); // before its last item takes the file with it
+        var (keys, takenKeys, emptied) = LibraryService.RestoreBatch(batch.BatchDir,
+            batch.Items.Select(i => LibraryStore.Locate(i.VideoPath)).OfType<(string, string)>().ToHashSet());
         // one trashed before its Steam library moved; any other link it repairs has its pages, rotation and facts told below
         bool followed = LibraryService.FollowMovedLinks(SettingsService.Load().WorkshopFolder).Count > 0;
         List<LibraryItem> Of(HashSet<(string, string)> k) => batch.Items.Where(i => LibraryStore.Locate(i.VideoPath) is { } l && k.Contains(l)).ToList();
         var back = Of(keys);
-        List<LibraryItem> left = emptied ? [] : batch.Items.Except(back).ToList();
+        // one restored from the trash meanwhile, or of which another copy was (another process: this one takes it out of the step),
+        // is no Undo's any more
+        List<LibraryItem> left = emptied ? [] : batch.Items.Except(back).Where(i => LibraryTrash.Holds(batch.BatchDir, i.VideoPath, forUndo: true)).ToList();
         // back into the playlist and each screen's own bar where they were (live — a running rotation picks them up again)
         var backPaths = back.Select(i => i.VideoPath).ToHashSet(StringComparer.Ordinal);
         foreach (var p in backPaths) _trashed.TryRemove(p, out _);
         var bars = new List<string>(); // the ones that changed
         try
         {
-            if (PutBack("all", batch.FromPlaylist, backPaths)) bars.Add("all");
-            foreach (var (id, gone) in batch.FromScreens ?? []) if (PutBack(id, gone, backPaths)) bars.Add(id);
+            if (PutBack("all", batch.FromPlaylist, backPaths, places.GetValueOrDefault("all"))) bars.Add("all");
+            foreach (var (id, gone) in batch.FromScreens ?? []) if (PutBack(id, gone, backPaths, places.GetValueOrDefault(id))) bars.Add(id);
         }
         // after the bars, or another page's Undo could put the rest into them first, out of order; before the pages are told below:
         // they read the Undo count then
         finally { if (left.Count > 0) StepLeft(batch, left, back.Count > 0); }
-        // a base scene back: its presets play again (the rotation's `skip` flags)
-        if (followed || PresetsOf(back).Count > 0) LiascapePlayerProgram.PushItems();
+        TellBack(back, bars, client, followed);
         if (followed) LibraryFactsOps.Kick("moved");
-        // the cards come back in every open page (the one that undid too: its own read comes back equal).
-        // Guard: probe-settings bg:removedOutside
-        EventBus.Broadcast("library-synced", new { count = 0 });
-        foreach (var target in bars) SayBar(target, client); // after the library: a tile's picture is asked for first
         // undoing a "Delete from Source" un-queues the unsubscribe (a no-op for a plain delete), like the old app — and one
         // Steam already carried out is undone too: subscribed again (else the item comes back while Steam deletes its folder)
         // An item still in the trash: an unsubscribe Steam hadn't done yet stays taken back, since the user asked for the item
@@ -1317,28 +1453,46 @@ public static class AppOps
         // back: blocked again as it was, which keeps auto-import off Steam's leftover folder and has the Undo that brings it
         // back subscribe it. Guard: scripts/test-steam-signin.sh § 2 "an Undo that can't put the item back"
         var resub = new List<string>();
-        var titles = new Dictionary<string, string>();
         foreach (var i in back.Concat(left))
         {
             if (i.WorkshopId is not string wid) continue;
-            titles.TryAdd(wid, i.Title);
             if (unsubscribed.Contains(wid) && !resub.Contains(wid))
             {
                 if (back.Contains(i)) resub.Add(wid); else WorkshopUnsubQueue.Block(wid);
             }
             SteamTodo.DropUnsubscribe(wid); // its unsubscribe still waited in the Steam to-do: nothing to click any more
         }
-        if (resub.Count > 0)
-            _ = Task.Run(async () =>
-            {
-                try
-                {
-                    var msg = await WorkshopDownloader.ResubscribeAsync(resub, SettingsService.Load(), CancellationToken.None, titles);
-                    if (msg != null) EventBus.Broadcast("unsub-progress", new { done = 0, total = 0, currentId = "", finished = true, openedInSteam = resub.Count, message = msg });
-                }
-                catch (Exception e) { Console.WriteLine($"workshop: re-subscribing after undo failed: {e.Message}"); }
-            });
+        SubscribeAgain(resub, back);
         return (back, left, Of(takenKeys));
+    }
+
+    // Wallpapers back in the library, told: `bars`, the playlist bars that got them back; `client`: as Trash's; `followed`: links
+    // of other wallpapers were repaired too
+    private static void TellBack(List<LibraryItem> back, List<string> bars, string? client, bool followed = false)
+    {
+        // a base scene back: its presets play again (the rotation's `skip` flags)
+        if (followed || PresetsOf(back).Count > 0) LiascapePlayerProgram.PushItems();
+        // the cards come back in every open page (the one that undid too: its own read comes back equal).
+        // Guard: probe-settings bg:removedOutside
+        EventBus.Broadcast("library-synced", new { count = 0 });
+        foreach (var target in bars) SayBar(target, client); // after the library: a tile's picture is asked for first
+    }
+
+    // Steam had carried these unsubscribes out: undone too, in the background
+    private static void SubscribeAgain(List<string> ids, List<LibraryItem> back)
+    {
+        if (ids.Count == 0) return;
+        var titles = new Dictionary<string, string>();
+        foreach (var i in back) if (i.WorkshopId is { } wid) titles.TryAdd(wid, i.Title);
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var msg = await WorkshopDownloader.ResubscribeAsync(ids, SettingsService.Load(), CancellationToken.None, titles);
+                if (msg != null) EventBus.Broadcast("unsub-progress", new { done = 0, total = 0, currentId = "", finished = true, openedInSteam = ids.Count, message = msg });
+            }
+            catch (Exception e) { Console.WriteLine($"workshop: re-subscribing after undo failed: {e.Message}"); }
+        });
     }
 
     public static ServerHost.UndoDepthAnswer UndoDepth() { lock (_undoLock) return new(_undo.Count, _undoVersion); }

@@ -5,6 +5,27 @@ export interface AppOpsScenePropsAnswer {
   path?: string;
   props?: ScenePropertiesPropRow[];
 }
+export interface AppOpsTrashKept {
+  batch?: string;
+  source?: string;
+  key?: string;
+  title?: string;
+  reason?: string;
+  gone?: boolean;
+}
+export interface AppOpsTrashRestoreAnswer {
+  restored?: AppOpsTrashRestored[];
+  failed?: AppOpsTrashKept[];
+  undo?: ServerHostUndoDepthAnswer;
+}
+export interface AppOpsTrashRestored {
+  batch?: string;
+  source?: string;
+  key?: string;
+  title?: string;
+  videoPath?: string;
+  waits?: boolean;
+}
 export interface AppSettings {
   noAudio?: boolean;
   disableCache?: boolean;
@@ -288,6 +309,30 @@ export interface LibraryOpsOpAnswer {
 }
 export interface LibraryOpsOpsAnswer {
   ops?: LibraryOpsOpAnswer[];
+}
+export interface LibraryTrashId {
+  batch?: string | null;
+  source?: string | null;
+  key?: string | null;
+}
+export interface LibraryTrashListing {
+  items?: LibraryTrashRow[];
+}
+export interface LibraryTrashRow {
+  batch?: string;
+  source?: string;
+  key?: string;
+  title?: string;
+  deletedAt?: string;
+  isScene?: boolean;
+  videoPath?: string | null;
+  thumbnailPath?: string | null;
+  animatedThumbnailPath?: string | null;
+  filesVersion?: string | null;
+  diskBytes?: number;
+  link?: boolean;
+  blocked?: string | null;
+  note?: string | null;
 }
 export interface LinkImportOpsResolved {
   kind?: string;
@@ -675,6 +720,9 @@ export interface ServerHostTrashAnswer {
 }
 export interface ServerHostTrashReq {
   items?: LibraryItem[];
+}
+export interface ServerHostTrashRestoreReq {
+  items?: LibraryTrashId[] | null;
 }
 export interface ServerHostUndoAnswer {
   ok?: boolean;

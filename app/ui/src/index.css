@@ -2870,6 +2870,34 @@ button.wf-field-x:hover { color: var(--text); background: color-mix(in srgb, var
 .imp-split.open > .imp-more { background: color-mix(in srgb, var(--surface1) 75%, transparent); }
 .imp-split.open .sel-caret { transform: rotate(180deg); }
 
+/* ---- the deleted wallpapers (components/TrashDialog.tsx) ---- */
+/* the playlist modals' stronger fill; a row is its tick, a small picture and its words. The list keeps the height it opened with
+   (--rows; a plain row is 56 px), so the centred dialog never jumps when rows leave; positioned: a leaving row is pinned in it
+   (hooks/usePresence.ts). Guard: probe-hidden trash:* */
+.trash-modal { width: min(560px, 92vw); box-sizing: border-box; padding: 18px 20px; outline: none;
+  background: color-mix(in srgb, var(--bg-mantle) var(--tr-strong), transparent); }
+.trash-modal h2 { margin: 0 0 4px; font-size: 20px; }
+.ck.trash-all { margin: 2px 0 4px; padding: 4px 6px; font-weight: 600; font-size: 13px; cursor: pointer; }
+.trash-sum { margin-left: auto; color: var(--subtext); font-weight: 400; font-size: 12px; font-variant-numeric: tabular-nums; }
+.trash-list { --trash-max: min(50vh, 392px); position: relative; box-sizing: border-box; min-height: min(var(--trash-max), calc(var(--rows) * 56px));
+  max-height: var(--trash-max); overflow-x: hidden; overflow-y: auto; margin: 0 -6px 0 0; padding-right: 6px; }
+.ck.trash-row { box-sizing: border-box; min-height: 56px; margin: 0; padding: 6px; gap: 10px; border-radius: 8px; cursor: pointer; transition: background .12s; }
+.ck.trash-row:hover:not(.off) { background: color-mix(in srgb, var(--surface0) 70%, transparent); }
+.ck.off { cursor: default; }
+.trash-pic { position: relative; flex: none; display: grid; place-items: center; width: 78px; height: 44px; border-radius: 6px; overflow: hidden;
+  color: var(--subtext); background: color-mix(in srgb, var(--bg-crust) 50%, transparent); }
+.trash-pic > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.trash-row.off .trash-pic { opacity: .5; }
+.trash-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.trash-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; }
+.trash-meta { color: var(--subtext); font-size: 12px; font-variant-numeric: tabular-nums; }
+.trash-why { color: var(--subtext); font-size: 12px; line-height: 1.35; overflow-wrap: anywhere; }
+.trash-why.refused { color: var(--warn); }
+.trash-modal .modal-actions { align-items: center; margin-top: 12px; }
+.trash-modal .modal-actions .btn { flex: none; }
+.trash-note { position: relative; flex: 1; min-width: 0; font-size: 12.5px; line-height: 1.35; color: var(--success); overflow-wrap: anywhere; }
+.trash-note .refused { color: var(--warn); }
+
 /* ---- the import dialog (components/ImportDialog.tsx) and the window's drop frame (components/ImportButton.tsx) ---- */
 /* the dialog: the playlist modals' stronger fill; its list scrolls inside the body (a backed-up Workshop folder lists
    hundreds), grouped by kind under a heading tick each; an item the library has, or a scene while scenes can't play, sits

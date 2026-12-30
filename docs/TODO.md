@@ -515,15 +515,21 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       at any point puts the copy back. Waits for the owner: when the trash is emptied, as every replaced copy takes disk
       space until then (the item "The library's trash is never emptied" below).
 - [ ] (owner) The library's trash is never emptied; when should it be? Every deleted wallpaper stays on disk under
-      `library/.trash`, with the staging of any copy a crash cut short: nothing calls `AppOps.PurgeTrash`. The Undo stack
-      is only in memory, so after a restart the app has no way to bring those items back or to free their space.
+      `library/.trash`, with the staging of any copy a crash cut short: nothing calls `AppOps.PurgeTrash`. Settings →
+      Deleted wallpapers shows them with their size and brings them back, but nothing there frees their space.
       Recommended: at the backend's start, delete only batches older than a set number of days (say 30), so neither a crash
-      nor a failed Undo costs files at once. Also needed: a place in the app that shows what is in the trash and restores
-      it after a restart. Purge nothing before the owner has answered: the first purge deletes everything ever deleted.
-      An item whose name another wallpaper took meanwhile can only come back once that one is gone, and not after a
-      restart. Bringing it back under a free name ("wall (1)") needs every place that names a wallpaper by its path to
+      nor a failed Undo costs files at once. Purge nothing before the owner has answered: the first purge deletes
+      everything ever deleted.
+- [ ] A deleted wallpaper whose name another one took, or that was downloaded again, can only come back once that one is
+      gone. Bringing it back under a free name ("wall (1)") needs every place that names a wallpaper by its path to
       tell the two apart first (saved playlists, hidden, recent, the sessions and bars of each screen, the player's
       resume points: `docs/decisions.md` § Library).
+- [ ] When Wallpaper Engine moves to another Steam library, the wallpapers that link to its old Workshop folder disappear from
+      the Library: their `local/<id>` links lead nowhere, and the auto-import makes no new link where an old one is
+      (`LibraryService.SyncWallpaperEngine`). Point them at Steam's folder of today, as a restored one already is
+      (`LibraryTrash.Repoint`). Read in the code, not reproduced.
+- [ ] A deleted saved playlist can't be brought back after a restart: its file is kept in `library/.trash/pl-…`, but only
+      the in-memory Undo reads it, and Settings → Deleted wallpapers lists wallpapers alone.
 - [ ] The rest of the web API under the UI's compile-time check (`scripts/test-backend-api-shapes.sh`: `[ApiShape]` C#
       types → `app/ui/src/api/backend.gen.ts` → `backend.check.ts` / `satisfies` in `client.ts`). Covered: the library,
       playlists, `/current`, settings' own answers (themes, health, autostart, monitors), Browse's results and every

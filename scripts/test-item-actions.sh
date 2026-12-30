@@ -68,8 +68,8 @@
 #         library's file system and on another) and a folder of the library's own: a delete takes the link alone or the whole
 #         folder, Undo brings it back playing, a delete without Undo leaves Steam's folder untouched; one added from the
 #         Wallpaper Engine folder links or copies its whole folder. LibraryStore.ItemDir, DownloadHelper.VideoFolder.
-#         Undo of an item the library got again deletes the trashed folder only when every file of it is in the new one
-#         too, else it stays with its entry, the log says why. LibraryService.NotIn
+#         Undo of an item the library got again puts the old details onto it only when every file of the trashed folder is in
+#         the new one too, else it is still to undo, the log says why; the trashed folder stays either way. LibraryService.NotIn
 #  the bar: a save, a Play or a playlist loaded that names a wallpaper deleted before it leaves it off the bar (All's, a
 #         screen's own), also when both run at once, keeps the rest as sent, and tells the page that sent it too
 #         (playlist-changed naming no client); Undo puts it where the bar had it, or where a list saved since did; a new
@@ -836,8 +836,8 @@ check "…and back with its details once it can" "$(undo) $(details unc) $([ -f 
 # the library got the same item again (the same source) while its old copy was in the trash: the new files stay, with the old details
 trash und; mkdir "$IMP/und"; cp "$IMP/und/../v1/v1.mp4" "$IMP/und/und.mp4"; echo new > "$IMP/und/new.txt"
 jq '.und = {title: "und again", volume: 74, sourceUrl: "import:/src/und.mp4"}' "$IMP/index.json" > "$T/unidx" && mv "$T/unidx" "$IMP/index.json"
-check "Undo of one the library got again: the new folder stays, the old entry's details are back, the old copy is gone" \
-  "$(undo) $(cat "$IMP/und/new.txt") $(details und) $([ -e "$BATCH" ] && echo left)" '[true,1,[],["und.mp4"]] new 64 '
+check "Undo of one the library got again: the new folder stays, the old entry's details are back, the old copy stays in the trash, the step is done" \
+  "$(undo) $(cat "$IMP/und/new.txt") $(details und) $(kept und) $(depth)" "[true,1,[],[\"und.mp4\"]] new 64 kept $D0"
 # …but not when what came back is a link to a file that is gone: the trash has the only files
 trash und; mkdir "$IMP/und"; ln -s "$T/nowhere/und.mp4" "$IMP/und/und.mp4"
 jq '.und = {title: "und", volume: 74, sourceUrl: "import:/src/und.mp4"}' "$IMP/index.json" > "$T/unidx" && mv "$T/unidx" "$IMP/index.json"
@@ -974,8 +974,8 @@ stays "without one of its files"
 echo "more than it was" > "$OWN/videos/more.txt"; stays "with another size of one"
 rm "$OWN/videos/more.txt"; ln -s "$T/nowhere/more.txt" "$OWN/videos/more.txt"; stays "with a dead link for one"
 rm "$OWN/videos/more.txt"; echo more > "$OWN/videos/more.txt"; echo new > "$OWN/new.txt"
-check "sub-folder, the item again with every file: it stays, the trashed one goes" \
-  "$(undo) $(cat "$OWN/new.txt") $(vol workshop $ID) $([ -e "$BATCH" ] && echo left) $(depth)" "[true,1,[],[\"clip.mp4\"]] new 27  $D1"
+check "sub-folder, the item again with every file: it is back with its details, the trashed one stays in the trash" \
+  "$(undo) $(cat "$OWN/new.txt") $(vol workshop $ID) $(is "$(sum "$OLD")" "$WHOLE" whole) $(depth)" "[true,1,[],[\"clip.mp4\"]] new 27 whole $D1"
 postc /library/delete "${MV[sub7]}" > /dev/null
 # added from the Wallpaper Engine folder: the item's own folder is linked, or copied, never the sub-folder
 ID=960000008; nested "$WE/$ID" video sub8; WHOLE=$(sum "$WE/$ID")

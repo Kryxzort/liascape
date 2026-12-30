@@ -2,7 +2,7 @@ import { create } from "zustand";
 import {
   steamPageUrl, api, ApiError, type Source, type Wallpaper, type Theme, type LibraryItem, type PlaylistSettings, type WorkshopFilter, type SteamTodo,
   type LibraryOp, type CacheCleared, type WsList, type WsListSort, type FavoritesState, type LinkTarget,
-  type UndoDepth, type HiddenState, type HiddenEntry, type HiddenScope, type HideEntry, type ScreenView, type ScreensView, type BrowseLine, type BrowseSort,
+  type UndoDepth, type TrashId, type HiddenState, type HiddenEntry, type HiddenScope, type HideEntry, type ScreenView, type ScreensView, type BrowseLine, type BrowseSort,
 } from "../api/client";
 import { FIRST_MS, HOLD_MS, drain, frontier, holding, landed, newStream, pending, stoppedShort, unplaced, wantsPage, type MergeMode, type Stream } from "./browseMerge";
 import {
@@ -462,6 +462,7 @@ interface State {
   itemChangedByBackend(path: string, partial: Partial<LibraryItem>): void;
   trashItems(items: LibraryItem[]): Promise<LibraryItem[]>; // the ones that went
   undo(): Promise<void>;
+  restoreTrashed(ids: TrashId[]): ReturnType<typeof api.restoreTrashed>; // deleted wallpapers picked in Settings → Housekeeping
   setLibQuery(q: string): void; setLibSort(i: number): void;
   // playlist
   inPlaylist(path: string): boolean; toggleInPlaylist(path: string): void; removeFromPlaylist(path: string): void;
@@ -1545,6 +1546,19 @@ export const useStore = create<State>((set, get) => ({
     set(cardsBack(get, r.paths ?? [], r.undo));
     rereadLibrary(get);
     await get().syncPlaylist();
+  },
+  // the bars' own unsaved edits go out first, as before an Undo: saved after it, they would be without what came back. What the
+  // answer says is the dialog's to show (components/TrashDialog.tsx); a failed request throws to it
+  async restoreTrashed(ids) {
+    await bars.saved();
+    const r = await api.restoreTrashed(ids);
+    set(undoOf(r.undo));
+    if (r.restored.length) {
+      unsubAsked.clear(); // as undo
+      rereadLibrary(get);
+      await get().syncPlaylist();
+    }
+    return r;
   },
   setLibQuery(q) { set({ libQuery: q }); },
   setLibSort(i) { set({ libSort: i }); LS.set("libSort", i); },

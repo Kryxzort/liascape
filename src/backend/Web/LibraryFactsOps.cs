@@ -259,7 +259,7 @@ public static class LibraryFactsOps
 
     // The bytes of the regular files under `root`, never through a symbolic link (FileAttributes.ReparsePoint on Unix), each
     // (device, inode) of a hard-linked file once. null = `root` couldn't be read.
-    private static long? BytesUnder(string root)
+    internal static long? BytesUnder(string root)
     {
         long total = 0;
         var seen = new HashSet<(uint, uint, ulong)>();
@@ -307,6 +307,9 @@ public static class LibraryFactsOps
         return new Stat((mode & 0xF000) == 0x8000, BitConverter.ToUInt32(b, 16), BitConverter.ToUInt32(b, 136), BitConverter.ToUInt32(b, 140),
             BitConverter.ToUInt64(b, 32), (long)BitConverter.ToUInt64(b, 40));
     }
+
+    // the file's, folder's or link's own inode number (a rename keeps it); null = not known here
+    internal static ulong? InodeOf(string path) => StatOf(path)?.Ino;
 
     // When the file, folder or link itself was made (unix ms; never its target's); null = not known here.
     // statx's btime is its s64 seconds @80 and u32 nanoseconds @88.

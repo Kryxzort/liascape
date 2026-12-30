@@ -104,6 +104,7 @@ public static class ServerHost
 
         MapEndpoints(app);
 
+        LibraryTrash.Mend(); // before a page's library read or a background pass gives a wallpaper whose restore was cut short a new entry
         PendingImports.Load(); // before a page can list the library: what an import cut off left half-made isn't in it
         app.Start();
         var port = apiPort;
@@ -809,6 +810,21 @@ public static class ServerHost
             return Results.Json(new TrashAnswer(batch, NotRemoved(failed), AppOps.UndoDepth()));
         });
         app.MapPost("/library/undo", (HttpRequest req) => { var u = AppOps.Undo(ClientOf(req)); return Results.Json(new UndoAnswer(u.Ok, u.Count, u.Title, u.Message, u.Kind, u.Paths ?? [], (u.Failed ?? []).Select(f => new NotRestoredAnswer(f.Item.VideoPath, f.Item.Title, f.NameTaken)).ToList(), AppOps.UndoDepth())); });
+        // the deleted wallpapers on disk, newest first, and the picked ones back (Helpers/LibraryTrash.cs, AppOps.RestoreTrashed).
+        // Each is named by its batch, source and folder, never by a path; one that names anything else → 400, nothing restored.
+        // Guard: scripts/test-trash-view.sh
+        // A trash that can't be read is a 500, never an empty one: the page would say nothing is deleted.
+        app.MapGet("/library/trash", () =>
+        {
+            try { return Results.Json(new LibraryTrash.Listing(LibraryTrash.List())); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                Console.Error.WriteLine($"library: the trash can't be read: {e.Message}");
+                return Results.Json(new { error = "the deleted wallpapers can't be read" }, statusCode: 500);
+            }
+        });
+        app.MapPost("/library/trash/restore", (TrashRestoreReq r, HttpRequest req) => r.Items is { Count: > 0 } ids && ids.All(LibraryTrash.Valid)
+            ? Results.Json(AppOps.RestoreTrashed(ids, ClientOf(req))) : Results.BadRequest(new { error = "items: name deleted wallpapers by batch, source and key" }));
         // ---- hidden cards (a card's right-click → Hide; the Hidden filter row's Unhide): Helpers/HiddenItems.cs ----------
         // GET → {library, browse}; POST {scope, hide: [{key, title, source?, card?}], unhide: [key]} → the new state
         // (broadcast as `hidden-changed`) and `undo`, the Undo stack after it. A Hide goes on that stack like a removal;
@@ -1395,6 +1411,7 @@ public static class ServerHost
     [ApiShape] public record ValueReq(int? Delta, int? Value);
     [ApiShape] public record MuteReq(bool User, bool Value);
     [ApiShape] public record TrashReq(List<LibraryItem> Items);
+    [ApiShape] public record TrashRestoreReq(List<LibraryTrash.Id>? Items);
     [ApiShape] public record WorkshopIdReq(string? WorkshopId, string? Title = null);
     [ApiShape] public record OpenPageReq(string? WorkshopId, string? Watch = null);
     [ApiShape] public record IdsReq(List<string>? Ids);

@@ -29,7 +29,7 @@ machine-wide lock (`scripts/test-lock.sh`, `.claude/rules/testing.md` § One hea
 - The sidebar's crash-mark Clear and "open in your default app" (a stub xdg-open; what /open/media refuses): `bash scripts/test-item-actions.sh`
 - Folder import and watched folders (the scan, link / copy, live pickup, removals; Lively packages, hostile zips; sources never touched): `bash scripts/test-folder-import.sh`
 - Settings' cache clear (per-category sizes, 400s, nothing outside the ticked folders deleted): `bash scripts/test-cache-clear.sh`
-- The hidden cards' file (field-level, atomic, across processes and restarts; Hide's Undo): `bash scripts/test-hidden.sh`; a saved playlist's delete (trash, Undo) and rename, followed by the bar, tray and switcher, and logged for the player: `bash scripts/test-saved-playlists.sh`
+- The hidden cards' file (field-level, atomic, across processes and restarts; Hide's Undo): `bash scripts/test-hidden.sh`; a saved playlist's delete (trash, Undo) and rename, followed by the bar, tray and switcher, and logged for the player: `bash scripts/test-saved-playlists.sh`; deleted wallpapers listed and restored after a restart (a taken name, two processes, an old batch, names outside the trash): `bash scripts/test-trash-view.sh`
 - The shell's dev mode only on Liascape's own Vite, never another server on its port: `bash scripts/test-vite-detect.sh`
 - The nightly motion-off judge fails the run when it can't write a finding down (a stand-in electron, no display): `bash scripts/test-motion-off-judge.sh`
 - The UI matrix's per-cell limit, start-up deadline, whole-run ceiling and lock release (a cell that never answers, an Electron that never opens a page, a stand-alone diagnostic refused; SIGTERM / SIGKILL of a run): `bash scripts/test-matrix-watchdog.sh [--no-build]`
@@ -79,7 +79,7 @@ Path-scoped rules load when you read or edit matching files; open one directly w
 | build, install, flake, PKGBUILD, AppImage, launcher, dev stack | `.claude/rules/build-and-packaging.md` |
 | backend web API, security, WS events, feature health | `.claude/rules/backend/api.md` |
 | settings, sessions, atomic state files | `.claude/rules/backend/state-files.md` |
-| library, index, loudness, scene properties, trash | `.claude/rules/backend/library.md` |
+| library, index, loudness, scene properties, trash | `.claude/rules/backend/library.md`, `library-trash.md` |
 | scrapers, Workshop, Steam sign-in, secrets, downloads | `.claude/rules/backend/sources-steam.md` |
 | C# side of liascape-player; rotation semantics | `.claude/rules/backend/player-adapter.md` |
 | Rust player: core invariants, graph, clocks, event log (every player file) | `.claude/rules/player/core.md` |

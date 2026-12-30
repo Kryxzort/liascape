@@ -58,6 +58,16 @@
 //                    back in its place, with no modal. Shot hidden-undo-fails.png
 //   undo:taken       another item in the library under k1's name when k1's delete is undone: the error modal says so, whole on
 //                    screen; that one gone, Undo brings k1 back. Shot hidden-undo-taken.png
+//   trash:restore    k1 and k2 deleted for real, then Settings → Housekeeping → "Deleted wallpapers" counts them and its dialog
+//                    lists them newest first with a picture, when and how big; k1 ticked and restored: its row fades out through
+//                    in-between opacities, its card and its place on the bar are back, the dialog says so, k2 stays; the top bar's
+//                    Undo then brings k2 alone. Its bg-live fill lets the wallpaper through. Shots hidden-trash-*.png
+//   trash:taken      a wallpaper put in the library under deleted k1's name: its row has no tick and says why, Select all takes
+//                    the other alone; the folder in the library keeps its bytes. Shot hidden-trash-taken.png
+//   trash:empty      the last one restored: the empty list's words come, the row's button says "Nothing deleted" and is off;
+//                    Escape closes the dialog. Motion off (:off): the row and the dialog fade, nothing moves
+//   trash:unread     the deleted wallpapers' list slow, then a 500: the row's button never says "Nothing deleted", it says it is
+//                    reading, then that it couldn't, and a click reads again and shows how many there are
 //   bar:failed       the request itself fails (a 500; no answer): a delete, a delete whose answer comes late with the bar edited
 //                    meanwhile, an unsubscribe, "Unsubscribe without deleting" and an Undo each say so, the first three in the
 //                    item's sidebar too, whose Retry works once the backend does; every card stays, the bar shown and the one saved
@@ -183,6 +193,12 @@ const STUB = `(() => {
       if (window.__trashLate) await new Promise((go) => { window.__trashGo = go; });
       return res({ ...a, failed: its.filter((i) => no.includes(i.title)).map((i) => ({ videoPath: i.videoPath, title: i.title })) });
     })();
+    // the deleted wallpapers' list: __probe_hid_trash "hold" = no answer until __trashRead(), "fail" = a 500
+    if (p === "/library/trash" && m === "GET") {
+      const how = () => localStorage.getItem("__probe_hid_trash");
+      const answer = () => how() === "fail" ? res({ error: "the deleted wallpapers can't be read" }, 500) : f(u, o);
+      return how() === "hold" ? new Promise((go) => { (window.__trashReads ??= []).push(go); }).then(answer) : answer();
+    }
     if (p === "/library/undo-depth") return window.__noDepth ? new Promise(() => {}) : f(u, o).then(late);
     if ((p === "/workshop/unsubscribe" || p === "/workshop/delete-from-source" || p === "/workshop/drain" || p === "/library/trash" || p === "/apply" || p === "/download") && m === "POST") {
       st.calls.push({ p, body: o.body ? JSON.parse(o.body) : null });
@@ -771,6 +787,174 @@ app.whenReady().then(async () => {
         if (held) fs.rmSync(dir, { recursive: true, force: true });
         await undoAll();
       }
+    });
+
+    // Settings → Deleted wallpapers (components/TrashDialog.tsx)
+    const TD = "[data-trash-dialog]";
+    const trashList = async () => (await http("GET", "/library/trash")).json?.items ?? [];
+    // titles deleted through the stack's own backend, one request (one Undo step)
+    const deleteReal = async (...ts) => {
+      const lib = (await http("GET", "/library")).json, items = ts.map((t) => lib.find((x) => x.title === t));
+      if (items.some((x) => !x)) throw new Error(`${ts} not in the library`);
+      return http("POST", "/library/trash", { items });
+    };
+    // whatever a cell left in the trash back in the library
+    const trashBack = async () => { await undoAll(); const items = (await trashList()).map(({ batch, source, key }) => ({ batch, source, key })); if (items.length) await http("POST", "/library/trash/restore", { items }); };
+    const rows = () => js(`[...document.querySelectorAll("${TD} .trash-row:not([data-leaving])")].map((r) => ({ t: r.dataset.title, blocked: "blocked" in r.dataset, off: r.querySelector("input").disabled,
+      on: r.querySelector("input").checked, why: r.querySelector("[data-trash-why]")?.textContent ?? null, meta: r.querySelector(".trash-meta").textContent, pic: !!r.querySelector("img:not([hidden])")?.naturalWidth }))`);
+    const openButton = () => js(`(() => { const b = document.querySelector("[data-trash-open]"); if (!b) return null; const shown = [...b.querySelectorAll(".xfade > :not([data-off])")].map((x) => x.textContent).join("|"); return { n: +b.dataset.trashN, off: b.disabled, shown }; })()`);
+    const openTrash = async (n) => {
+      await tab("Settings");
+      const b = await waitFor(async () => { const x = await openButton(); return x?.n === n ? x : null; }, 5000);
+      if (!b) throw new Error(`Settings' button counts ${J(await openButton())}, want ${n}`);
+      await page(`const b = document.querySelector("[data-trash-open]"); b.scrollIntoView({ block: "center" }); await new Promise((r) => setTimeout(r, 200)); b.click();`);
+      if (!(await waitFor(() => js(`!!document.querySelector("${TD}")`), 3000))) throw new Error("the dialog never opened");
+      await sleep(700); // its zoom over
+      return b;
+    };
+    // a real click on part `sel` of the dialog
+    const inDialog = async (sel) => {
+      const at = await js(`(() => { const e = document.querySelector(${J(`${TD} ${sel}`)}); if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+      if (!at) throw new Error(`no ${sel} in the dialog`);
+      await clickAt(at.x, at.y); await sleep(120);
+    };
+    // `sel` per frame for `ms`: its opacity (its ancestors' too) and where it is
+    const frames = (sel, ms) => js(`new Promise((res) => { const e = document.querySelector(${J(sel)}), out = [], t0 = performance.now(); if (!e) return res(out);
+      const f = () => { if (!e.isConnected) return res(out); let o = 1; for (let x = e; x; x = x.parentElement) o *= +getComputedStyle(x).opacity; const r = e.getBoundingClientRect(); out.push({ o, x: r.x, y: r.y, w: r.width });
+        if (performance.now() - t0 < ${ms}) requestAnimationFrame(f); else res(out); }; f(); })`);
+    const moved = (fs) => Math.max(0, ...["x", "y", "w"].map((k) => { const v = fs.filter((f) => f.o > 0.02).map((f) => f[k]); return v.length ? Math.max(...v) - Math.min(...v) : 0; }));
+
+    await cell("trash:restore", async () => {
+      const v = [], was = (await http("GET", "/playlist/state")).json;
+      const pathOf = ((lib) => (t) => lib.find((x) => x.title === t)?.videoPath)((await http("GET", "/library")).json);
+      try {
+        await http("POST", "/playlist/state", { ...(was ?? {}), videoPaths: ["k1", "k2", "k3"].map(pathOf) });
+        await trashBack();
+        await deleteReal("k1", "k2");
+        await setSettings({ liveWallpaperBehindAllTabs: true });
+        await load();
+        const b = await openTrash(2);
+        if (b.off || b.shown !== "Show 2 wallpapers") v.push(`the button says "${b.shown}", off ${b.off}`);
+        const list = await waitFor(async () => { const r = await rows(); return r.length === 2 && r.every((x) => x.pic) ? r : null; }, 5000) ?? await rows();
+        console.log(`        rows ${J(list)}`);
+        if (J(list.map((r) => r.t).sort()) !== J(["k1", "k2"])) v.push(`the list shows ${J(list.map((r) => r.t))}`);
+        if (list.some((r) => r.blocked || r.off || r.on || !/\d.* · .*(KB|MB|GB|only a link)/.test(r.meta))) v.push(`a row isn't free, or its line isn't a time and a size: ${J(list)}`);
+        if (!list.every((r) => r.pic)) v.push("a row has no picture though its files hold one");
+        const fill = await js(`getComputedStyle(document.querySelector("${TD}")).backgroundColor`);
+        if (!/\/ 0?\.\d|rgba\(.*0?\.\d+\)/.test(fill)) v.push(`over a live wallpaper the dialog's fill is ${fill}, not translucent`);
+        await shot("trash-list");
+        if (!(await js(`document.querySelector("${TD} [data-trash-restore]").disabled`))) v.push("Restore is on with nothing ticked");
+        await inDialog(`.trash-row[data-title="k1"]`);
+        const run = frames(`${TD} .trash-row[data-title="k1"]`, 6000);
+        await inDialog("[data-trash-restore]");
+        await waitFor(async () => (await js(`!!document.querySelector('${TD} .trash-row[data-leaving]')`)), 4000); await shot("trash-leaving");
+        const mid = between((await run).map((f) => f.o), 0.05);
+        if (mid < 2) v.push(`the restored row left through ${mid} in-between opacities`);
+        const note = await waitFor(() => js(`document.querySelector("${TD} [data-trash-note]")?.textContent ?? null`), 4000);
+        if (note !== "k1 is back in your library") v.push(`the dialog says ${J(note)}`);
+        if (J((await rows()).map((r) => r.t)) !== J(["k2"])) v.push(`left in the list: ${J(await rows())}`);
+        if (!(await js(`document.querySelector("${TD}").contains(document.activeElement)`))) v.push("the keyboard left the dialog with the row");
+        await key("Escape");
+        if (!(await waitFor(() => js(`!document.querySelector("${TD}")`), 3000))) v.push("Escape didn't close the dialog");
+        await tab("Library");
+        if (!(await waitFor(async () => (await titles()).includes("k1") && !(await titles()).includes("k2") && J(await barShown()) === J(["k1", "k3"]), 6000))) v.push(`after it: cards ${J(await titles())}, bar ${J(await barShown())}`);
+        const u = await waitFor(undoBtn, 3000);
+        if (!u) v.push("no Undo left for k2");
+        else {
+          await clickAt(u.x, u.y);
+          if (!(await waitFor(async () => (await titles()).includes("k2") && J(await barShown()) === J(["k1", "k2", "k3"]), 8000))) v.push(`the Undo: cards ${J(await titles())}, bar ${J(await barShown())}`);
+          if (!(await waitFor(async () => (await status()) === "Restored: k2", 3000))) v.push(`the Undo says "${await status()}"`);
+        }
+        return v;
+      } finally {
+        await setSettings({ liveWallpaperBehindAllTabs: false });
+        await trashBack();
+        await http("POST", "/playlist/state", was ?? { videoPaths: [] });
+      }
+    });
+
+    await cell("trash:taken", async () => {
+      const v = [], lib = (await http("GET", "/library")).json, pathOf = (t) => lib.find((x) => x.title === t)?.videoPath;
+      const file = pathOf("k1"), dir = path.dirname(file);
+      let held = false;
+      try {
+        await trashBack();
+        const theirs = fs.readFileSync(pathOf("k3"));
+        await deleteReal("k1", "k2");
+        if (fs.existsSync(dir)) return ["k1's folder is still there — proved nothing"];
+        fs.mkdirSync(dir); held = true; fs.writeFileSync(file, theirs);
+        await load(); await openTrash(2);
+        const k1 = (await rows()).find((r) => r.t === "k1");
+        console.log(`        k1's row ${J(k1)}`);
+        if (!k1?.blocked || !k1.off || !/in your library/.test(k1.why ?? "")) v.push(`k1's row doesn't say its name is taken: ${J(k1)}`);
+        await inDialog(".trash-all");
+        const on = (await rows()).filter((r) => r.on).map((r) => r.t);
+        if (J(on) !== J(["k2"])) v.push(`Select all ticked ${J(on)}, want k2`);
+        await shot("trash-taken");
+        await inDialog("[data-trash-restore]");
+        if (!(await waitFor(async () => J((await rows()).map((r) => r.t)) === J(["k1"]), 6000))) v.push(`left: ${J(await rows())}`);
+        if (!fs.readFileSync(file).equals(theirs)) v.push("the wallpaper in the library under k1's name was changed");
+        return v;
+      } finally {
+        if (held) fs.rmSync(dir, { recursive: true, force: true });
+        await trashBack();
+      }
+    });
+
+    for (const [name, on] of [["trash:empty", true], ["trash:empty:off", false]])
+      await cell(name, async () => {
+        const v = [];
+        try {
+          await trashBack();
+          await deleteReal("k1");
+          await setSettings({ morphs: on });
+          await load(); await openTrash(1);
+          await inDialog(`.trash-row[data-title="k1"]`);
+          const run = frames(`${TD} .trash-row`, 6000);
+          await inDialog("[data-trash-restore]");
+          const fr = await run, mid = between(fr.map((f) => f.o), 0.05);
+          if (mid < 2) v.push(`the row left through ${mid} in-between opacities`);
+          if (!on && moved(fr) > 0.5) v.push(`motion off: the leaving row moved ${moved(fr).toFixed(1)} px`);
+          if (!(await waitFor(() => js(`!!document.querySelector('${TD} [data-empty="trash"]')`), 3000))) v.push("no words in the empty list");
+          await sleep(300); await shot(on ? "trash-empty" : "trash-empty-off");
+          const out = frames(TD, 3000);
+          await key("Escape");
+          const of = await out;
+          if (between(of.map((f) => f.o), 0.05) < 2) v.push("the dialog closed without a fade");
+          if (!on && moved(of) > 0.5) v.push(`motion off: the closing dialog moved ${moved(of).toFixed(1)} px`);
+          const b = await waitFor(async () => { const x = await openButton(); return x?.off ? x : null; }, 3000) ?? await openButton();
+          if (!b?.off || b.shown !== "Nothing deleted") v.push(`the button is ${J(b)}, want it off, "Nothing deleted"`);
+          return v;
+        } finally {
+          await setSettings({ morphs: true });
+          await trashBack();
+        }
+      });
+
+    await cell("trash:unread", async () => {
+      const v = [], mode = (m) => js(m ? `localStorage.setItem("__probe_hid_trash", "${m}"); true` : `localStorage.removeItem("__probe_hid_trash"); true`);
+      const says = async (want, off, what) => {
+        const b = await waitFor(async () => { const x = await openButton(); return x?.shown === want ? x : null; }, 4000) ?? await openButton();
+        if (b?.shown !== want || b.off !== off) v.push(`${what}: the button is ${J(b)}, want "${want}", ${off ? "off" : "on"}`);
+      };
+      try {
+        await trashBack();
+        await deleteReal("k1");
+        await mode("hold");
+        await load(); await tab("Settings");
+        if (!(await waitFor(() => js(`(window.__trashReads ?? []).length`), 4000))) return ["the list was never asked for — proved nothing"];
+        await says("Reading…", true, "while the first read is out");
+        await mode("fail");
+        await js(`window.__trashReads.forEach((go) => go()); true`);
+        await says("Unreadable, retry", false, "after a read that failed");
+        await page(`document.querySelector("[data-trash-open]").scrollIntoView({ block: "center" }); await new Promise((r) => setTimeout(r, 1500));`);
+        await shot("trash-unread");
+        await mode(null);
+        await page(`document.querySelector("[data-trash-open]").click();`);
+        await says("Show 1 wallpaper", false, "read again by a click");
+        if (await js(`!!document.querySelector("${TD}")`)) v.push("the click that read again opened the dialog too");
+        return v;
+      } finally { await mode(null); await trashBack(); }
     });
 
     // Browse's Unsubscribe of ws-1 (not in the library as the page knows it: POST /workshop/unsubscribe) and of the library's
