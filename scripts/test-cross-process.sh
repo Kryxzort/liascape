@@ -7,7 +7,8 @@
 # player (no serve.port → nothing to forward to; no player socket → the live push is a no-op).
 # Then a settings.json that can't be read: the CLI's save and a backend's /settings set it aside whole, never over it.
 # And `liascape apply` with the app closed: on every screen, as the app's own; a wallpaper that isn't there: refused before
-# anything changes, by the CLI, /apply and a restore.
+# anything changes, by the CLI, /apply and a restore. A playlist bar, a saved playlist and a screens file that can't be read:
+# set aside the same way.
 #
 # Usage: scripts/test-cross-process.sh [--no-build]
 #   LIASCAPE_KEEP_TMP=1 keeps the temp folder; a failed run keeps only its logs / screenshots and prints where (last line).
@@ -210,6 +211,47 @@ rm "$LI/live/live.mp4"; S0=$(state)
 "$DOTNET" "$DLL" next >"$T/refused.log" 2>&1; rc=$?
 same "…and say so when nothing is, the session kept" "$rc $(grep -c "No wallpaper in the library is there" "$T/refused.log") $(state)" "1 1 $S0"
 rm -rf "$LI" "$T/scenelink"; rm -f "$CF/screens.json" "$CF/playlist_state.json"
+
+# damaged bars: All's bar, a screen's own and a saved playlist that can't be read: empty to a reader, left as they are by it, set
+# aside whole by the next save, named in the feature health; never a word of them told
+rm -f "$CF"/*.bad-*; : > "$T/backend.log"
+PL=$XDG_DATA_HOME/liascape/playlists; mkdir -p "$PL"
+HURT=$(printf '{"VideoPaths":["/p1.mp4"],\n"Name":%s}' "$SECRET")
+printf '{"NoAudio":true,"ShowTrayIcon":false}' > "$SJ"
+for f in "$CF/playlist_state.json" "$CF/playlist_state.s1.json" "$PL/Mine.json" "$PL/Other.json"; do printf '%s' "$HURT" > "$f"; touch -d '1 minute ago' "$f"; done
+bads() { find "$1" -maxdepth 1 -name "$2.bad-*" | sort; }
+why() { api /health/features | jq -r --arg id "$1" '.features[] | select(.id == $id) | .reason'; }
+start_serve
+R=$(api /playlist/state; api "/playlist/state?screen=s1"; api /playlist/load -d '{"name":"Mine"}'); H1=$(why playlist-files); stop_serve; start_serve
+same "a start and a read leave damaged playlists as they are" "$(cat "$CF/playlist_state.json" "$CF/playlist_state.s1.json" "$PL/Mine.json") $(find "$CF" "$PL" -name '*.bad-*' | wc -l)" "$HURT$HURT$HURT 0"
+n=0; for f in playlist_state.json playlist_state.s1.json Mine.json Other.json; do [[ "$H1" == *"$f can't be read (not valid JSON at line 2)"* ]] && n=$((n+1)); done
+same "…each named in the feature health with its fault" "$n" "4"
+for v in 1 2; do for q in "" "?screen=s1"; do api "/playlist/state$q" -o /dev/null -d "{\"videoPaths\":[\"/n$v.mp4\"]}"; done; api /playlist/save -o /dev/null -d "{\"name\":\"Mine\",\"playlist\":{\"videoPaths\":[\"/n$v.mp4\"],\"name\":\"Mine\"}}"; done
+for f in "$CF/playlist_state.json" "$CF/playlist_state.s1.json" "$PL/Mine.json"; do
+  same "two saves of ${f##*/}: saved, the damaged one kept whole, once" "$(jq -c .VideoPaths "$f") $(bads "$(dirname "$f")" "$(basename "$f")" | wc -l) $(cat "$f".bad-*)" "[\"/n2.mp4\"] 1 $HURT"
+done
+same "…the saved playlists' list doesn't show it" "$(api /playlist/names | jq -c .)" '["Mine","Other"]'
+H2=$(why playlist-files); [[ "$H2" == *"set aside as $(basename "$(bads "$CF" playlist_state.json)")"* && "$H2" == *"$(basename "$(bads "$PL" Mine.json)")"* ]] && ok "…named in the feature health" || bad "…the feature health says: $H2"
+rm -f "$CF"/*.bad-* "$PL"/*.bad-* "$PL/Other.json"
+same "…until they are gone" "$(why playlist-files)" ""
+
+# damaged screens: no screens to a reader; the next change (the screen sync's, a Settings one) sets the file aside whole, and a
+# fresh one's new screens take no id a bar beside it has
+printf '{"Screens":[{"Id":"s1","Name":%s}],\n"NextId":2,}' "$SECRET" > "$CF/screens.json"; HURT=$(cat "$CF/screens.json"); touch -d '1 minute ago' "$CF/screens.json"
+api /screens -o /dev/null; H3=$(why screens-file)
+same "a read leaves a damaged screens file as it is" "$(cat "$CF/screens.json") $(bads "$CF" screens.json | wc -l)" "$HURT 0"
+[[ "$H3" == *"screens.json can't be read (not valid JSON at line 1)"* ]] && ok "…named in the feature health" || bad "…the feature health says: $H3"
+for k in focused picked; do C=$(api /screens/all -o "$T/body" -w '%{http_code}' -d "{\"keybinds\":\"$k\"}"); done
+same "two changes: saved, the damaged one kept whole, once" "$C $(jq -c '[.Keybinds, .NextId]' "$CF/screens.json") $(bads "$CF" screens.json | wc -l) $(cat "$CF"/screens.json.bad-*)" "200 [\"picked\",2] 1 $HURT"
+H4=$(why screens-file); [[ "$H4" == *"set aside as $(basename "$(bads "$CF" screens.json)")"* ]] && ok "…named in the feature health" || bad "…the feature health says: $H4"
+stop_serve
+same "no word of a playlist or the screens in the backend's log, its answers or the feature health" "$(cat "$T/backend.log" - <<<"$R$H1$H2$H3$H4" | grep -ciE "s3cret|tokS")" "0"
+# one that can't be set aside refuses the save, the file as it was (a folder that lets nothing in or out)
+rm -f "$CF"/*.bad-*; printf '{bad' > "$CF/playlist_state.json"; touch -d '1 minute ago' "$CF/playlist_state.json"
+start_serve; chmod 500 "$CF"
+C=$(api /playlist/state -o "$T/body" -w '%{http_code}' -d '{"videoPaths":["/n.mp4"]}'); chmod 700 "$CF"; stop_serve
+same "a bar that can't be set aside stays as it is" "$(cat "$CF/playlist_state.json") $(bads "$CF" playlist_state.json | wc -l)" "{bad 0"
+rm -f "$CF/playlist_state.json"
 
 echo "RESULT pass=$pass fail=$fail"
 [ $fail = 0 ]

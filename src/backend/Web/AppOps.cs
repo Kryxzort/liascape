@@ -111,7 +111,8 @@ public static class AppOps
         name ??= PlaylistService.LoadState(listOf == "all" ? "all" : id)?.Name ?? "";
         void MakeOwn()
         {
-            SaveSent(id, _ => new CustomPlaylist { VideoPaths = persistPaths ?? paths, Settings = ps, Name = name }); // as Persist above
+            try { SaveSent(id, _ => new CustomPlaylist { VideoPaths = persistPaths ?? paths, Settings = ps, Name = name }); } // as Persist above
+            catch { }
             ScreensService.Update(f =>
             {
                 if (f.Screens.FirstOrDefault(x => x.Id == id) is not { } sc) return;

@@ -675,7 +675,8 @@ public static class LiascapePlayerSelfTest
         ScreensFileAssertions(fails);
     }
 
-    // a screens.json that doesn't parse (truncated, or a bare `null`) is never written over; a missing one is created.
+    // a screens.json that can't be read (truncated, or a bare `null`) is set aside whole by a change, never by an Update that
+    // changes nothing; a missing one is created.
     // On a private file, never the user's.
     private static void ScreensFileAssertions(List<string> fails)
     {
@@ -686,9 +687,12 @@ public static class LiascapePlayerSelfTest
             foreach (var bad in new[] { "{\"Screens\": [{\"Id\": \"s1\"", "null" })
             {
                 File.WriteAllText(path, bad);
-                try { ScreensService.Update(path, f => f.Picked = "all"); fails.Add($"screens: Update over {bad} didn't throw"); }
-                catch (Exception) { }
-                if (File.ReadAllText(path) != bad) fails.Add($"screens: Update wrote over an unreadable file ({bad})");
+                ScreensService.Update(path, f => f.Picked = "all");
+                if (File.ReadAllText(path) != bad) fails.Add($"screens: an Update that changes nothing wrote over an unreadable file ({bad})");
+                ScreensService.Update(path, f => f.Keybinds = "focused");
+                var aside = Directory.GetFiles(dir.FullName, "screens.json.bad-*");
+                if (aside.Length != 1 || File.ReadAllText(aside[0]) != bad) fails.Add($"screens: Update set {aside.Length} files aside over {bad}");
+                foreach (var a in aside) File.Delete(a);
             }
             File.Delete(path);
             var saved = ScreensService.Update(path, f => f.NextId = 3);

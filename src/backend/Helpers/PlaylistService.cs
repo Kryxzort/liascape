@@ -11,7 +11,8 @@ namespace Liascape.Helpers;
 // The playlist bar (playlist_state.json in the config folder: its items, settings and the name it was saved under) and the
 // playlists saved by name (one <name>.json each in the data folder's playlists/). Written atomically and read with a
 // retried parse (AtomicFile): a read landing mid-save got nothing, and the page showed an empty bar with the default
-// settings. Guard: matrix race:playlistSaveLoad.
+// settings. Guard: matrix race:playlistSaveLoad. A file that can't be read is an empty bar, or no playlist, to a reader; the
+// next save of it sets it aside whole (DamagedFile). Guard: scripts/test-cross-process.sh § damaged bars
 public static class PlaylistService
 {
     private static string BarFile => Path.Combine(AppDirs.Config, "playlist_state.json");
@@ -34,18 +35,19 @@ public static class PlaylistService
 
     // `change` makes the bar's new content from what is saved (null: leave it as it is) → before and after. A name renamed or
     // deleted since the caller read it is saved as what it is now (NameNow), so no page's late save brings the old one back.
-    // The write never throws: the bar follows what plays, and a play doesn't fail on it.
+    // The write doesn't throw: the bar follows what plays, and a play doesn't fail on it. Only over a damaged bar that can't be
+    // set aside is it refused (DamagedFile.KeptException).
     public static (CustomPlaylist? Was, CustomPlaylist? Now) UpdateState(string target, Func<CustomPlaylist?, CustomPlaylist?> change)
     {
         lock (_bars)
         {
             using var _ = FileLock.Hold(StatePath(target));
-            var was = LoadState(target);
+            var (was, fault) = DamagedFile.ReadToWrite<CustomPlaylist>(StatePath(target));
             var now = change(was);
             if (now == null) return (was, null);
             now.Name = NameNow(now.Name);
-            try { Write(StatePath(target), now); }
-            catch { }
+            try { Write(StatePath(target), now, fault); }
+            catch (Exception e) when (e is not DamagedFile.KeptException) { }
             return (was, now);
         }
     }
@@ -83,7 +85,7 @@ public static class PlaylistService
         lock (_edit)
         {
             using var _ = HoldSaved();
-            Write(SavedFile(name), playlist);
+            Write(SavedFile(name), playlist, DamagedFile.ReadToWrite<CustomPlaylist>(SavedFile(name)).Fault, SavedFolder);
             _renamed.Remove(Path.GetFileNameWithoutExtension(SavedFile(name))); // this name is a playlist of its own again
         }
     }
@@ -265,12 +267,28 @@ public static class PlaylistService
         catch { return null; }
     }
 
+    // What feature health says of the bars and the saved playlists that can't be read, or were set aside; null: none
+    public static string? DamageReason()
+    {
+        static bool Bar(string f) => f == "playlist_state.json" || (f.StartsWith("playlist_state.", StringComparison.Ordinal) && f.EndsWith(".json", StringComparison.Ordinal));
+        List<string> files = [];
+        try { files.AddRange(Directory.EnumerateFiles(AppDirs.Config, "playlist_state*.json").Where(f => Bar(Path.GetFileName(f)))); } catch { }
+        try { files.AddRange(Directory.EnumerateFiles(SavedFolder, "*.json")); } catch { }
+        var why = files.Order(StringComparer.Ordinal).Select(f => (Name: Path.GetFileName(f), DamagedFile.Read<CustomPlaylist>(f).Fault)).Where(f => f.Fault != null)
+            .Select(f => $"{f.Name} can't be read ({f.Fault}), so {(Bar(f.Name) ? "that playlist bar shows empty" : "that playlist doesn't load")}: the next change to it sets the file aside").ToList();
+        var aside = DamagedFile.Aside(AppDirs.Config, Bar).Concat(DamagedFile.Aside(SavedFolder, _ => true)).ToList();
+        if (aside.Count > 0) why.Add($"a playlist that couldn't be read was set aside as {string.Join(", ", aside)} and a fresh one started: "
+            + "fix it and put it back under its name up to \".json\" (with Liascape closed) to get the playlist back, or delete it");
+        return why.Count == 0 ? null : string.Join(". ", why);
+    }
+
     // The rotation as every save stores it (PlaylistSettings.NormalizeRotation), in the caller's copy too: a playlist play
-    // applies it live from that copy.
-    private static void Write(string file, CustomPlaylist playlist)
+    // applies it live from that copy. `fault`: why the file there can't be read (DamagedFile.ReadToWrite), set aside first;
+    // `lockOf`: whose lock the caller holds, when it isn't the file's own.
+    private static void Write(string file, CustomPlaylist playlist, string? fault, string? lockOf = null)
     {
         playlist.Settings?.NormalizeRotation();
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-        AtomicFile.WriteAllText(file, JsonSerializer.Serialize(playlist, Indented));
+        AtomicFile.WriteAllText(file, JsonSerializer.Serialize(playlist, Indented), fault == null ? null : () => DamagedFile.SetAside(file, fault, lockOf ?? file));
     }
 }

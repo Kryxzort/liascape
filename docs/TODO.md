@@ -546,10 +546,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       the Library: their `local/<id>` links lead nowhere, and the auto-import makes no new link where an old one is
       (`LibraryService.SyncWallpaperEngine`). Point them at Steam's folder of today, as a restored one already is
       (`LibraryTrash.Repoint`). Read in the code, not reproduced.
-- [ ] A damaged playlist bar or screens file (a power cut, a hand edit's typo), once `settings.json` is set aside whole
-      (`SettingsService.KeepDamaged`): `playlist_state.json` reads as an empty bar, and the next change to it writes over the
-      list; `screens.json` refuses every change to a screen, and an apply on one, until it is deleted by hand, with a JSON error
-      that doesn't name the file. Set both aside the same way and name them in the feature health.
 - [ ] A preset asked to play (Enter, a double-click) while its plain download runs isn't played when its base scene is still on
       its way as the preset lands: its card says it needs the base, with a Retry. "Download and apply" waits for the base
       (`ServerHost.DownloadResultAsync`); the apply joined to a running download (`dlRuns` in `app/ui/src/store/index.ts`)

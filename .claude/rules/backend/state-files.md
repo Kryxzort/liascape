@@ -8,6 +8,7 @@ paths:
   - "src/backend/Helpers/PlaylistMoves.cs"
   - "src/backend/Helpers/AtomicFile.cs"
   - "src/backend/Helpers/FileLock.cs"
+  - "src/backend/Helpers/DamagedFile.cs"
   - "src/backend/Helpers/JsonMerge.cs"
   - "src/backend/Helpers/HiddenItems.cs"
   - "src/backend/Helpers/MissedEdits.cs"
@@ -31,7 +32,7 @@ the hidden cards `~/.local/share/liascape/hidden.json` (`src/backend/Helpers/Hid
 that doesn't parse is never written over, and set aside whole as `hidden.json.bad-<time>` only by the user's own "Start over"
 (`StartOver`, POST `/hidden/start-over`), never by itself as the library index is: someone may hide a card so that others don't see
 it; it is offered only while GET `/hidden`'s error says `damaged`; Guard: `scripts/test-hidden.sh`), the screens `~/.config/liascape/screens.json`
-(`ScreensFile`, written only by `ScreensService.Update`; a file that doesn't parse is never written over).
+(`ScreensFile`, written only by `ScreensService.Update`).
 The CLI, `serve` and the player-side processes all read and write them concurrently, but for the failed imports
 `~/.local/share/liascape/import-failures.json`: `serve`'s alone (`src/backend/Web/ImportFailures.cs`), and the imports still to do, `~/.local/share/liascape/imports/`:
 `serve`'s alone too, append-only (§ Pending imports).
@@ -40,9 +41,14 @@ The CLI, `serve` and the player-side processes all read and write them concurren
 - Every settings write is field-level: `SettingsService.Update(s => s.Field = …)` or `Patch`. `Save` is private; never load, change and save a whole copy (it reverts what another writer saved meanwhile).
 - Compute a step (a volume key's +5) INSIDE the mutate from what's saved, never from an earlier load. Guard: `scripts/test-cross-process.sh`.
 - Write shared files atomically (`AtomicFile.WriteAllText`: temp + rename) and read them with a retried parse (`AtomicFile.ReadJson`). Never write a shared state file in place — a torn read loads C# defaults and the next save writes them back. Guards: matrix `race:settingsSaveLoad`, `race:playlistSaveLoad`, `race:indexSaveLoad`.
-- A `settings.json` that can't be read loads as the defaults; the next save sets it aside whole as `settings.json.bad-<time>` first
-  (`SettingsService.KeepDamaged`), never written over, and the feature health names it. Guard: `scripts/test-cross-process.sh`
-  § damaged settings.
+- A user's file that can't be read (`settings.json`, the playlist bars, the saved playlists, `screens.json`) reads as the
+  defaults and stays as it is; the next save sets it aside whole as `<file>.bad-<time>` (`src/backend/Helpers/DamagedFile.cs`),
+  never writes over it, and the feature health names it. Decide "damaged" in the read the save is made from
+  (`DamagedFile.ReadToWrite`, under the lock, waits out an editor still writing), and hand `SetAside` to `AtomicFile` as
+  `before`: a fresh file that can't be written moves nothing. One that can't be set aside refuses the save.
+- Never put a JSON exception's message about such a file in a log, an answer or the feature health (it quotes the file, which
+  can hold private values): say `DamagedFile.FaultOf`, the kind of fault and its line. A `settings.json` set aside is 0600.
+  Guard for both: `scripts/test-cross-process.sh` § damaged settings, § nothing told, § damaged bars, § damaged screens.
 - Cross-process locking: `FileLock` (`flock` on `<file>.lock`) inside the in-process lock (`PatchLock` for settings).
 - A playlist bar is changed only through `AppOps.EditPlaylistState` / `SavePlaylistState`, a list a page or a Play sent through `SaveSentState` / `SaveSent`, which leave out what was trashed since (`PlaylistService.UpdateState`: read and written under its lock; its name alone: `NameState`). A saved playlist's delete, rename and Undo run whole under `AppOps._playlistOp`; the lock order is at its definition. Guard: `scripts/test-saved-playlists.sh` § late, § races.
 - Accepted limits of the playlist bar:

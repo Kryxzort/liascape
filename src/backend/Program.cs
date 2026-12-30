@@ -281,12 +281,16 @@ sealed class Program
                 if (existing.Add(p)) paths.Add(p);
             return new Liascape.Models.CustomPlaylist { VideoPaths = paths, Settings = state.Settings, Name = state.Name };
         }
-        if (live)
+        try
         {
-            Liascape.Web.AppOps.EditPlaylistState("all", Added);
-            Liascape.Web.EventBus.Broadcast("playlist-changed", new Liascape.Web.Events.PlaylistChanged(null));
+            if (live)
+            {
+                Liascape.Web.AppOps.EditPlaylistState("all", Added);
+                Liascape.Web.EventBus.Broadcast("playlist-changed", new Liascape.Web.Events.PlaylistChanged(null));
+            }
+            else PlaylistService.UpdateState("all", Added);
         }
-        else PlaylistService.UpdateState("all", Added);
+        catch (DamagedFile.KeptException e) { Console.Error.WriteLine($"playlist: the new wallpapers aren't on it: {e.Message}"); } // they are in the library all the same
 
         if (settings.LastSession is { Playlist: true })
             SettingsService.Update(s =>

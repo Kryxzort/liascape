@@ -134,7 +134,7 @@ public static class LiascapePlayerScreens
         try { f = ScreensService.Update(file => connectorOf = Recognise(file, outputs.Select(o => o.Seen))); }
         catch (Exception e)
         {
-            LiascapePlayerClient.Log($"screens: {ScreensService.FilePath} unreadable ({e.Message}) — groups left as they are");
+            LiascapePlayerClient.Log($"screens: not saved ({e.Message}): groups left as they are");
             if (!PutSceneFps(client, st, new ScreensFile(), connectorOf, laid)) _gen = -1;
             return;
         }
