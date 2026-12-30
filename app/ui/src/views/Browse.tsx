@@ -17,7 +17,7 @@ import { EaseNumber } from "../components/EaseNumber";
 import { SwapText } from "../components/SwapText";
 import { useMotion } from "../components/motion";
 import { firstPreview, useHoverOrder, useIdleOrder } from "../components/mediaAssets";
-import { gridCols, gridOwnsKey, keepCardInView, revealCard, stepIndex } from "../hooks/gridKeys";
+import { dialogUp, gridCols, gridOwnsKey, keepCardInView, revealCard, stepIndex } from "../hooks/gridKeys";
 import { useSmoothScroll } from "../hooks/useSmoothScroll";
 import { useGridFit } from "../hooks/useGridFit";
 import { useKeptScroll } from "../hooks/useKeptScroll";
@@ -256,7 +256,7 @@ export const Browse = memo(function Browse({ onShowInLibrary }: { onShowInLibrar
   // card (its library copy if it has one), Escape closes the sidebar + clears the selection.
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === "a" && !typing()) { e.preventDefault(); setSel(new Set(sorted.map((w) => w.pageUrl))); return; }
+      if ((e.ctrlKey || e.metaKey) && e.key === "a" && !typing()) { e.preventDefault(); if (!dialogUp()) setSel(new Set(sorted.map((w) => w.pageUrl))); return; }
       if (!gridOwnsKey(e)) return;
       if (e.key === "Escape") { if (browseFocus || sel.size) { focusBrowse(null); setSel(new Set()); } return; }
       if (e.key === "Enter") { if (focusedW && downloads[focusedW.pageUrl] === undefined) { e.preventDefault(); dlApply(focusedW); } return; }

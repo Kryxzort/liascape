@@ -12,7 +12,7 @@ import { useSideMotion } from "../hooks/useSideMotion";
 import { ItemSide } from "../components/ItemSide";
 import { useRemoval } from "../components/itemRemoval";
 import { useMotion } from "../components/motion";
-import { gridCols, gridOwnsKey, keepCardInView, revealCard, stepIndex } from "../hooks/gridKeys";
+import { dialogUp, gridCols, gridOwnsKey, keepCardInView, revealCard, stepIndex } from "../hooks/gridKeys";
 import { useSmoothScroll } from "../hooks/useSmoothScroll";
 import { useGridFit } from "../hooks/useGridFit";
 import { useTravelToPlaying } from "../hooks/travelToPlaying";
@@ -259,8 +259,8 @@ export const Library = memo(function Library({ onShowInBrowse }: { onShowInBrows
     const h = (e: KeyboardEvent) => {
       // the welcome stands in the grid's place: no key reaches cards the user can't see
       if (welcomeWanted) return;
-      if ((e.ctrlKey || e.metaKey) && e.key === "a" && !typing()) { e.preventDefault(); setSel(new Set(filtered.map((i) => i.videoPath))); return; }
-      if (e.key === "Delete" && sel.size && !typing() && !document.querySelector(".modal-backdrop")) { doTrash([...sel].map((p) => byPath[p]).filter(Boolean)); return; }
+      if ((e.ctrlKey || e.metaKey) && e.key === "a" && !typing()) { e.preventDefault(); if (!dialogUp()) setSel(new Set(filtered.map((i) => i.videoPath))); return; }
+      if (e.key === "Delete" && sel.size && !typing() && !dialogUp()) { doTrash([...sel].map((p) => byPath[p]).filter(Boolean)); return; }
       if (!gridOwnsKey(e)) return;
       if (e.key === "Escape") { if (libFocus || sel.size) { focusLib(null); setSel(new Set()); } return; }
       if (e.key === "Enter") { if (libFocus && byPath[libFocus]) { e.preventDefault(); applyItem(libFocus); } return; }

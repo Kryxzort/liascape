@@ -28,6 +28,7 @@
 //   look:shot         1920×1080 screenshots of a box mid-drag: <LIASCAPE_OUT>/select-{lib,br}-middrag.png
 //   lib:selWords      the Library's line counts the selection ("2 selected: 2 videos") until it is emptied or the Library is left;
 //                     Hide's own words, which empty it, stay their 5 s and the count doesn't come back after them
+//   lib:dialogKeys    Ctrl+A with Playlist settings open selects no card behind it; closed, it selects them all
 //   lib:pressHover    a press beside a card dragged onto it hovers no card until it is released, with or without a box
 //   perf:drag         a sweep over ~170 cards: no layout forced from script, the selection set at most once a frame, only the
 //                     cards whose selection flipped re-render (React's commit hook counts components that ran), and the status
@@ -662,6 +663,21 @@ app.whenReady().then(async () => {
         if (end !== base) v.push(`after Hide's 5 s the line says ${J(end)}, want ${J(base)}`);
         console.log(`        base ${J(base)} | after Hide ${J(got)} | then ${J(end)}`);
       } finally { await post("/library/undo"); await sleep(600); }
+      return v;
+    });
+    cell("lib:dialogKeys", async () => {
+      const v = [];
+      await LIB.enter(); await reset();
+      const all = async () => { send({ type: "keyDown", keyCode: "A", modifiers: ["control"] }); send({ type: "keyUp", keyCode: "A", modifiers: ["control"] }); await sleep(400); return sel(); };
+      const click = (s) => js(`(() => { const b = document.querySelector(${J(s)}); b?.focus(); b?.click(); return !!b; })()`);
+      if (!(await click('.playlist-bar-head [title="Playlist settings"]'))) return ["no Playlist settings button"];
+      await sleep(500);
+      if (!(await js(`!!document.querySelector(".pl-modal")`))) return ["Playlist settings never opened — proved nothing"];
+      const n = (await all()).length; if (n) v.push(`Ctrl+A in the dialog selected ${n} cards behind it`);
+      await click(".pl-modal .modal-actions .btn"); await sleep(1200);
+      const got = await all(), cards = (await geo()).cards.map((c) => c.id);
+      if (!cards.length || !same(got, cards)) v.push(`closed, Ctrl+A selects ${got.length} of the grid's ${cards.length} cards`);
+      await reset();
       return v;
     });
     // A press beside a card, dragged onto it: the card takes no hover while the button is held (components/cardHover.ts), short of
