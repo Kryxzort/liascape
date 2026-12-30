@@ -630,7 +630,7 @@ export const api = {
   random: (screen?: string) => jpost("/random", screen ? { screen } : {}),
   pause: () => jpost("/pause"),
   // API: `all` = what All plays (= `path`), `screens` = each screen with its own wallpaper → what it shows
-  current: () => jget<{ path: string | null; all?: string | null; screens?: Record<string, string | null>; sceneId: string | null; playing: boolean; timed: boolean; position: number | null; keep?: boolean; paused?: boolean; scenesBlocked?: string | null; vramHold?: string | null }>("/current"),
+  current: () => jget<{ path: string | null; all?: string | null; screens?: Record<string, string | null>; sceneId: string | null; playing: boolean; timed: boolean; position: number | null; keep?: boolean; keeps?: Record<string, boolean>; paused?: boolean; scenesBlocked?: string | null; vramHold?: string | null }>("/current"),
   // API: the screens Liascape has seen, in the carousel's order (Web/ScreenOps.cs); WS screens-changed sends it again
   screens: () => jget<ScreensView>("/screens"),
   // one screen's own fields (`follow: true`: back to All's wallpaper), and the rules on All

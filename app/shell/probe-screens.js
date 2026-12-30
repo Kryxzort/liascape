@@ -43,6 +43,9 @@
 //   screens:status:perScreen  the line names each screen and what it shows, "All · …" while every one follows; whole in its tooltip;
 //                          the head's controls and height stay put whatever it says. On All the card and the tile marked are
 //                          what the followers play, none once every screen has its own; Stop stops them then too
+//   screens:status:loopOwn    toggle-loop-current on a screen's own playlist marks that screen's part of the line and its item's
+//                          sidebar, never All's: after a reload, with one screen left, until it is let go or something else plays there
+//   screens:status:loopAll    the same on All while a screen has its own playlist: All's is marked, never that screen's
 //   screens:pop:open       the chip opens its screen's settings under it, focus in them, Tab going round inside, no key reaching the
 //                          carousel; Escape closes an open list first, then them (focus back on the chip); a click beside closes them
 //                          and nothing else
@@ -716,6 +719,62 @@ app.whenReady().then(async () => {
       for (const b of seen) if (b.xs !== a.xs || b.h !== a.h) v.push(`it says ${J(b.line)}: the head's controls ${a.xs} → ${b.xs}, height ${a.h} → ${b.h}`);
       return v;
     });
+
+    // toggle-loop-current holds one rotation: All's, or a screen's own. `own`: which of the two is held here, the first screen
+    // playing [k2 k3] of its own and the other All's [k1 k2 k3]. The words on the line, then each screen's part of it and the
+    // sidebar's chip on what the selected screen plays: at once, after a reload, with one screen left, and after it is let go
+    const loopCell = (own) => async () => {
+      const v = [], { s1, s2 } = await bars(), LOOP = ", looping this one (toggle-loop-current)";
+      const line = async () => (await bar()).line, words = () => js(`return document.querySelector(".playlist-bar-head [data-st=status]:not(.out)")?.textContent ?? null`);
+      const loop = async () => (await http("POST", "/action", { name: "toggle-loop-current", screen: own ? s1.name : "all" })).status;
+      const two = (held) => `${s1.name} · k2${held && own ? LOOP : ""} · ${s2.name} · k1${held && !own ? LOOP : ""}`;
+      const lineIs = async (want, when) => { if (!(await waitFor(async () => (await line()) === want, 9000, 100))) v.push(`${when}: the line says ${J(await line())} (want ${J(want)})`); };
+      // the sidebar on `t`, opened if it isn't: whether it says it loops
+      const chip = async (t) => {
+        const title = () => js(`return document.querySelector(".side-panel:not(.closing) .side-head h2")?.textContent.trim() ?? null`);
+        if ((await title()) !== t) await js(`const e = ${cardSel(t)}, r = e.getBoundingClientRect(); e.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2 }));`);
+        if (!(await waitFor(async () => (await title()) === t, 3000, 50))) throw new Error(`no sidebar on ${t}: ${J(await title())}`);
+        await sleep(300);
+        return js(`return !!document.querySelector(".side-panel:not(.closing) [data-side-looping]")`);
+      };
+      const chipIs = async (id, t, want, when) => { await pick(id); const c = await chip(t); if (c !== want) v.push(`${when}: ${t}'s sidebar ${c ? "says it loops" : "doesn't say it loops"}`); };
+      const chips = async (held, when) => { await chipIs(s1.id, "k2", held && own, `${when}, ${s1.name} selected`); await chipIs("all", "k1", held && !own, `${when}, All selected`); };
+      const a = await http("POST", "/playlist/play", { paths: ["k1", "k2", "k3"].map(pathOf) }); await settled();
+      const p = await http("POST", "/playlist/play", { paths: ["k2", "k3"].map(pathOf), screen: s1.id });
+      if (a.status !== 200 || p.status !== 200 || !(await waitFor(async () => (await line()) === two(false), 9000, 100))) return [`the two playlists: ${a.status} ${p.status}, the line says ${J(await line())} (want ${J(two(false))}): proved nothing`];
+      let held = false;
+      try {
+        const st = await loop(); if (st !== 200) return [`toggle-loop-current: ${st}`];
+        held = true;
+        if (!(await waitFor(async () => /^Looping /.test((await words()) ?? ""), 4000, 50))) return [`the page never said it loops (${J(await words())}): proved nothing`];
+        await lineIs(two(true), "held");
+        await chips(true, "held");
+        await shot(`status-loop-${own ? "own" : "all"}`, 900);
+        await load();
+        await lineIs(two(true), "after a reload");
+        await chips(true, "after a reload");
+        await unplug("VIRTUAL-2");
+        if (!(await waitFor(async () => (await car())?.n === 1, 5000))) return [...v, `one screen left: still ${J(await car())}`];
+        const one = await waitFor(async () => { const l = await line(); return l && /k2/.test(l) && !l.includes(" · k1") ? l : null; }, 5000, 100);
+        if (!one || one.includes(LOOP) !== own) v.push(`one screen left: the line says ${J(one ?? await line())} (want it ${own ? "" : "not "}looping)`);
+        if ((await chip("k2")) !== own) v.push(`one screen left: k2's sidebar ${own ? "doesn't say" : "says"} it loops`);
+        await plug("VIRTUAL-2");
+        if (!(await waitFor(async () => (await car())?.n === 3, 5000))) return [...v, `plugged back: ${J(await car())}`];
+        await lineIs(two(true), "plugged back");
+        await loop(); held = false;
+        await lineIs(two(false), "let go");
+        await chips(false, "let go");
+        // a Play where it is held ends it (PlayerProgram.LoadNow)
+        await loop(); held = true; await lineIs(two(true), "held again");
+        await pick(own ? s1.id : "all");
+        await clickAt(cardSel("k4"));
+        await lineIs(own ? `${s1.name} · k4 · ${s2.name} · k1` : "All · k4", "k4 applied there");
+        held = false;
+      } finally { await plug("VIRTUAL-2"); if (held) await loop(); await http("POST", "/apply", { path: pathOf("k1") }); }
+      return v;
+    };
+    await cell("screens:status:loopOwn", loopCell(true));
+    await cell("screens:status:loopAll", loopCell(false));
 
     await cell("screens:bar:look", async () => {
       const v = [];

@@ -332,8 +332,9 @@ interface State {
   openOnSteam(workshopId: string, watch?: "favorite"): Promise<void>;
   // shared
   themes: Theme[]; theme: Theme | null; settings: Record<string, unknown> | null; playingPath: string | null;
-  // `liascape toggle-loop-current`: the rotation holds what plays (the player's prog:main.keep; /current.keep, WS toggle-loop-current)
-  keepCurrent: boolean; setKeepCurrent: (k: boolean) => void;
+  // `liascape toggle-loop-current`: the rotation holds what plays, by target: "all", or a screen with its own playlist (the
+  // player's `keep` on prog:main and prog:<id>; /current's keep and keeps, WS toggle-loop-current)
+  kept: Record<string, boolean>; setKept: (target: string, k: boolean) => void;
   // a Play / play-from pressed and its wallpaper not on screen yet: the bar's Play button shows it at once (PlaylistBar)
   playStarting: boolean;
   playStartingOn: string; // …and where: "all" or the screen's id it was pressed for
@@ -602,7 +603,7 @@ async function startPlay(get: () => State, set: (p: Partial<State>) => void, tar
     refused(r.message); return;
   }
   covers();
-  if (target === "all") set({ keepCurrent: false }); // a Play starts the rotation: toggle-loop-current's keep ends (LiascapePlayerProgram.LoadNow)
+  set({ kept: unkept(get().kept, target) }); // also when a newer apply is on its way (tookOver waits for that one)
   if (mine === applies) tookOver(get, set, target);
   await markPlayingAfterPlay(get, set, target, seen);
 }
@@ -611,8 +612,10 @@ async function startPlay(get: () => State, set: (p: Partial<State>) => void, tar
 function tookOver(get: () => State, set: (p: Partial<State>) => void, target: string, by = get().playingBy) {
   const sv = get().screens;
   const screens = sv && { ...sv, screens: sv.screens.map((x) => target === "all" ? { ...x, follows: true } : x.id === target ? { ...x, follows: false } : x) };
-  set({ screens, ...playingPatch({ screens, picked: get().picked }, by) });
+  set({ screens, kept: unkept(get().kept, target), ...playingPatch({ screens, picked: get().picked }, by) });
 }
+// a Play or an apply ends toggle-loop-current's keep where it lands (PlayerProgram.LoadNow); on All, every screen's: they come back
+const unkept = (kept: Record<string, boolean>, target: string) => (target === "all" ? {} : { ...kept, [target]: false });
 // After a Play / play-from: the UI never guesses what plays (under Shuffle it's the player's pick, not item 1; under Resume it
 // may be what already plays). The player's `program.current` → `wallpaper-changed` says, when B starts; if none came yet, ask
 // /current for the Play that switches nothing — unless the event lands meanwhile: it is newer than this answer can be.
@@ -939,7 +942,7 @@ export const useStore = create<State>((set, get) => ({
     return get().steamCoolUntil > 0;
   },
   subProgress: {}, wsStateTick: 0,
-  themes: [], theme: null, settings: null, playingPath: null, keepCurrent: false, playStarting: false, playStartingOn: "all", scenesBlocked: null, vramHold: null, wallpaperPaused: false, status: "", statusPlaying: true, notices: {}, downloadFailed: {}, failNoted: {}, screens: null, selected: "all", picked: "all", playingBy: {}, error: null, importAt: null,
+  themes: [], theme: null, settings: null, playingPath: null, kept: {}, playStarting: false, playStartingOn: "all", scenesBlocked: null, vramHold: null, wallpaperPaused: false, status: "", statusPlaying: true, notices: {}, downloadFailed: {}, failNoted: {}, screens: null, selected: "all", picked: "all", playingBy: {}, error: null, importAt: null,
   libFocus: null, libPick: 0, welcomeOpen: false, nav: null, browseFocus: null, previewPref: { library: null, browse: null }, appActive: true,
 
   // The backend may be unreachable right now: restarting (`dotnet watch` on a source change — whose HMR update re-runs
@@ -1867,7 +1870,7 @@ export const useStore = create<State>((set, get) => ({
     const s = { ...(get().settings ?? {}), theme: name };
     set({ settings: s }); api.saveSettings(s).catch(() => {});
   },
-  setKeepCurrent(k) { set({ keepCurrent: k }); get().refreshPlayingStatus(); },
+  setKept(target, k) { set({ kept: { ...get().kept, [target]: k } }); get().refreshPlayingStatus(); },
   setScenesBlocked(r) { set({ scenesBlocked: r }); },
   setVramHold(m) {
     holdEvents++;
@@ -1912,6 +1915,9 @@ export const useStore = create<State>((set, get) => ({
     // what each screen with its own wallpaper shows: the view is computed from the player's own state when sent
     const by = { ...get().playingBy };
     const newer = !read || read.playing;
+    // (one back on All has no rotation of its own left to hold)
+    const own = new Set(v.screens.filter((x) => !x.follows).map((x) => x.id));
+    set({ kept: Object.fromEntries(Object.entries(get().kept).filter(([id]) => id === "all" || own.has(id))) });
     for (const x of v.screens) if (x.connected && !x.follows && (newer || !(x.id in by))) by[x.id] = x.playing;
     // All's is null in a page read while no screen followed it: a screen back on All has it again, with no wallpaper-changed
     if (newer) by.all ??= v.allPlaying;
@@ -2112,7 +2118,7 @@ function buildPlayingStatus(get: () => State): string {
 function screensLineOf(st: State, used: ScreenView[]): string {
   const part = (who: string, target: string) => {
     const p = st.playingBy[target];
-    return `${who} · ${p ? titleOf(st, p) : "nothing"}${p && target === "all" && st.keepCurrent ? LOOPING : ""}`;
+    return `${who} · ${p ? titleOf(st, p) : "nothing"}${p && st.kept[target] ? LOOPING : ""}`;
   };
   if (used.every((x) => x.follows)) return st.playingBy.all ? part("All", "all") : "";
   const on = used.map((x) => effectiveTarget(st.screens, x.id));
@@ -2142,7 +2148,7 @@ function playingLineOf(st: State): string {
         + (sepScenes ? `, scenes after ${fmtInterval(scenesAfter)}` : "")
       : `${pl.length} wallpapers, every ${fmtInterval(interval)}`;
     if (shuffle) desc += " (shuffled)";
-    if (st.keepCurrent) desc += LOOPING;
+    if (keptShown(st)) desc += LOOPING;
     if (cur) desc += ` → ${cur}`;
     parts.push(desc);
   } else if (cur) {
@@ -2340,6 +2346,11 @@ function playingPatch(st: Pick<State, "screens" | "picked">, by: Record<string, 
   const selected = selectionOf(st.screens, st.picked);
   return { selected, playingBy: by, playingPath: playingBy(st.screens, by, effectiveTarget(st.screens, selected)) };
 }
+// toggle-loop-current's keep, where the selection plays: All's rotation and each screen's own hold on their own.
+// Guard: probe-screens screens:status:loopOwn, screens:status:loopAll
+export const keptShown = (s: Pick<State, "screens" | "selected" | "kept">) => !!s.kept[effectiveTarget(s.screens, s.selected)];
+// API: /current's `keep` (All's) and `keeps` (each screen with its own wallpaper)
+const keptBy = (cur: { keep?: boolean; keeps?: Record<string, boolean> } | null | undefined): Record<string, boolean> => ({ ...(cur?.keeps ?? {}), all: !!cur?.keep });
 // API: /current's `all` (= `path`) and `screens` (each screen with its own wallpaper)
 const byTarget = (cur: { path: string | null; all?: string | null; screens?: Record<string, string | null> } | null | undefined): Record<string, string | null> =>
   ({ ...(cur?.screens ?? {}), all: cur?.all !== undefined ? cur.all : cur?.path ?? null });
@@ -2414,7 +2425,7 @@ async function readBackend(set: Setter, get: () => State): Promise<boolean> {
   // line names
   const playing = Promise.all([r(curQ.reply), r(screensRead, false), r(barRead), cards]).then(([cur, screens, bar]) => land(() => {
     const by = cur && curQ.fresh() ? byTarget(cur.v) : null;
-    if (cur) set({ keepCurrent: !!cur.v?.keep, scenesBlocked: cur.v?.scenesBlocked ?? null, ...(by ? { playingBy: by } : {}), ...(curQ.holdFresh() ? { vramHold: cur.v?.vramHold ?? null } : {}) });
+    if (cur) set({ kept: keptBy(cur.v), scenesBlocked: cur.v?.scenesBlocked ?? null, ...(by ? { playingBy: by } : {}), ...(curQ.holdFresh() ? { vramHold: cur.v?.vramHold ?? null } : {}) });
     // the screens only when their read succeeded; the ring of every selection from /current.screens, not only from events.
     // Guard: probe-screens screens:ring:reload
     if (screens && sGen === screensEvents) get().setScreens(screens.v, { playing: curQ.fresh() });
@@ -2470,6 +2481,6 @@ async function rereadPlaying(set: Setter, get: () => State) {
   const cur = await q.reply.catch(() => null);
   if (!cur || !q.fresh()) return;
   const playingLine = get().status === "" || get().status === buildPlayingStatus(get);
-  set({ ...playingPatch(get(), byTarget(cur)), keepCurrent: !!cur.keep, scenesBlocked: cur.scenesBlocked ?? null, ...(q.holdFresh() ? { vramHold: cur.vramHold ?? null } : {}) });
+  set({ ...playingPatch(get(), byTarget(cur)), kept: keptBy(cur), scenesBlocked: cur.scenesBlocked ?? null, ...(q.holdFresh() ? { vramHold: cur.vramHold ?? null } : {}) });
   if (playingLine) get().refreshPlayingStatus();
 }

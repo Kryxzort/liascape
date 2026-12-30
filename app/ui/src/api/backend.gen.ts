@@ -658,6 +658,7 @@ export interface ServerHostCurrentAnswer {
   timed?: boolean;
   position?: number | null;
   keep?: boolean;
+  keeps?: Record<string, boolean>;
   paused?: boolean;
   scenesBlocked?: string | null;
   vramHold?: string | null;

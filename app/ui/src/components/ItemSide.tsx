@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import { Clock, ExternalLink, Monitor, Shield, AudioLines, Trash2, CloudOff, CloudDownload, Download, AlertTriangle, SlidersHorizontal,
   Repeat, Unplug, FileWarning, Library as LibraryIcon, Play, X, Info, User, Eye, EyeOff, LoaderCircle } from "lucide-react";
 import { api, media, still, thumb, anim as animUrl, steamPageUrl, workshopStub, CARD_STILL_W, type LibraryItem, type OneOffRoute, type Wallpaper } from "../api/client";
-import { DOWNLOAD_INCOMPLETE, failKeyOf, redownloadAction, sourceOf, unplayableReasonOf, usedScreens, useStore } from "../store";
+import { DOWNLOAD_INCOMPLETE, failKeyOf, keptShown, redownloadAction, sourceOf, unplayableReasonOf, usedScreens, useStore } from "../store";
 import { levelOf, rank, type Level } from "../settingsLevel";
 import { SideHeadTools, SideMedia, SideSection } from "./SidePanel";
 import { FolderFlap } from "./icons";
@@ -100,7 +100,7 @@ export function ItemSide({ tab, w, lib, libTargets, hide, clearSel, onRemoved, o
   const globalVolume = useStore((s) => (s.settings?.volume as number) ?? 100);
   const globalSpeed = useStore((s) => (s.settings?.speed as number) ?? 1);
   const playing = useStore((s) => !!lib && s.playingPath === lib.videoPath);
-  const keepCurrent = useStore((s) => s.keepCurrent);
+  const looping = useStore(keptShown);
   const applyItem = useStore((s) => s.applyItem);
   const openExternal = useStore((s) => s.openExternal);
   const patchItem = useStore((s) => s.patchLibraryItem);
@@ -536,14 +536,14 @@ export function ItemSide({ tab, w, lib, libTargets, hide, clearSel, onRemoved, o
       )}
       <SideMedia id={w?.pageUrl ?? p} cardId={w ? `br-${w.pageUrl}` : `lib-${p}`} base={pic.base} full={pic.full} gif={pic.gif} video={pic.video}
         youtube={pic.youtube} preview={preview} wall={lib ? vol : globalVolume} files={pic.files}
-        play={lib ? { label: `Play ${title}`, playing, looping: keepCurrent, onPlay: play } : undefined} />
+        play={lib ? { label: `Play ${title}`, playing, looping, onPlay: play } : undefined} />
       <div ref={bodyRef} className={`side-body${ready ? "" : " wait"}`}>
         {/* the info pills: facts only, in one order on both tabs (tags live in About). Guard: probe-hidden same:parts */}
         <div className="side-hero">
           {/* its card's type icon, with the type in words (TypeIcon.tsx). Guard: probe-sidebar lib:type:icon */}
           <TypeIcon chip scene={isScene} preset={isPreset} />
           {/* "keep playing this one" is on — the only thing the old "Playing now" pill said that nothing else does */}
-          {playing && keepCurrent && <span className="side-chip accent" data-side-looping><Repeat size={12} /> Looping this one</span>}
+          {playing && looping && <span className="side-chip accent" data-side-looping><Repeat size={12} /> Looping this one</span>}
           {/* reserved before the duration loads: the rows below don't move when it lands */}
           {lib && !lib.isScene && <span className="side-pill" data-side-row="duration" style={{ visibility: dur ? "visible" : "hidden" }}><Clock size={13} /> {dur || "0 seconds"}</span>}
           {resolution && <span className="side-pill" data-side-row="resolution"><Monitor size={13} /> {resolution}</span>}

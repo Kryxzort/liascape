@@ -1159,6 +1159,7 @@ public static class ServerHost
                 Timed: Liascape.Player.LiascapePlayerProgram.IsActive,
                 Position: PlayerHelper.QueryTimePos(), // the playing video's position → sync the in-app preview
                 Keep: Liascape.Player.LiascapePlayerProgram.Kept(), // `liascape toggle-loop-current`: the rotation holds what plays
+                Keeps: byTarget.Where(kv => kv.Key != "all").ToDictionary(kv => kv.Key, kv => Liascape.Player.PlayerProgram.For(kv.Key).Kept()), // the same on each of `Screens`
                 // the user's pause (`player.paused`; never "pause behind windows", a per-output clock): the in-app
                 // background (WallpaperBg) holds still with the wallpaper
                 Paused: playing && PlayerHelper.IsPausedNow(),
@@ -1377,7 +1378,7 @@ public static class ServerHost
     // ---- answers the UI reads (named so api-shapes lists them; the wire is what the fields' names say) ----
     // GET /current: what plays, for the UI's mark and the in-app background
     [ApiShape] public sealed record CurrentAnswer(string? Path, string? All, Dictionary<string, string?> Screens, string? SceneId,
-        bool Playing, bool Timed, double? Position, bool Keep, bool Paused, string? ScenesBlocked, string? VramHold);
+        bool Playing, bool Timed, double? Position, bool Keep, Dictionary<string, bool> Keeps, bool Paused, string? ScenesBlocked, string? VramHold);
     // POST /library/undo (AppOps.Undo); `Paths`: the library items it brought back (none for a Hide's), so the page shows their
     // cards from this answer; `Failed`: the ones it couldn't put back, still in the trash for another Undo
     [ApiShape] public sealed record UndoAnswer(bool Ok, int Count, string? Title, string? Message, string Kind, IReadOnlyList<string> Paths, List<NotRestoredAnswer> Failed, UndoDepthAnswer Undo);

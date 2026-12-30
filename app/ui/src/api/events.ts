@@ -14,14 +14,15 @@ export type LiascapeEvent =
   // liascape-player's low-VRAM hold took the wallpapers ("Paused: low video memory — 345 MB free, needs 4408 MB"), or
   // null once it let go
   | { type: "vram-hold"; payload: { message: string | null } }
-  // `liascape toggle-loop-current` toggled "keep playing this one" (the rotation holds what plays)
+  // `liascape toggle-loop-current` toggled "keep playing this one" (the rotation holds what plays); `screen`: the one whose own
+  // playlist it is, none = All's
   // `toggle-pause` ran (AppOps): the wallpaper's own pause, for the in-app background (components/WallpaperBg.tsx)
   | { type: "pause-changed"; payload: { paused: boolean } }
   // the user's mute changed (toggle-mute, POST /mute): the tray's Mute follows it; the app shows no mute state of its own
   | { type: "mute-changed"; payload: { muted: boolean } }
   // something only the tray's menu shows changed (the volume or what the volume keys move, a playlist saved): pages ignore it
   | { type: "tray-changed"; payload: Record<string, never> }
-  | { type: "toggle-loop-current"; payload: { keep: boolean; path: string | null; message: string } }
+  | { type: "toggle-loop-current"; payload: { keep: boolean; path: string | null; message: string; screen?: string } }
   // `status`: a Workshop download's step in words ("Subscribing on Steam…", "Click Subscribe in Steam, then it downloads by
   // itself…")
   | { type: "download-progress"; payload: { id: string; value: number; done?: boolean; status?: string; cooldownMs?: number | null } }
