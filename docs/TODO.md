@@ -543,8 +543,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       the Library: their `local/<id>` links lead nowhere, and the auto-import makes no new link where an old one is
       (`LibraryService.SyncWallpaperEngine`). Point them at Steam's folder of today, as a restored one already is
       (`LibraryTrash.Repoint`). Read in the code, not reproduced.
-- [ ] A wallpaper deleted from a folder watched inside another watched folder comes back at the next pass: only the folder it
-      came in through skips it from then on (`FolderImportOps.Forget`), the other one imports it as new. Reproduced.
 - [ ] A video, gif or picture whose file name is over ~210 bytes (70 Japanese characters) can't be imported: the item's
       files carry the name plus a suffix, past the 255 bytes a file name may have (`ImportService.PlaceAsync`), and the
       user is only told "It couldn't be added to the library". Cut the item's name at a whole character

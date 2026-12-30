@@ -17,6 +17,7 @@
 #          playlist" adds what a watch brings; unwatching keeps the items and stops the pickup.
 #          A copy whose file comes back, its date new or not, is the folder's again; a different file at its path is an item of
 #          its own beside it, every kind compared by content; one that can't be read is left for a later pass.
+#          One deleted from a folder watched inside another never comes back through either, until that one is added again.
 #  meanwhile: the library read while an import is putting its file in place: the half copy is never listed, the read never
 #          deletes the item's folder, the import comes in whole; an import that doesn't come in (its file gone, an index that
 #          can't be written) answers and logs why and leaves nothing behind.
@@ -584,7 +585,11 @@ if wait_for 8 grep -q "can't be compared with imported/nv yet" "$LOG"; then ok "
 sleep 2; check "…and stays as it is, no second item" "$(folders) $(every)" "[\"nm\"] $ALL"
 flock -u 9; exec 9<&-
 if wait_for 8 is folders '["nm","nv"]'; then ok "…until it can be read: the folder's again"; else bad "…until it can be read: the folder's again — $(folders)"; fi
-goes
+# deleted by the user while its file is back but not compared yet
+goes; exec 9< "$IMP/nm/nm.mp4"; flock -x 9; cp "$NS/nm.m4v" "$ND/"
+wait_for 8 grep -q "can't be compared with imported/nm yet" "$LOG"; post /library/delete "$(item nm)" > /dev/null
+flock -u 9; exec 9<&-; sleep 3
+check "one deleted before its file could be compared never comes back" "$(every)" '["ng","nj","nl","np","nv","nw","nz"]'
 # the same size, other content: a file's last byte, a file deep in a Wallpaper Engine folder, a package's wallpaper
 cp -r "$NS/nw" "$NS/nl" "$NS/nz.zip" "$NS/nv.mp4" "$ND/"
 flip() { python3 -I -c 'import sys; f = open(sys.argv[1], "r+b"); f.seek(-1, 2); b = f.read(1); f.seek(-1, 2); f.write(bytes([b[0] ^ 1]))' "$1"; }
@@ -594,8 +599,31 @@ python3 -I -c 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1], "w"); z.wri
 OTHERS='["nl (1)","nv (1)","nw (1)","nz (1)"]'
 if wait_for 12 is folders "$OTHERS"; then ok "the same size but other content: an item of its own"; else bad "the same size but other content: an item of its own — $(folders)"; fi
 check "…beside the user's copies as they were" "$(every) $(cmp -s "$NS/nl/v.mp4" "$IMP/nl/nl.mp4" && cmp -s "$NS/nv.mp4" "$IMP/nv/nv.mp4" && cmp -s "$NS/nv.mp4" "$IMP/nz/nz.mp4" && cat "$IMP/nw/sub/note")" \
-  '["ng","nj","nl","nl (1)","nm","np","nv","nv (1)","nw","nw (1)","nz","nz (1)"] one'
+  '["ng","nj","nl","nl (1)","np","nv","nv (1)","nw","nw (1)","nz","nz (1)"] one'
 post /library/watched "$(jq -nc --arg w "$ND" '{path: $w, remove: true}')" > /dev/null
+stopbe
+
+echo "== watch: a folder watched inside another watched folder"
+startbe LIASCAPE_WATCH_DEBOUNCE_MS=300 LIASCAPE_WATCH_STABLE_MS=500 LIASCAPE_WATCH_RESCAN_MS=1500
+NO=$T/nest; NI=$NO/in; mkdir -p "$NI"; vid "$NI/n1.mp4"; vid "$NI/n2.mp4"
+watch() { post /library/watched "$(jq -nc --arg w "$1" --argjson r "${2:-false}" '{path: $w, remove: $r}')" > /dev/null; }
+watch "$NI"; wait_for 10 has n1; wait_for 10 has n2; watch "$NO"
+vid "$NO/n3.mp4"; wait_for 10 has n3
+check "one item each, the inner folder's its own" "$(meta n1 | jq -r .watchedFrom) $(meta n3 | jq -r .watchedFrom) $(lib | jq '[.[] | select(.title | test("^n[0-9]"))] | length')" "$NI $NO 3"
+post /library/delete "$(item n1)" > /dev/null
+vid "$NO/n4.mp4"; wait_for 10 has n4; sleep 2   # the outer folder's next passes
+check "an item deleted from the inner folder never comes back through the outer one" "$(item n1)" null
+check "…its source is still there" "$([ -f "$NI/n1.mp4" ] && echo there)" there
+watch "$NI" true; sleep 2
+check "…nor once the inner folder is watched no more" "$(item n1)" null
+watch "$NI"
+if wait_for 10 has n1; then ok "the inner folder removed and added again brings it back"; else bad "the inner folder removed and added again brings it back"; fi
+post /library/trash "$(jq -nc --argjson i "$(item n2)" '{items: [$i]}')" > /dev/null; sleep 2
+check "a trashed one stays out too" "$(item n2)" null
+post /library/undo '{}' > /dev/null
+if wait_for 5 has n2; then ok "…and its Undo brings it back"; else bad "…and its Undo brings it back"; fi
+sleep 2; check "…for good, once" "$(lib | jq '[.[] | select(.title | startswith("n2"))] | length')" 1
+watch "$NI" true; watch "$NO" true
 stopbe
 
 echo "== failed: an import that doesn't end in the library is told, by name and reason, until a page has shown it"

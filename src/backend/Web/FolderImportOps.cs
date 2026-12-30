@@ -343,21 +343,25 @@ public static class FolderImportOps
     private static void Broadcast() =>
         EventBus.Broadcast("settings-changed", new Events.SettingsChangedFolders(SettingsService.Load().WatchedFolders));
 
-    // The library's items a user deletes or trashes: a watched folder never brings them back (their sources join its Skip).
+    // The library's items a user deletes or trashes: no watched folder brings them back (their sources join the Skip of every
+    // one they are in, as folders can be watched inside each other).
     public static void Forget(IEnumerable<LibraryItem> items)
     {
-        var bySource = new List<(string Root, string Src)>();
+        var sources = new List<string>();
         foreach (var i in items)
-            if (LibraryStore.GetMeta(i.VideoPath) is { WatchedFrom: { } root } m && FolderScanner.SourceOf(m) is { } src) bySource.Add((root, src));
-        if (bySource.Count == 0) return;
+            if (LibraryStore.GetMeta(i.VideoPath) is { } m && FolderScanner.SourceOf(m) is { } src && (m.WatchedFrom != null || BackAgain(m, src))) sources.Add(src);
+        if (sources.Count == 0) return;
         SettingsService.Update(s =>
         {
             foreach (var w in s.WatchedFolders)
-                foreach (var (root, src) in bySource)
-                    if (Norm(w.Path) == root && !w.Skip.Contains(src)) w.Skip = [.. w.Skip, src];
+                if (Norm(w.Path) is { } root && Under(root, sources).Except(w.Skip).ToList() is { Count: > 0 } more) w.Skip = [.. w.Skip, .. more];
         });
         Broadcast();
     }
+
+    // a let-go copy whose file is back, as far as its size tells, before a pass has read it: deleted now, it stays out as well
+    private static bool BackAgain(LibMeta m, string src) => m.SourceSig is { } was && Path.Exists(src)
+        && FolderScanner.Identify(src, FolderScanner.Known.Load()) is { } f && SizeOf(f.Sig) == SizeOf(was);
 
     // One watched folder's pass (Web/FolderWatch.cs): import what's new, import again what changed, and let go of what's gone.
     // Returns true when a file was still being written (its write time younger than `stable`): the caller looks again later.
