@@ -262,7 +262,9 @@
 //   yours:check          Browse open with Favourites ✕: one sync=open, then sync=check per (shortened) minute; none inactive or
 //                        with no Favourites row
 //   yours:oneOpen        the start and a reconnect with the favourites unread share one sync=open
-//   yours:steamUnknown   /steam/status unreadable: Favourites not dimmed, ✓ refused until a signed-in status
+//   yours:steamUnknown   /steam/status unreadable: Favourites not dimmed, a ✓ taken back with the reason; it holds once signed in
+//   yours:steamLate      ✓ on Favourites (Browse, then the Library) before /steam/status has answered: the ✓ shows at once and the
+//                        favourites follow the answer; signed out, the row dims with its ✓
 //   yours:empty          "Nothing here matches" on an empty set (in a creator's and a scene's presets list too); its clear keeps the Yours rows,
 //                        and a presets list's Type tags (ignored there) never offer a clear;
 //                        motion off + bg-live
@@ -338,6 +340,7 @@ const STUB = `(() => {
   try { st.status = JSON.parse(localStorage.getItem("__probe_steam_status") || "null"); } catch { st.status = null; }
   st.status ??= { signedIn: false, rejected: false, accountName: "", daysLeft: null, mode: "subscribe" };
   window.__st = st;
+  if (localStorage.getItem("__probe_steam_status_hold") === "1") window.__stHold = []; // held from the page's first read on
   const OrigWS = window.WebSocket, sockets = [];
   window.WebSocket = class extends OrigWS {
     constructor(...a) { super(...a); sockets.push(this); }
@@ -5513,7 +5516,8 @@ app.whenReady().then(async () => {
     });
 
     // yours:steamUnknown — /steam/status can't be read: the Favourites row isn't dimmed ("Sign in to Steam" would be a guess),
-    // but ✓ can't be set until the status says signed in; then it can
+    // but a ✓ can't take effect: the status is asked again, and when that fails too the ✓ goes back with the reason said; signed
+    // in, it can be set
     await cell("yours:steamUnknown", async () => {
       const v = [];
       const row = () => js(`(() => { const r = document.querySelector('.wf-col:not(.closing) .wf-row[data-wf-tag="@favorites"]'); if (!r) return null; const w = r.querySelector("[data-wf-why]");
@@ -5529,7 +5533,9 @@ app.whenReady().then(async () => {
         if (r0.off || r0.why) v.push(`Steam's status unknown: the row is dimmed (${J(r0)}) as if signed out`);
         await page(FAV_INC); await sleep(400);
         const r1 = await row();
-        if (r1?.st !== "off") v.push(`unknown: a click on ✓ turned it ${r1?.st} (want it refused until the status is known)`);
+        if (r1?.st !== "off") v.push(`unknown: a click on ✓ turned it ${r1?.st} (want it taken back: the status can't be read)`);
+        const said = await js(`document.body.textContent.includes("Couldn't use Favourites: the backend's status read failed")`);
+        if (!said) v.push("unknown: a click on ✓ did nothing and nothing says why");
         const asked = (await favAsks()).length;
         if (asked) v.push(`unknown: the favourites were asked ${asked} time(s)`);
         await js(`window.__st.status = ${J(SIGNED_IN)}; true`);
@@ -5697,6 +5703,38 @@ app.whenReady().then(async () => {
       await js(`window.__favs = null; localStorage.removeItem("__probe_yours"); for (const k of ["libFilter", "libFilterHidden", "libSort"]) localStorage.removeItem("liascape." + k); true`).catch(() => {});
       await load(SIGNED_OUT);
     };
+
+    // yours:steamLate — the page shows before Steam's status has answered, so the Favourites row is there to be clicked: a ✓ set
+    // meanwhile is never lost
+    await cell("yours:steamLate", async () => {
+      const v = [];
+      const state = () => js(`(() => { const r = document.querySelector('.wf-col:not(.closing) .wf-row[data-wf-tag="@favorites"]'); return r && { off: r.hasAttribute("data-wf-off"), st: r.dataset.state }; })()`);
+      const answer = (st) => js(`(() => { window.__st.status = ${J(st)}; const h = window.__stHold; window.__stHold = null; for (const f of h) f(); return h.length; })()`);
+      try {
+        await js(`localStorage.setItem("__probe_steam_status_hold", "1"); true`);
+        for (const [where, status] of [["Browse", SIGNED_IN], ["Browse", SIGNED_OUT], ["the Library", SIGNED_IN]]) {
+          const lib = where !== "Browse", at = `${where}, ${status.signedIn ? "signed in" : "signed out"}`;
+          if (lib) { if (!(await libYoursOn())) return [...v, "the Library showed no cards — proved nothing"]; } else await yoursOn(yData());
+          if (!(await js(`!!window.__stHold?.length`))) return [...v, `${at}: no status read was held — proved nothing`];
+          await setRow("@favorites", "inc", 300);
+          const r0 = await state();
+          if (r0?.st !== "inc" || r0.off) v.push(`${at}: a ✓ clicked before the status answered left the row ${J(r0)} (want it on)`);
+          if ((await favAsks()).length) v.push(`${at}: the favourites were asked before the sign-in was known`);
+          const held = await answer(status), want = lib ? T("Ember") : SIX;
+          if (status.signedIn) {
+            const g = lib ? await libCardsAs(want) : await shownAs(want);
+            console.log(`        ${at}: ${held} read(s) held, then ${J(g)}`);
+            if (J(sorted(g)) !== J(sorted(want))) v.push(`${at}: once the status answered it shows ${J(g)} (want the favourites ${J(want)})`);
+          } else {
+            await sleep(400);
+            const r1 = await state();
+            console.log(`        ${at}: ${held} read(s) held, then ${J(r1)}`);
+            if (!r1?.off) v.push(`${at}: the row isn't dimmed once the status answered (${J(r1)})`);
+          }
+        }
+      } finally { await js(`localStorage.removeItem("__probe_steam_status_hold"); localStorage.removeItem("liascape.libFilter"); true`); await yoursDone(); }
+      return v;
+    });
     // the Library's load line / error: the cards' y moves under it, the line's box over a card
     const libCardY = () => js(`(() => { const c = document.querySelector(".lib-scroll .card.lib:not([data-leaving])"); return c ? +c.getBoundingClientRect().y.toFixed(1) : null; })()`);
 

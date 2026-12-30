@@ -54,8 +54,8 @@ export const PRESET_TAG = "Preset";
 // stays (it comes back with the sign-in) but means nothing, and it can only be cleared
 export const favoritesUsable = (steam: State["steam"]) => !!steam?.signedIn && !steam.rejected;
 // the Favourites row reads as signed out only once Steam's status is known: before it (or when /steam/status couldn't be read,
-// steam null) "Sign in to Steam" would be a guess, so the row isn't dimmed, though ✓ / ✕ still can't be set until it's usable.
-// Guard: probe-steam yours:steamUnknown
+// steam null) "Sign in to Steam" would be a guess, so the row isn't dimmed, and a ✓ / ✕ set meanwhile takes effect once the
+// status says signed in (setTagState). Guard: probe-steam yours:steamUnknown, yours:steamLate
 export const favoritesSignedOut = (steam: State["steam"]) => steam !== null && !favoritesUsable(steam);
 // a usable Favourites row is on in the page's filter: Browse showing the Workshop, or the Library (the favourites' load line follows it)
 export type FavScope = "workshop" | "library";
@@ -1146,7 +1146,20 @@ export const useStore = create<State>((set, get) => ({
   // library", "Favourites": below)
   setTagState(tag, st, scope = "workshop") {
     // the Favourites row can only be cleared while the favourites can't be read. Guard: probe-filters wf:yours:*
-    if (tag === FAVORITES_TAG && st !== null && !favoritesUsable(get().steam)) return;
+    if (tag === FAVORITES_TAG && st !== null) {
+      if (favoritesSignedOut(get().steam)) return;
+      // The page shows before Steam's status has answered: the click is kept and means nothing until it does, as a saved ✓ at
+      // start; Browse and the Library then read the favourites themselves. Asked again here, for the page's own read may have
+      // failed; when this one does too, the click goes back and the reason is said. Guard: probe-steam yours:steamLate,
+      // yours:steamUnknown
+      if (!get().steam) get().loadSteam().catch((e) => {
+        if (get().steam) return;
+        const f = filterOf(get(), scope), was = f.include.includes(tag) ? "inc" : f.exclude.includes(tag) ? "exc" : null;
+        if (was !== st) return;
+        get().setTagState(tag, null, scope);
+        get().tell(`Couldn't use Favourites: ${whyFailed(e)}`);
+      });
+    }
     const { include, exclude } = filterOf(get(), scope);
     const inc = include.filter((t) => t !== tag), exc = exclude.filter((t) => t !== tag);
     if (st === "inc") inc.push(tag); else if (st === "exc") exc.push(tag);
@@ -1154,7 +1167,7 @@ export const useStore = create<State>((set, get) => ({
     // ends a local set reloads through the localSetOn subscription below. Guard: probe-steam yours:combos, yours:noScan
     if (scope === "workshop" && tag.startsWith("@")) {
       const bf = { ...get().browseFilter, include: inc, exclude: exc }; set({ browseFilter: bf }); LS.set("browseFilter", bf);
-      if (tag === FAVORITES_TAG && st !== null) get().loadFavorites("open");
+      if (tag === FAVORITES_TAG && st !== null && get().steam) get().loadFavorites("open");
       if (tag === LIBRARY_TAG && st === "inc") get().loadLibDetails();
       return;
     }
