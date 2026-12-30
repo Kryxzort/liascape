@@ -7,8 +7,8 @@
 //                       (≤ 0.25 px), the bar's height is rows × row + its gaps and padding on every tab, nothing runs past its edge;
 //                       480 / 600 px take a second row on some tab, 720 / 750 px fit one row on every tab (Settings' tabs, level
 //                       switch and screen carousel too)
-//   logo:topbar:720:full / :750:full  with Undo (a trashed item) and Stop (a wallpaper playing) shown, the bar that wraps at these
-//                       widths on some tab: the same on the three tabs
+//   logo:topbar:720:full / :750:full  with Undo (a trashed item), Stop (a wallpaper playing) and the carousel of several screens
+//                       shown, each tab with all its controls: still one row on every tab, no label cut, no control over another
 //                       800 / 840 / 1100 / 1400 px: the logo is the top bar's first thing, at its left padding, 24 px, centred on the
 //                       tabs, the bar one row; from the page's first frame on and across the three tabs neither it nor the
 //                       tabs move on the page (no layout shift); on each tab it keeps its place beside the tabs, and the bar's top
@@ -64,19 +64,26 @@ const BAR = `const tb = document.querySelector(".topbar"), r = tb.getBoundingCli
   return { W: innerWidth, top: r.top, h: r.height, tabs: t.top, tabsH: t.height, rows, rowVar: parseFloat(cs.getPropertyValue("--row")),
     want: pad + rows * row + (rows - 1) * parseFloat(cs.rowGap),
     off: kids.filter((e) => Math.abs(e.getBoundingClientRect().height - row) > 0.25).map((e) => e.className.toString().split(" ")[0] + ":" + e.getBoundingClientRect().height.toFixed(1)),
-    clipped: tb.scrollWidth > tb.clientWidth }`;
+    clipped: tb.scrollWidth > tb.clientWidth,
+    // the room left at the right end of the fullest row, and the labels (tabs, levels) whose words run past their own button
+    spare: +(r.right - parseFloat(cs.paddingRight) - Math.max(...kids.map((e) => e.getBoundingClientRect().right))).toFixed(1),
+    cut: [...tb.querySelectorAll(".tab, .seg-opt")].filter((e) => { const g = document.createRange(); g.selectNodeContents(e); const a = g.getBoundingClientRect(), b = e.getBoundingClientRect();
+      return a.width < 1 || a.left < b.left - 0.5 || a.right > b.right + 0.5; }).map((e) => e.textContent.trim()),
+    over: kids.flatMap((e, i) => kids.slice(i + 1).filter((o) => { const a = e.getBoundingClientRect(), b = o.getBoundingClientRect();
+      return Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0.5 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 0.5; }).map((o) => e.className + " / " + o.className)) }`;
 // the wrapped bar's row height (index.css `.topbar { --row }`, a whole pixel above the tallest control's): checked against this, not
 // only against what the page reports, or a --row and every control that shrank together would agree and pass
 const ROW_PX = 36;
 // one wrapped bar over the three tabs: the first row (the tabs) and the bar's top never move, every row is one height, the bar is
 // its rows tall, and two tabs with as many rows are as tall. `need`: controls (selectors in the bar, besides the tabs, always) that must be drawn on every
-// tab, else the bar measured is not the fullest one and the cell proved nothing (BAR leaves out what has no box)
-async function narrowBar(at, v, need = []) {
+// tab, else the bar measured is not the fullest one and the cell proved nothing (BAR leaves out what has no box); `own`: the same per tab
+async function narrowBar(at, v, always = [], own = {}) {
   const seen = {};
   let ref = null;
   for (const t of ["Library", "Browse", "Settings", "Library"]) {
     if (!(await tab(t))) { v.push(`no ${t} tab`); continue; }
     await sleep(700);
+    const need = [...always, ...(own[t] ?? [])];
     for (const sel of [".topbar > .tabs", ...need]) {
       if (!(await isDrawn(sel))) v.push(`${t}: ${sel} is not drawn in the bar — proved nothing`);
     }
@@ -91,6 +98,8 @@ async function narrowBar(at, v, need = []) {
     console.log(`        ${at} ${t}: ${J(r)}`);
     r.tab = t; seen[t] = r; ref ??= r;
     if (r.clipped) v.push(`${t}: the bar's content runs past its edge`);
+    if (r.cut.length) v.push(`${t}: labels run past their button (${r.cut.join(", ")})`);
+    if (r.over.length) v.push(`${t}: controls lie over each other (${r.over.join("; ")})`);
     // the row's height on its own, not only as measured: rows of one wrong height would otherwise agree with each other
     if (!(Math.abs(r.rowVar - ROW_PX) <= 0.25)) v.push(`${t}: the bar's --row is ${r.rowVar} px, want ${ROW_PX}`);
     if (!(Math.abs(r.tabsH - r.rowVar) <= 0.25)) v.push(`${t}: a row is ${r.tabsH.toFixed(2)} px, want the bar's --row (${r.rowVar})`);
@@ -555,7 +564,8 @@ app.whenReady().then(async () => {
     await reducedMotion(false);
     await setSettings({ morphs: true });
 
-    // the fullest bar: Undo and Stop beside the rest. Last: it trashes an item of the stack's library
+    // the fullest bar: Undo and Stop beside the rest and the carousel of the stack's two screens (its arrows), every tab with all its
+    // own controls. With logo:topbar:720 / 750 (neither showing) also one row, the bar never changes height as they come and go. Last: it trashes an item of the stack's library
     let playing = null;
     for (const w of [720, 750]) {
       await cell(`logo:topbar:${w}:full`, async () => {
@@ -574,8 +584,11 @@ app.whenReady().then(async () => {
         await http("POST", "/apply", { path: playing });
         if (!(await waitFor(async () => (await isDrawn(".topbar [aria-label^=Stop]")) && (await isDrawn(".topbar [aria-label=Undo]")), 8000, 200)))
           return ["Undo and Stop never showed in the top bar — proved nothing"];
-        const all = await narrowBar(`${w} px Undo + Stop`, v, [".topbar [aria-label^=Stop]", ".topbar [aria-label=Undo]"]);
-        if (!all.some((r) => r.rows > 1)) v.push("the bar never wrapped — proved nothing");
+        const all = await narrowBar(`${w} px Undo + Stop`, v, [".topbar [aria-label^=Stop]", ".topbar [aria-label=Undo]", '.topbar [aria-label="Next screen"]'], {
+          Library: ['.topbar [data-go-playing="library"]', ".topbar [data-import-btn]", ".topbar [data-import-more]", ".topbar .tsearch .ts-btn", '.topbar [data-sortsplit="library"]'],
+          Browse: [".topbar .tb-refresh", '.topbar [data-go-playing="browse"]', ".topbar .tsearch .ts-btn", '.topbar [data-sortsplit="browse"]'],
+          Settings: ["basic", "standard", "advanced", "expert"].map((l) => `.topbar [data-level="${l}"]`) });
+        for (const r of all) if (r.rows !== 1) v.push(`${r.tab}: the bar takes ${r.rows} rows at ${w} px with Undo and Stop (want 1)`);
         return v;
       });
     }

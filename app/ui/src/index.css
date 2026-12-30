@@ -2810,11 +2810,15 @@ button.wf-field-x:hover { color: var(--text); background: color-mix(in srgb, var
   .topbar > .spacer { display: none; }
   .topbar > .tb-refresh { width: var(--row); }
 }
-/* Settings' tabs, level switch and the screen carousel in one row from 720 px on: at their full padding they need 774 px, at
-   this one about 702. Guard: probe-logo logo:topbar:720 / 750 */
+/* one row on every tab from 720 px on with Undo and Stop showing (the search folded). Settings is the fullest: its tabs, level
+   switch, the carousel of several screens, Undo and Stop take about 708 px here. The paddings are the same without Undo and
+   Stop, so nothing beside them moves by more than their room as they come and go.
+   Guard: probe-logo logo:topbar:720 / 750, logo:topbar:720:full / 750:full */
 @media (min-width: 641px) and (max-width: 760px) {
-  .topbar .tab { padding-inline: 10px; }
-  .topbar .seg.row :is(.seg-opt, .seg-ghost) { padding-inline: 7px; }
+  .topbar { --bar-gap: 6px; padding-inline: 10px; }
+  .topbar .tab { padding-inline: 6px; }
+  .topbar .btn.ico { padding-inline: 8px; }
+  .topbar .seg.row :is(.seg-opt, .seg-ghost) { padding-inline: 4px; }
 }
 @media (max-width: 640px) {
   .topbar { padding: 8px 10px; gap: 6px 8px; }
