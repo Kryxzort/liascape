@@ -22,7 +22,9 @@ public static class PlayerHelper
     public static bool IsUserMuted => _userMuted;
     public static bool IsMuted => _isMuted;
 
-    // the user's own mute, kept across restarts while it holds (auto-mute never lifts it)
+    // The user's own mute, kept across restarts while it holds (auto-mute never lifts it): "true" | "false" (unmuted), no
+    // file = never said. liascape-player reads it as it restores what played (src/player/src/snapshot.rs user_mute): a mute
+    // or unmute while it was away holds from its first sound, the app closed too.
     private static string UserMuteStatePath => Path.Combine(AppDirs.Config, "user_mute.state");
 
     public static Action<string>? OnSceneCrashed;
@@ -55,7 +57,7 @@ public static class PlayerHelper
 
     public static void LoadUserMuteState()
     {
-        try { _userMuted = File.Exists(UserMuteStatePath); _isMuted = _userMuted || _autoMuted; }
+        try { _userMuted = File.Exists(UserMuteStatePath) && File.ReadAllText(UserMuteStatePath).Trim() != "false"; _isMuted = _userMuted || _autoMuted; }
         catch { }
     }
 
@@ -454,9 +456,9 @@ public static class PlayerHelper
         try
         {
             var path = UserMuteStatePath;
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            if (mute) File.WriteAllText(path, "true");
-            else if (File.Exists(path)) File.Delete(path);
+            // still silent for this app's own auto-mute: no word for the player, which keeps what it has
+            if (!mute && _autoMuted) { if (File.Exists(path)) File.Delete(path); }
+            else AtomicFile.WriteAllText(path, mute ? "true" : "false");
         }
         catch { }
         SendCommand("set_property", "mute", _isMuted);

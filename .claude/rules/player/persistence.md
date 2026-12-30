@@ -31,6 +31,10 @@ restart: `.claude/rules/backend/player-adapter.md`.
   aside, start empty. Restore the exact saved position (no elapsed-time compensation).
 - A restored playing video starts at `gain.anticlick` −96 with a not-yet-started ramp (corr `restore-fade`)
   re-added at `source.ready` — invariant #8. Restored ids are fresh; never assume saved ids survive.
+- A restore takes the user's mute from the backend's `user_mute.state` (`snapshot::user_mute`), for the sources and every
+  program's `defaults`: never wait for the backend to correct it. Every test that starts a player sets `XDG_CONFIG_HOME`.
+  Guards: `src/player/tests/api.rs` `a_mute_while_the_player_is_away_is_never_heard`, `src/player/tests/program.rs`
+  `a_mute_saved_while_away_reaches_every_rotation`.
 - Put restored content on its layer only once the source has a picture (`Runtime::show_when_ready` /
   `show_pending`: a texture — its first frame or a restarting scene's preview), never at once; a scene restored
   `broken` shows its preview at once. Count a waiting layer as showing its source (`cur:`, `srcs:`,

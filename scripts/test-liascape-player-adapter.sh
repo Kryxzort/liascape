@@ -2836,15 +2836,15 @@ EOF
   am_set 0 300; sleep 0.3
 
   echo "  -- user mute vs auto-mute (criterion 6)"
-  UMF=$XDG_CONFIG_HOME/liascape/user_mute.state
+  UMF=$XDG_CONFIG_HOME/liascape/user_mute.state; user_muted() { [ "$(cat "$UMF" 2>/dev/null)" = true ]; }
   foreign "$PW/long.wav"; waitfor 3000 eff_muted && ok "auto-muted by the stream" || bad "toggle: never auto-muted: $(am_gains)"
   cli toggle-mute; waitfor 2000 eff_open && ok "toggle-mute while auto-muted: unmuted now, the stream still playing" || bad "toggle-mute while auto-muted: still muted: $(am_gains)"
   sleep 1; eff_open && kill -0 "$TP" 2>/dev/null && ok "…and stays unmuted while the stream plays on" || bad "toggle-mute while auto-muted: muted again with the stream playing: $(am_gains)"
-  [ ! -e "$UMF" ] && ok "…not a user mute (no user_mute.state)" || bad "toggle-mute while auto-muted wrote user_mute.state"
-  cli toggle-mute; waitfor 2000 eff_muted && [ -e "$UMF" ] && ok "toggle-mute again: muted (the user's)" || bad "toggle-mute again: $(am_gains), user_mute.state $(ls "$UMF" 2>&1)"
+  ! user_muted && ok "…not a user mute" || bad "toggle-mute while auto-muted became the user's mute"
+  cli toggle-mute; waitfor 2000 eff_muted && user_muted && ok "toggle-mute again: muted (the user's)" || bad "toggle-mute again: $(am_gains), user_mute.state [$(cat "$UMF" 2>&1)]"
   foreign_stop; sleep 1.5
-  user_slot_muted && [ -e "$UMF" ] && ok "the stream ended + the unmute delay: still muted (a user mute survives an auto-unmute)" || bad "a user mute didn't survive the auto-unmute: $(am_gains)"
-  cli toggle-mute; waitfor 2000 eff_open && [ ! -e "$UMF" ] && ok "toggle-mute: unmuted" || bad "toggle-mute back: $(am_gains), user_mute.state $(ls "$UMF" 2>&1)"
+  user_slot_muted && user_muted && ok "the stream ended + the unmute delay: still muted (a user mute survives an auto-unmute)" || bad "a user mute didn't survive the auto-unmute: $(am_gains)"
+  cli toggle-mute; waitfor 2000 eff_open && ! user_muted && ok "toggle-mute: unmuted" || bad "toggle-mute back: $(am_gains), user_mute.state [$(cat "$UMF" 2>&1)]"
   # a user mute first, an auto-mute over it: toggle lifts the user's, the stream's mute stays until it ends
   cli toggle-mute; waitfor 2000 user_slot_muted || bad "user mute first: $(am_gains)"
   foreign "$PW/short.wav"; wait "$TP" 2>/dev/null; TP=""; sleep 1
@@ -4083,7 +4083,17 @@ waitfor 5000 vol_on "$(dB 41)" && ok "a volume saved before the app met the play
 waitfor 5000 rots_are "$o" "$w" && ok "…and \"Switch every\" → $S2's, All's on its own" || bad "\"Switch every\" saved before: All's [$(rot prog:main)] (want [$o]), $S2's [$(rot "$P2")] (want [$w])"
 waitfor 5000 eval '[ "$(oget player.pause_when_covered)" = "$cov" ]' && ok "…and \"Pause behind windows\"" || bad "\"Pause behind windows\" saved before: $(oget player.pause_when_covered) (want $cov)"
 [ "$(still)" = "$st0" ] && ok "…no switch, the same sources" || bad "switches, commits, sources [$st0] → [$(still)]"
-backend_down; kill "$TAP"; wait "$TAP" 2>/dev/null; TAP=""; backend_up backend-screens13.log; waitfor $WAIT eval '[ -n "$(scr_on VIRTUAL-2)" ]' || bad "precondition: the app opened without the tap, no VIRTUAL-2"
+backend_down; kill "$TAP"; wait "$TAP" 2>/dev/null; TAP=""
+# the app closed, the mute key while the player is away: nobody corrects the player afterwards, it reads the user's mute as
+# it restores (src/player/src/snapshot.rs user_mute): both screens' wallpapers and both rotations' next ones
+muted_all() { near "$(oget "$(src_on VIRTUAL-1).gain.mute")" "$1" && near "$(oget "$(src_on VIRTUAL-2).gain.mute")" "$1" && mutes_are "$1"; }
+mute_facts() { echo "plays $(oget "$(src_on VIRTUAL-1).gain.mute"), $(oget "$(src_on VIRTUAL-2).gain.mute"), next $(ctl get '{"path":"prog:main.defaults"}' | jq '.value["gain.mute"]'), $(ctl get "{\"path\":\"$P2.defaults\"}" | jq '.value["gain.mute"]')"; }
+muted_all 0 || bad "precondition: unmuted, the app closed: $(mute_facts)"
+away; cli toggle-mute; back serve-gap2c.log "$o" "$w" "the app closed, the mute key while the player was away"
+waitfor 5000 muted_all -96 && ok "…muted: what plays and the next wallpapers, on both screens" || bad "muted while away, yet: $(mute_facts)"
+away; cli toggle-mute; back serve-gap2d.log "$o" "$w" "the same key again while it was away"
+waitfor 5000 muted_all 0 && ok "…heard again, on both screens" || bad "unmuted while away, yet: $(mute_facts)"
+backend_up backend-screens13.log; waitfor $WAIT eval '[ -n "$(scr_on VIRTUAL-2)" ]' || bad "precondition: the app opened without the tap, no VIRTUAL-2"
 setting ".Volume = $v0 | .PauseWhenCovered = \"$cov0\""
 # this backend's own programs, paused; $S2's list and order too
 post /playlist/play "{\"paths\":[\"$A\",\"$C\"],\"settings\":{\"overrideGlobalSettings\":false}}" >/dev/null; waitfor $WAIT v_are "$A" "$A" || bad "precondition: [a, c] on All → $(vs)"

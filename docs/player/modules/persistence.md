@@ -82,6 +82,13 @@ What the player shows, so a restarted player comes back with the same wallpaper 
   0 dB (corr `restore-fade`), re-added from now once it is `Ready` and its audio flows. Until then `target_of`
   reports 0 dB, so a transition starting meanwhile records where it is heading; a recipe's own anticlick ramp
   supersedes it; parking cancels it.
+- **The user's mute on restore.** The backend saves it in `~/.config/liascape/user_mute.state` (`true` / `false`; no
+  file = never said) before it tells the player, and a restore reads it (`snapshot::user_mute`): what plays, what is
+  parked and each program's `defaults` get that `gain.mute`. So a mute or unmute made while no player ran holds from
+  the first sound, where the backend's own correction waits for its reconnect (tried at 250 ms, doubling to every 5 s)
+  or never comes (the app closed). A mute always holds; an unmute only when it is newer than the snapshot, since
+  `gain.mute` may be the backend's own auto-mute. Volume has no such file: an item's effective volume is the backend's
+  to work out (`.claude/rules/backend/player-adapter.md` § Targeting), so one changed meanwhile lands at its reconnect.
 - **`lia-snapshot` thread.** Latest queued job wins; it also runs the outbox compaction (`Writer::runner`) and
   writes `program.json`/`resume.json` before the snapshot queued with them. `finish` sends an explicit `Stop`
   because a `Runner` keeps the channel open.

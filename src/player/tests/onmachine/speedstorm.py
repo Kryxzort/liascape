@@ -92,7 +92,8 @@ items = st.get("videoPaths") or [cur["path"]]
 lib = json.loads(http("GET", "/library")[1])
 orig_over = {i["videoPath"]: i.get("speedOverride") for i in lib if i["videoPath"] in items}
 orig_speed = settings().get("speed", 1.0)
-orig_user_muted = os.path.exists(os.path.expanduser("~/.config/liascape/user_mute.state"))
+try: orig_user_muted = open(os.path.expanduser("~/.config/liascape/user_mute.state")).read().strip() == "true"
+except FileNotFoundError: orig_user_muted = False
 json.dump({"items": items, "orig_over": orig_over, "orig_speed": orig_speed, "orig_user_muted": orig_user_muted},
           open(os.path.join(OUT, "originals.json"), "w"), indent=1)
 print(f"[storm] {len(items)} playlist items, global speed {orig_speed}, user muted {orig_user_muted}", flush=True)

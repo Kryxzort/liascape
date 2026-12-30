@@ -546,6 +546,24 @@ impl Snapshot {
     }
 }
 
+/// The user's own mute where the backend's file (`paths::user_mute_file`) knows better than a
+/// snapshot saved at `saved_unix_ms`: `Some(muted)`, or `None` = the snapshot's `gain.mute` stands.
+/// A mute always holds (nothing but the user lifts it). An unmute counts only when it is newer
+/// than the snapshot: an older one says nothing about a slot silenced since by someone else (the
+/// backend's own auto-mute, where the player has none).
+/// Guard: `tests/program.rs` `a_mute_saved_while_away_reaches_every_rotation`.
+pub fn user_mute(file: &Path, saved_unix_ms: u64) -> Option<bool> {
+    match fs::read_to_string(file).ok()?.trim() {
+        "true" => Some(true),
+        "false" => {
+            let at = fs::metadata(file).ok()?.modified().ok()?;
+            let at = at.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as u64;
+            (at >= saved_unix_ms).then_some(false)
+        }
+        _ => None,
+    }
+}
+
 /// Read `<dir>/snapshot.json`: `Ok(None)` when there is none, `Err(reason)` when it can't
 /// be used (unreadable, corrupt, unknown version).
 pub fn load(dir: &Path) -> Result<Option<Snapshot>, String> {

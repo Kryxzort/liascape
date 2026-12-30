@@ -122,10 +122,12 @@ function unmeasureAll() {
 // ---------------------------------------------------------------- oracle
 const VolumeDb = (p) => (p <= 0 ? -96 : Math.min(12, Math.max(-96, 60 * Math.log10(p / 100))));
 const near = (a, b, eps = 0.02) => typeof a === "number" && typeof b === "number" && Math.abs(a - b) <= eps;
+// the user's own mute as the backend saved it ("true" | "false", no file = never said)
+const userMuted = () => { try { return fs.readFileSync(E.LIASCAPE_USER_MUTE, "utf8").trim() === "true"; } catch { return false; } };
 async function snapshot() {
   const [st, s, lib, cur, ps] = [await ctl.call("state"), await getSettings(), (await http("GET", "/library")).json,
     (await http("GET", "/current")).json, (await http("GET", "/playlist/state")).json];
-  return { st, s, lib, cur, ps, muted: fs.existsSync(E.LIASCAPE_USER_MUTE), idx: readIndex() };
+  return { st, s, lib, cur, ps, muted: userMuted(), idx: readIndex() };
 }
 const sourcesOf = (st) => Object.entries(st.graph).filter(([, n]) => n && n.gain_effective_db !== undefined && n.kind !== "snapshot" && n.kind !== "color");
 // What's on screen per output: the main layer's content, through an effect to its `to`.
@@ -3304,7 +3306,7 @@ C["seq:autoMute+toggleMute×3"] = { states: ["single", "playlist"], async run(c)
     tone(12000); c.s = [];
     c.s.push(["auto-muted by the stream", await waitFor(() => muteNow(true), 3000, 40)]);
     await cliStep(c, "toggle-mute"); c.s.push(["toggle-mute while auto-muted: unmuted now", await waitFor(() => muteNow(false), 2000, 40)]);
-    await cliStep(c, "toggle-mute"); c.s.push(["toggle-mute again: muted (the user's)", (await waitFor(() => muteNow(true), 2000, 40)) && fs.existsSync(E.LIASCAPE_USER_MUTE)]);
+    await cliStep(c, "toggle-mute"); c.s.push(["toggle-mute again: muted (the user's)", (await waitFor(() => muteNow(true), 2000, 40)) && userMuted()]);
     c.s.push(["the stream still played through all that", tones.size > 0]);
     await stopTones(); await sleep(3000);
     c.s.push(["the stream ended + the unmute delay: still muted (user)", await muteNow(true)]);
@@ -4756,7 +4758,7 @@ C["cover:mute"] = { states: ["coverHeld"], flipMute: true, noSwitch: true, async
     await uncover(c);
   }, check(c) {
     const v = [...heldFacts(c.f1, "muted under the cover")];
-    if (!fs.existsSync(E.LIASCAPE_USER_MUTE)) v.push("the user mute isn't on");
+    if (!userMuted()) v.push("the user mute isn't on");
     return [...v, ...liveFacts(c.fEnd, "cover left")];
   } };
 

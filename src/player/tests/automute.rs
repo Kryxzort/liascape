@@ -166,6 +166,7 @@ impl Rig {
         .env("LIASCAPE_PLAYER_VRAM_PROBE", "none")
         .env("XDG_RUNTIME_DIR", self.root.join("run"))
         .env("XDG_STATE_HOME", self.root.join("state"))
+        .env("XDG_CONFIG_HOME", self.root.join("config"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::from(

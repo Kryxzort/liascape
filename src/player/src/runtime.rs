@@ -6500,6 +6500,17 @@ impl Runtime {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64);
         let age_ms = now_ms.saturating_sub(snap.saved_unix_ms);
+        // A mute or unmute while no player ran reached nobody: the backend's correction needs its reconnect (up to 5 s
+        // later, never with the app closed), and what plays would be heard until then.
+        // Guard: tests/api.rs a_mute_while_the_player_is_away_is_never_heard
+        let mute_db = crate::paths::user_mute_file()
+            .and_then(|f| snapshot::user_mute(&f, snap.saved_unix_ms))
+            .map(|muted| if muted { SILENT_DB } else { 0.0 });
+        if let Some(db) = mute_db {
+            for s in snap.sources.values_mut() {
+                s.gains.insert("mute".into(), db);
+            }
+        }
         self.apply_props("player", &snap.player);
         let present: BTreeSet<String> = self
             .graph
@@ -6649,12 +6660,13 @@ impl Runtime {
             "snapshot.restored",
             None,
             json!({ "sources": made.len(), "outputs": outputs, "age_ms": age_ms,
-                    "parked": self.parked.as_ref().map(|pk| pk.id.clone()), "ids": made }),
+                    "parked": self.parked.as_ref().map(|pk| pk.id.clone()), "ids": made,
+                    "user_mute_db": mute_db }),
         );
         if let Some(alias) = switch_follows {
             self.skip_for_switch(alias);
         }
-        self.restore_programs(&snap, &starting_over, session_start);
+        self.restore_programs(&snap, &starting_over, session_start, mute_db);
     }
 
     /// [`Skipped::places`] of `conn`, whose layout is that of the source its layer waits for:
@@ -6723,15 +6735,17 @@ impl Runtime {
     /// `recipes::program::store`: after the snapshot's sources, every program of
     /// `<state>/program.json` is created again and given its saved state
     /// (`Programs::restore`): current = what its first output shows (or the parked
-    /// wallpaper) when that is its saved item.
+    /// wallpaper) when that is its saved item. `mute_db`: the user's mute, newer than what was
+    /// saved — the next wallpapers start with it too.
     fn restore_programs(
         &mut self,
         snap: &Snapshot,
         starting_over: &BTreeMap<String, Option<String>>,
         session_start: bool,
+        mute_db: Option<f64>,
     ) {
         use crate::recipes::program::store;
-        let file = match store::load(&self.snap.writer.dir) {
+        let mut file = match store::load(&self.snap.writer.dir) {
             Ok(Some(f)) => f,
             Ok(None) => return,
             Err(reason) => {
@@ -6745,6 +6759,14 @@ impl Runtime {
                 return;
             }
         };
+        if let Some(db) = mute_db {
+            for def in &mut file.programs {
+                let defaults = def.props.entry("defaults").or_insert_with(|| json!({}));
+                if let Some(d) = defaults.as_object_mut() {
+                    d.insert("gain.mute".into(), json!(db));
+                }
+            }
+        }
         for def in &file.programs {
             if let Err(e) = self
                 .graph

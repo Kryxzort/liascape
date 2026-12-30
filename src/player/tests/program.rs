@@ -103,6 +103,7 @@ impl Serve {
         .env("LIASCAPE_PLAYER_POWER_SUPPLY_DIR", "/nonexistent")
         .env("XDG_RUNTIME_DIR", self.root.join("run"))
         .env("XDG_STATE_HOME", self.root.join("state"))
+        .env("XDG_CONFIG_HOME", self.root.join("config"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::from(
@@ -3977,6 +3978,62 @@ fn a_restored_rotation_keeps_its_place() {
     for ((id, out, _), tp) in programs.into_iter().zip(at) {
         let t = c.get(&format!("cur:{out}.time_pos")).as_f64().unwrap();
         assert!((t - tp).abs() <= 1.0, "{id} at its time: {tp} → {t}");
+    }
+}
+
+/// The user's mute saved while the player is away (`user_mute.state`, no backend to correct it
+/// after): what a restart restores has it at once, on All and on a screen of its own, and so does
+/// each rotation's next wallpaper. An unmute older than the snapshot lifts nothing.
+#[test]
+fn a_mute_saved_while_away_reaches_every_rotation() {
+    let Some(mut srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    let items = [clip("um_a", 10.0), clip("um_b", 10.0), clip("um_c", 10.0)];
+    let items: Vec<&str> = items.iter().map(String::as_str).collect();
+    let topics = json!({"topics": ["program.", "transition."]});
+    c.ok("subscribe", topics.clone());
+    group(&mut c, "VIRTUAL-2", "s1");
+    both_play(&mut c, "name:A", &items, [Some(0), Some(1)], [0, 1]);
+    let hold = |c: &mut Client, db: f64| {
+        c.ok("set", json!({"path": "srcs:*.gain.mute", "value": db}));
+        for id in ["prog:main", "prog:s1"] {
+            let v = json!({"gain.mute": db, "gain.user": -3.0});
+            c.ok("set", json!({"path": format!("{id}.defaults"), "value": v}));
+        }
+    };
+    let mutes = |c: &mut Client| {
+        ["VIRTUAL-1", "VIRTUAL-2"].map(|o| c.get(&format!("cur:{o}.gain.mute")).as_f64().unwrap())
+    };
+    let file = srv.path("config/liascape/user_mute.state");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    hold(&mut c, 0.0);
+    // (what the player holds as it goes, the file written while it is away, what it comes back with)
+    for (held, saved, want) in [(None, Some("true"), -96.0), (None, Some("false"), 0.0), (Some(-96.0), None, -96.0)] {
+        if let Some(db) = held {
+            hold(&mut c, db);
+            // the snapshot is from after the unmute, by more than a file time's tick
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let case = format!("held {held:?}, saved {saved:?}");
+        c.ok("quit", json!({}));
+        srv.child.as_mut().unwrap().wait().unwrap();
+        if let Some(s) = saved {
+            std::fs::write(&file, s).unwrap();
+        }
+        srv.respawn(&["--restore"]);
+        c = srv.client();
+        c.ok("subscribe", topics.clone());
+        assert_eq!(mutes(&mut c), [want; 2], "{case}: what plays");
+        step_for(&mut c, 50, 1000);
+        c.events.clear();
+        for id in ["prog:main", "prog:s1"] {
+            let d = c.get(&format!("{id}.defaults"));
+            assert_eq!(d["gain.user"], json!(-3.0), "{case}: {id}'s other defaults stay: {d}");
+            c.ok("program.next", json!({"id": id}));
+        }
+        step_until(&mut c, 16, 3000, "both next", n_currents(2));
+        assert_eq!(mutes(&mut c), [want; 2], "{case}: the next wallpapers");
+        step_for(&mut c, 50, 1500);
     }
 }
 

@@ -91,6 +91,7 @@ fn serve_cmd(root: &Path, extra: &[&str]) -> Command {
     .args(extra)
     .env("XDG_RUNTIME_DIR", root.join("run"))
     .env("XDG_STATE_HOME", root.join("state"))
+    .env("XDG_CONFIG_HOME", root.join("config"))
     .stdin(Stdio::null())
     .stdout(Stdio::null())
     .stderr(Stdio::from(
@@ -4288,6 +4289,7 @@ fn wayland_serve_args_and_missing_compositor() {
         c.args(args)
             .env("XDG_RUNTIME_DIR", root.join("run"))
             .env("XDG_STATE_HOME", root.join("state"))
+            .env("XDG_CONFIG_HOME", root.join("config"))
             .env("WAYLAND_DISPLAY", root.join("no-such-wayland-0"))
             .env_remove("WAYLAND_SOCKET")
             .stdin(Stdio::null())
@@ -5982,6 +5984,7 @@ fn t20e_wayland_present_heap_stays_flat() {
     cmd.args(["serve", "--no-supervise", "--clock", "real", "--ao", "null"])
         .env("XDG_RUNTIME_DIR", root.join("run"))
         .env("XDG_STATE_HOME", root.join("state"))
+        .env("XDG_CONFIG_HOME", root.join("config"))
         .env("WAYLAND_DISPLAY", &display)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -7503,6 +7506,7 @@ fn wayland_render_worker_plays_video() {
             .args(["--render-worker", mode])
             .env("XDG_RUNTIME_DIR", root.join("run"))
             .env("XDG_STATE_HOME", root.join("state"))
+            .env("XDG_CONFIG_HOME", root.join("config"))
             .env("WAYLAND_DISPLAY", &display)
             .env_remove("DISPLAY")
             .stdin(Stdio::null())
@@ -11204,6 +11208,55 @@ fn mpv_source_teardown_never_skips_bus_cycles() {
     // after it. A run outside that is plain lateness: counted, not the race.
     let leaving = Leaving { kind: "source.teardown", window: (-55.0, 5.0) };
     assert_no_lost_cycles(&mut c, &left, &runs, leaving, SWITCHES, &lost);
+}
+
+/// A mute saved while the player is away (`user_mute.state`; no backend here, as in its reconnect
+/// gap or with the app closed): the restarted player plays on without one sound at the sink. An
+/// unmute saved the same way is heard again, which shows that the recording hears.
+#[test]
+fn a_mute_while_the_player_is_away_is_never_heard() {
+    let Some((serial, root, pw)) = private_pw() else {
+        return;
+    };
+    let mut srv = scene_audio_serve(&pw, root.clone(), serial);
+    let mut c = srv.client();
+    let red = s(&ensure_clip("tr_red_10s", RED_10S)).to_string();
+    let a = create_src(&mut c, json!({"path": red, "loop": true, "gain.mute": 0.0}));
+    show_all(&mut c, &a);
+    wait_for(Duration::from_secs(5), "the tone on the bus", || {
+        (bus_db(&mut c, 200.0) > -26.0).then_some(())
+    });
+    let file = root.join("config/liascape/user_mute.state");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let run = pw.run_dir();
+    let args = ["--ao", "pipewire", "--clock", "real", "--log-level", "debug", "--restore"];
+    for (saved, want_db) in [("true", -96.0), ("false", 0.0)] {
+        c.ok("quit", json!({}));
+        assert!(srv.wait_exit(Duration::from_secs(10)).is_some(), "quit");
+        std::fs::write(&file, saved).unwrap();
+        let wav = root.join(format!("away-{saved}.wav"));
+        let rec = record_sink(&pw, &wav);
+        srv.respawn(&args, &[("PIPEWIRE_RUNTIME_DIR", run.as_path())]);
+        c = srv.client();
+        let id = wait_for(Duration::from_secs(5), "restored source", || {
+            let v = content(&mut c, "VIRTUAL-1");
+            (!v.is_empty()).then_some(v)
+        });
+        onset_after_flow(&mut c, &id, "anticlick", 0.0); // its sound is on, whatever its mute
+        std::thread::sleep(Duration::from_millis(1000));
+        let mute = c.ok("get", json!({"path": format!("{id}.gain.mute")}))["value"].clone();
+        let (left, _) = stop_sink_recording(rec, &wav);
+        // The new bus measures its latency with lone samples at −60 dBFS (`audio::bus` `IMPULSE`), and this recording
+        // runs through its start: a sound is two samples in a row.
+        let peak = left.windows(2).fold(0.0f32, |m, w| m.max(w[0].abs().min(w[1].abs())));
+        println!("saved {saved}: gain.mute {mute}, peak {peak}");
+        if want_db < 0.0 {
+            assert!(peak < 1e-4, "muted while the player was away, yet heard: peak {peak}, gain.mute {mute}");
+        } else {
+            assert!(peak > 0.01, "unmuted while the player was away, yet silent: gain.mute {mute}");
+        }
+        assert_eq!(mute, json!(want_db), "saved {saved}");
+    }
 }
 
 /// The silences a recording's tone has where it is cut (`(start s, ms)`): runs of exact zeros of 16 samples or more,

@@ -36,6 +36,17 @@ pub fn state_dir() -> PathBuf {
     base.join("liascape/liascape-player")
 }
 
+/// The user's own mute as the backend saves it (`PlayerHelper.SetUserMute`; read by
+/// `snapshot::user_mute`): `$XDG_CONFIG_HOME/liascape/user_mute.state`, else under `~/.config`.
+/// `None` = neither variable is set.
+pub fn user_mute_file() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(base.join("liascape/user_mute.state"))
+}
+
 /// Crash records of scene workers: `<state>/crashes/`.
 pub fn crash_dir() -> PathBuf {
     state_dir().join("crashes")
