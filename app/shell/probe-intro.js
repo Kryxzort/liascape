@@ -67,6 +67,8 @@
 //   intro:hiddenFail  /hidden refused (a 500): the same words and no card until a button is pressed; Retry brings the cards
 //                     without the hidden one (failing again, it says so and why, each time), Show them all every card.
 //                     Refused as by a closed port (not up yet): asked again, the cards come and those words never show
+//   intro:hiddenRetryLate  /hidden refused, then Retry's read and a reconnect's both held, in both orders: the list asked
+//                     last shows, whichever answers last
 //   browse:hiddenHang a card of each source hidden and /hidden held: at the store's bound Browse's first load goes out, and
 //                     Browse shows no card but the same words and buttons; Show them all shows every card with /hidden still
 //                     out, and its answer takes the hidden ones away
@@ -734,6 +736,8 @@ app.whenReady().then(async () => {
     // onto the Library's error with Retry, and Retry with the backend back brings the cards
     // the frames in which a page says that the hidden wallpapers couldn't be read
     const SAID_WATCH = `window.__said = 0; { const f = () => { if (document.querySelector('[data-wf-none="hiddenError"]')) window.__said++; requestAnimationFrame(f); }; requestAnimationFrame(f); }`;
+    // the page's sockets, to lose one
+    const SOCK_WATCH = `{ const W = window.WebSocket; window.__socks = []; window.WebSocket = class extends W { constructor(...a) { super(...a); window.__socks.push(this); } }; }`;
     const errorCell = (name, kind, off) => cell(name, async () => {
       if (off) { await open(); await frames(); }
       const dead = kind === "dead" || kind === "hung", late = dead ? DOWN_MS + DOWN_LATE_MS : 0, sampleMs = late + 3000;
@@ -831,8 +835,7 @@ app.whenReady().then(async () => {
       return new Set(firsts).size !== firsts.length ? [`a source's first page was asked more than once: ${J(firsts)}`] : [];
     });
     for (const what of ["settings", "sources"]) await cell(`browse:refused:${what}`, async () => {
-      // the page's sockets, to lose one
-      await open({ stub: `no/${what}`, pre: `{ const W = window.WebSocket; window.__socks = []; window.WebSocket = class extends W { constructor(...a) { super(...a); window.__socks.push(this); } }; }` });
+      await open({ stub: `no/${what}`, pre: SOCK_WATCH });
       if (!(await cardsAndToggle())) return ["no card with a filter toggle within 20 s"];
       if (!(await openBrowse())) return ["no Browse tab"];
       await sleep(1000);
@@ -1000,6 +1003,34 @@ app.whenReady().then(async () => {
           await sleep(500);
           const had = await js("window.__had") > 0;
           if (had !== wantHidden) v.push(`${button}: the hidden card ${had ? "showed" : "didn't show"} (want it ${wantHidden ? "there: every card was asked for" : "never"})`);
+        }
+        return v;
+      } finally { await h.unhide(); }
+    });
+    await cell("intro:hiddenRetryLate", async () => {
+      const h = await hideOne(); if (!h) return ["couldn't hide a card of the stack's library — proved nothing"];
+      const v = [];
+      try {
+        // Retry's read and a reconnect's, both held: the one asked first answers with a list from before the card was hidden
+        const retry = () => js(`[...document.querySelectorAll('[data-wf-none="hiddenError"] button')].find((b) => b.textContent === "Retry")?.click()`);
+        const reconnect = () => js(`window.__socks.forEach((x) => x.close()); true`);
+        for (const [what, first, second, olderLast] of [["a reconnect asked after Retry", retry, reconnect, true], ["Retry asked after a reconnect", reconnect, retry, false]]) {
+          await open({ stub: "no/hidden", pre: `${h.watch} ${SOCK_WATCH}` });
+          if (!(await hiddenNote(8000))) return [...v, `${what}: nothing says that the hidden wallpapers couldn't be read — proved nothing`];
+          await js(`{ const f = window.fetch; window.__held = []; window.fetch = async (u, o) => {
+            if (new URL(String(u?.url ?? u), location.href).pathname !== "/hidden") return f(u, o);
+            const old = !window.__held.length; await new Promise((ok) => window.__held.push(ok));
+            return old ? new Response(JSON.stringify({ library: {}, browse: {} }), { status: 200, headers: { "Content-Type": "application/json" } }) : f(u, o); }; } true`);
+          const asked = (n) => until(() => js(`window.__held.length >= ${n}`), 5000);
+          await first(); const one = await asked(1);
+          await second(); if (!one || !(await asked(2))) return [...v, `${what}: the two reads weren't both asked — proved nothing`];
+          await js(`window.__held[${olderLast ? 1 : 0}](); true`);
+          if (!(await until(cardKeys, 5000))) return [...v, `${what}: no card came with the first answer — proved nothing`];
+          await sleep(300); const had = await js("window.__had");
+          if (olderLast === had > 0) return [...v, `${what}: the hidden card showed in ${had} frame(s) at the first answer — proved nothing`];
+          await js(`window.__held[${olderLast ? 0 : 1}](); true`); await sleep(1000);
+          const keys = await cardKeys();
+          if (!keys || keys.includes(h.key)) v.push(`${what}: ${keys ? `the older list ${olderLast ? "replaced the newer one" : "stayed"}, the hidden card shows` : "no card shows at the end"}`);
         }
         return v;
       } finally { await h.unhide(); }

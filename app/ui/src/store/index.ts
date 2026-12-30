@@ -880,6 +880,17 @@ const LOCAL_FOR = "local", HIDDEN_FOR = "hidden", NONE_FOR = "none";
 // grows with every change of the store's hidden cards: a resync's /hidden read that started before one is dropped (it may predate
 // a Hide that landed meanwhile)
 let hiddenGen = 0;
+// GET /hidden is read by every pass and by Retry, and either may answer first: only a read asked after the one that shows is
+// applied, and none once the page or an event has changed the list since. Guard: probe-intro intro:hiddenRetryLate
+let hiddenAsks = 0, hiddenShown = 0;
+const askHidden = () => {
+  const ask = ++hiddenAsks, gen = hiddenGen;
+  return (h: HiddenState) => {
+    if (gen !== hiddenGen || ask < hiddenShown) return;
+    hiddenShown = ask;
+    useStore.setState({ hidden: { library: h.library ?? {}, browse: h.browse ?? {} }, hiddenGate: "open" });
+  };
+};
 type FavSync = "none" | "open" | "check";
 // the favourites' read on its way (loadFavorites): its promise, the sync it sent and the account epoch it started in, and the
 // read wanted after it. favEpoch grows with every change of the usable sign-in (the subscription at the end of this file): a
@@ -1062,10 +1073,9 @@ export const useStore = create<State>((set, get) => ({
   async retryHidden() {
     if (retryingHidden) return;
     retryingHidden = true;
-    const gen = hiddenGen, slow = setTimeout(() => set({ hiddenRetry: "Trying again…" }), HIDDEN_RETRY_SAY_MS);
+    const apply = askHidden(), slow = setTimeout(() => set({ hiddenRetry: "Trying again…" }), HIDDEN_RETRY_SAY_MS);
     try {
-      const h = await api.hidden(AbortSignal.timeout(BACKEND_DOWN_MS));
-      if (gen === hiddenGen) get().setHidden(h);
+      apply(await api.hidden(AbortSignal.timeout(BACKEND_DOWN_MS)));
     } catch (e) {
       // the count makes the same reason read as a new try. Guard: probe-intro intro:hiddenFail, browse:hiddenFail
       hiddenRetries++;
@@ -2320,7 +2330,7 @@ async function readBackend(set: Setter, get: () => State): Promise<boolean> {
     if (gen === passGen && !get().libraryRead && !(e instanceof TypeError)) set({ libraryError: libraryFailedWords(e) });
     throw e;
   });
-  const curQ = askCurrent(), hGen = hiddenGen, sGen = screensEvents, tGen = todoEvents;
+  const curQ = askCurrent(), applyHidden = askHidden(), sGen = screensEvents, tGen = todoEvents;
   let hiddenDown = false;
   const hiddenRead = api.hidden().catch((e: unknown) => { hiddenDown = e instanceof TypeError; throw e; });
   // the bar of the screen that will be selected (the first read brings the selection kept in screens.json): one read, and no
@@ -2348,7 +2358,7 @@ async function readBackend(set: Setter, get: () => State): Promise<boolean> {
   // core read). One that is up and hasn't told them for BACKEND_DOWN_MS since it was first heard in a pass has failed to,
   // though later passes asked again: the cards never stay away for good. Guard: probe-intro intro:dead, intro:hiddenFail
   const hidden = r(hiddenRead).then((v) => land(() => {
-    if (v && hGen === hiddenGen) set({ hidden: { library: v.v.library ?? {}, browse: v.v.browse ?? {} }, hiddenGate: "open" }); // none changed meanwhile
+    if (v) applyHidden(v.v);
     else if (!hiddenDown && get().hiddenGate === "wait") set({ hiddenGate: "failed" });
   }));
   const hiddenBound = alive.then(() => new Promise<void>((ok) => setTimeout(() => {
