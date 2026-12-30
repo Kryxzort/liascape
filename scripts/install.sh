@@ -200,31 +200,7 @@ fi
 echo "==> installing 'liascape' (bare = the app; 'liascape help' = the CLI)"
 install -Dm755 "$ROOT/scripts/liascape" "$S_BIN/liascape"
 
-mkdir -p "$S_APPS"
-cat > "$S_APPS/liascape.desktop" <<EOF
-[Desktop Entry]
-Name=Liascape
-Comment=Live wallpaper manager (Wayland)
-Exec=$BINDIR/liascape
-Icon=liascape
-Type=Application
-Categories=Utility;
-Keywords=wallpaper;live wallpaper;animated;video;scene;Wallpaper Engine;Wayland;
-StartupWMClass=liascape
-EOF
-# The quick switcher's own entry, never shown in a menu: KWin (KDE Plasma before 6.8) takes a screenshot only for a
-# program whose desktop entry asks for its interface, the entry whose Exec resolves to the caller's executable; the
-# switcher copies the desktop behind it that way for its blur (src/player/src/bin/liascape-switcher/kwin_capture.rs).
-cat > "$S_APPS/liascape-switcher.desktop" <<EOF
-[Desktop Entry]
-Type=Application
-Name=Liascape quick switcher
-Comment=Pick a wallpaper on screen (bind "liascape switcher" to a key)
-Exec=$LIBEXEC/liascape-switcher
-Icon=liascape
-NoDisplay=true
-X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2
-EOF
+bash "$ROOT/scripts/install-entries.sh" "$S_APPS" "$BINDIR/liascape" "$LIBEXEC/liascape-switcher"
 # only for a direct install: in a package the cache belongs to the system (its package manager rebuilds it), and a staged
 # mimeinfo.cache would clash with the one already on disk
 if [ -z "$DESTDIR" ]; then update-desktop-database "$S_APPS" 2>/dev/null || true; fi

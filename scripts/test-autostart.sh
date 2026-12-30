@@ -8,6 +8,9 @@
 #           commented-out one doesn't count, a FIFO among the files never blocks the search.
 #  command: the entry's Exec is the AppImage itself ($APPIMAGE, quoted for a space), else the launcher (LIASCAPE_LAUNCHER;
 #           a Nix store path only without a profile link on PATH), else `liascape` on PATH, else none (and why).
+#  installed: the menu entries an install writes (scripts/install-entries.sh: the app's and the quick switcher's): their Exec
+#           quoted for a folder with a space, bare for a plain one, and for one with every reserved character the same as
+#           the backend's own quoting.
 #  entry:   through a private backend: POST /settings writes $XDG_CONFIG_HOME/autostart/liascape.desktop at once (Exec, the
 #           marker) and removes it again; every other file in that folder is never touched (bytes, mtime, nothing added);
 #           a liascape.desktop the user wrote is left alone either way; a compositor line added later takes the entry away
@@ -17,6 +20,7 @@
 # manager) and a backend whose player is an `exit 1` stub. Never touches the real autostart folder or compositor config.
 #
 # Usage: scripts/test-autostart.sh [--no-build]   LIASCAPE_BACKEND_DLL=<dll>: another backend build (a RED run).
+#   LIASCAPE_INSTALL_ENTRIES=<script>: another install-entries.sh (a RED run).
 #   LIASCAPE_KEEP_TMP=1 keeps the temp folder; a failed run keeps only its logs and prints where (last line).
 # Needs: dotnet (or DOTNET=…), unshare + ip (iproute2), curl, jq.
 # Last line `RESULT pass=N fail=M`, exit 0 = pass.
@@ -161,6 +165,23 @@ check "command: no launcher → liascape on PATH" "$(jf .exec)" "$LP/liascape re
 detect none PATH="$SD"
 check "command: nothing resolves → no Exec" "$(jf '.exec|tostring') $(jf 'has("state")')" "null true"
 [ "$(jf .missing)" != "null" ] && [ -n "$(jf .missing)" ] && ok "command: nothing resolves → says why" || bad "command: no reason when nothing resolves"
+
+# ---- installed: the menu entries of an install ---------------------------------------------------------------------------
+ENTRIES=${LIASCAPE_INSTALL_ENTRIES:-$ROOT/scripts/install-entries.sh}
+exec_of() { sed -n 's/^Exec=//p' "$1"; }
+# installed <n> <prefix> → the two entries of an install there, written in $T/apps-<n>
+installed() { bash "$ENTRIES" "$T/apps-$1" "$2/bin/liascape" "$2/libexec/liascape/liascape-switcher" 2>"$T/entries-$1.log" || bad "installed: $2: $(head -c 300 "$T/entries-$1.log")"; }
+installed plain /usr
+check "installed: a plain folder's app entry" "$(exec_of "$T/apps-plain/liascape.desktop")" "/usr/bin/liascape"
+check "installed: a plain folder's switcher entry" "$(exec_of "$T/apps-plain/liascape-switcher.desktop")" "/usr/libexec/liascape/liascape-switcher"
+installed space "/home/u/My Apps"
+check "installed: a folder with a space: the app entry is quoted" "$(exec_of "$T/apps-space/liascape.desktop")" '"/home/u/My Apps/bin/liascape"'
+check "installed: a folder with a space: the switcher entry is quoted" "$(exec_of "$T/apps-space/liascape-switcher.desktop")" '"/home/u/My Apps/libexec/liascape/liascape-switcher"'
+ODD='/home/u/50% "a" `b` $c \d;e'
+installed odd "$ODD"
+detect odd LIASCAPE_LAUNCHER="$ODD/bin/liascape"
+check "installed: every reserved character, as the spec asks" "$(exec_of "$T/apps-odd/liascape.desktop")" '"/home/u/50%% \\"a\\" \\`b\\` \\$c \\\\d;e/bin/liascape"'
+check "installed: …as the backend quotes the autostart entry" "$(exec_of "$T/apps-odd/liascape.desktop") restore" "$(jf .exec)"
 
 # ---- entry: written, removed, nothing else touched ---------------------------------------------------------------------
 AD=$C/autostart; E=$AD/liascape.desktop

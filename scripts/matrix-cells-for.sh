@@ -80,6 +80,7 @@ for f in $FILES; do
     # the tray icon: its own script, the Settings row its probe cells
     src/tray/*|src/backend/Helpers/TrayHelper.cs|src/backend/Helpers/RecentWallpapers.cs|scripts/test-tray.sh) echo "  $f → nothing in the matrix (bash scripts/test-tray.sh; --probe probe-settings.js --only tray)" >&2; runs probe-settings.js tray ;;
     # "Start with your desktop": the entry and the detection have their own script, the Settings row its probe cells
+    scripts/install-entries.sh) echo "  $f → nothing in the matrix (bash scripts/test-autostart.sh)" >&2 ;;
     src/backend/Helpers/Autostart.cs|scripts/test-autostart.sh) echo "  $f → nothing in the matrix (bash scripts/test-autostart.sh; --probe probe-settings.js --only autostart)" >&2; runs probe-settings.js autostart ;;
     # how long "Use the Steam app" holds Steam: the page's word (the Workshop on Browse) and the shell's window-shown signal
     app/ui/src/hooks/useSteamAppPresence.ts|app/shell/preload.js) echo "  $f → nothing in the matrix (--probe probe-steam.js --only browse:appPresence; bash scripts/test-steam-app-hold.sh; the picker: --probe probe-sidebar.js --only lib:sceneFile)" >&2; runs probe-steam.js browse:appPresence; runs probe-sidebar.js lib:sceneFile ;;
