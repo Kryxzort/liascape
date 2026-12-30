@@ -157,7 +157,7 @@ internal static class WallpaperEngineScraper
                     return;
                 }
             }
-            catch { }
+            catch (Exception e) when (e is not OperationCanceledException) { }
 
             // Fallback: frame 1
             if (File.Exists(tmp)) File.Delete(tmp);
@@ -170,7 +170,7 @@ internal static class WallpaperEngineScraper
                     return;
                 }
             }
-            catch { }
+            catch (Exception e) when (e is not OperationCanceledException) { }
 
             // Fallback: frame 0
             if (File.Exists(tmp)) File.Delete(tmp);
@@ -180,7 +180,7 @@ internal static class WallpaperEngineScraper
                 if (File.Exists(tmp) && new FileInfo(tmp).Length > 0)
                     File.Move(tmp, outputPath, overwrite: true);
             }
-            catch { }
+            catch (Exception e) when (e is not OperationCanceledException) { }
         }
         finally
         {
@@ -188,7 +188,8 @@ internal static class WallpaperEngineScraper
         }
     }
 
-    // throws when ffmpeg failed, timed out or isn't there: each caller tries its next frame
+    // throws when ffmpeg failed, timed out or isn't there: each caller tries its next frame, except once the app is stopping
+    // (OperationCanceledException)
     private static async Task RunFfmpeg(params string[] args)
     {
         var run = await ChildProcess.RunAsync("ffmpeg", args, TimeSpan.FromSeconds(10));

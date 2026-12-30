@@ -426,9 +426,11 @@ public static class LibraryFactsOps
     }
 
     // "W x H" of a video's (or image's) first video stream as displayed (a ±90° rotation swaps them); "" = it has no video
-    // stream or ffprobe can't read it (kept until the file changes); null = ffprobe couldn't run or didn't answer in time.
+    // stream, ffprobe can't read it, or it isn't a regular file (a FIFO would hold ffprobe for its whole limit); kept until
+    // the file changes. null = ffprobe couldn't run or didn't answer in time.
     private static async Task<string?> VideoSizeOfAsync(string path)
     {
+        if (ApiSecurity.ReadHead(path, 1) == null) return "";
         var probe = await ChildProcess.RunAsync("ffprobe",
             ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height:stream_tags=rotate:stream_side_data=rotation",
                 "-of", "json", path],

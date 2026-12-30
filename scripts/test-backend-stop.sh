@@ -6,7 +6,7 @@
 #  idle · a WebSocket client on /events (an open app page; it must be sent a close frame, 1001) · a wallpaper playing in a
 #  private headless liascape-player with a page connected · a /media download whose reader stopped reading (a paused
 #  <video>) · the library's clip sweep encoding (its nice'd ffmpeg children stopped with it; again with a late stop that has
-#  nothing to hand off) · a Steam client session open
+#  nothing to hand off) · an ffprobe stuck on a library file nothing writes to (a FIFO; gone with the backend) · a Steam client session open
 #  (the anonymous one a Workshop item's facts open, a QR sign-in waiting for the phone: a stand-in CM on loopback, whose
 #  TCP session SteamKit2 runs on a foreground thread) · a Steam session still asking Steam's directory for a server (a
 #  stand-in that never answers; SteamKit2's disconnect waits for that lookup) · the backend in a systemd
@@ -88,7 +88,7 @@ teardown() {
   "$B" ctl --timeout-ms 1000 quit >/dev/null 2>&1   # a clean quit ends the supervisor too
   gentle "$SP"
   [ -n "$MGR" ] && { kill -s RTMIN+24 "$MGR" 2>/dev/null; gentle "$MGR"; }   # RTMIN+24: a user manager exits at once
-  for p in $(pgrep -f "ffmpeg .*$T/" 2>/dev/null); do gentle "$p"; done
+  for p in $(pgrep -f "ff(mpeg|probe) .*$T/" 2>/dev/null); do gentle "$p"; done
 }
 trap teardown EXIT
 trap 'exit 130' INT TERM HUP
@@ -280,6 +280,25 @@ took=$(stop_ms); judge "late" "$took"
 check "late: nothing was handed off (else this proved nothing)" "$(grep -c 'previews: the rest goes on' "$T/late.log")" 0
 for _ in $(seq 1 30); do pgrep -f "ffmpeg .*$T/" >/dev/null || break; sleep 0.1; done
 check "late: no encode outlived the backend" "$(pgrep -fc "ffmpeg .*$T/")" 0
+
+echo "== an ffprobe stuck on a library file nothing writes to"
+# Opening a FIFO with no writer never returns, so its ffprobe ends only when something kills it (Helpers/ChildProcess.cs).
+FF=$LIB/imported/fifo/fifo.mp4
+mkdir -p "$LIB/imported/fifo"; mkfifo "$FF"
+start probe
+stuck() { pgrep -fc "ffprobe .*$T/"; }
+duration() { api -G --data-urlencode "path=$1" "$U/library/duration"; }
+check "probe: a video's length is read" "$(duration "$LIB/imported/a/a.mp4" | jq -r '.seconds | round')" 60
+for _ in $(seq 1 50); do grep -q 'library-facts: frame sizes of' "$T/probe.log" && break; sleep 0.1; done
+check "probe: the facts pass gets past the FIFO at once" "$(grep -c 'library-facts: frame sizes of' "$T/probe.log")" 1
+duration "$FF" >/dev/null & DP=$!
+for _ in $(seq 1 100); do pgrep -f "ffprobe .*format=duration .*$FF" >/dev/null && break; sleep 0.1; done
+check "probe: an ffprobe hangs on the FIFO (else this proved nothing)" "$(pgrep -f "ffprobe .*format=duration .*$FF" >/dev/null && echo yes || echo no)" yes
+took=$(stop_ms); judge "probe" "$took"
+for _ in $(seq 1 30); do [ "$(stuck)" = 0 ] && break; sleep 0.1; done
+check "probe: no ffprobe outlived the backend" "$(stuck)" 0
+for p in $(pgrep -f "ffprobe .*$T/" 2>/dev/null); do gentle "$p"; done
+wait "$DP" 2>/dev/null; rm -rf "$LIB/imported/fifo"
 
 # A stand-in for Steam's CM servers (LIASCAPE_STEAM_CM_SERVER, Helpers/SteamAnonymous.cs Connect) and, later, for its
 # directory web API (LIASCAPE_STEAM_DIRECTORY, SteamAnonymous.NewClient): it accepts the TCP connection and never answers,

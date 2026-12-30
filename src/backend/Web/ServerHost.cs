@@ -137,10 +137,13 @@ public static class ServerHost
         app.Lifetime.ApplicationStopping.Register(() =>
         {
             var s = SettingsService.Load();
-            // the previews still to make go on in a detached worker (only started here, never waited for)
+            // a running import goes on at the next start; before HandOff ends its ffmpeg, which it would take for its file's failure
+            // Guard: scripts/test-folder-import.sh § cut off
+            PendingImports.Stop();
+            // the previews still to make go on in a detached worker (only started here, never waited for); every tool this
+            // process runs ends (ChildProcess.StopAll)
             PreviewWorker.HandOff();
             AudioMonitor.Shutdown();
-            PendingImports.Stop(); // a running import goes on at the next start
             FolderWatch.Stop(); // no pass starts while the app stops
             SteamClientHold.Shutdown(); // "Playing Wallpaper Engine" ends with the app, not after the linger
             SteamAnonymous.Shutdown(); // every Steam client session: an open one keeps the process alive (its thread)
@@ -315,22 +318,10 @@ public static class ServerHost
         if (!background) _ffmpegGate.Wait();
         try
         {
-            var psi = new ProcessStartInfo(background ? "nice" : "ffmpeg") { RedirectStandardError = true, RedirectStandardOutput = true, UseShellExecute = false };
-            if (background) foreach (var a in new[] { "-n", "19", "ionice", "-c3", "ffmpeg" }) psi.ArgumentList.Add(a);
-            foreach (var a in args) psi.ArgumentList.Add(a);
-            // one of the previews' encodes: the stop ends it and starts no more (ClipStore.StartEncode); callers catch the throw
-            using var p = ClipStore.StartEncode(psi) ?? throw new InvalidOperationException("the previews have stopped");
-            try
-            {
-                // drain both pipes concurrently — a full stderr buffer while we block reading stdout (or vice
-                // versa) deadlocks the child; ReadToEndAsync on one + sync read on the other avoids it.
-                var errTask = p.StandardError.ReadToEndAsync();
-                p.StandardOutput.ReadToEnd();
-                var err = errTask.GetAwaiter().GetResult();
-                p.WaitForExit(15000);
-                return err;
-            }
-            finally { ClipStore.EncodeEnded(p); }
+            var run = ChildProcess.RunAsync(background ? "nice" : "ffmpeg",
+                background ? ["-n", "19", "ionice", "-c3", "ffmpeg", .. args] : args, TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+            // what a killed one wrote is half a picture: callers catch the throw and don't look at it
+            return run.Exit != null ? run.Err : throw new InvalidOperationException("ffmpeg isn't installed, or ran out of time");
         }
         finally { if (!background) _ffmpegGate.Release(); }
     }
@@ -839,8 +830,8 @@ public static class ServerHost
             return Results.Json(new HiddenAnswer(s.Library, s.Browse, AppOps.UndoDepth()));
         });
         app.MapGet("/library/undo-depth", () => Results.Json(AppOps.UndoDepth()));
-        app.MapGet("/library/duration", (string path) => ApiSecurity.MediaAllowed(path)
-            ? Results.Json(new { seconds = AppOps.GetDurationSeconds(path) }) : Results.Json(new { error = "not a library path" }, statusCode: 403));
+        app.MapGet("/library/duration", async (string path, HttpContext ctx) => ApiSecurity.MediaAllowed(path)
+            ? Results.Json(new { seconds = await AppOps.GetDurationSecondsAsync(path, ctx.RequestAborted) }) : Results.Json(new { error = "not a library path" }, statusCode: 403));
 
         // ---- download (web sources) --------------------------------------------------------
         app.MapPost("/download", (DownloadReq r, HttpContext ctx) => DownloadResultAsync(r.Source, r.Result, r.Apply, r.Screen, r.OneOff, ctx.RequestAborted));

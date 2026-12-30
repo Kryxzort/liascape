@@ -115,14 +115,11 @@ public static class ClipStore
     {
         try
         {
-            var psi = new ProcessStartInfo("ffprobe") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-            foreach (var a in new[] { "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height:format=duration", "-of", "json", path })
-                psi.ArgumentList.Add(a);
-            using var p = Process.Start(psi)!;
-            var errTask = p.StandardError.ReadToEndAsync();
-            var outTask = p.StandardOutput.ReadToEndAsync();
-            if (!p.WaitForExit(20000)) { try { p.Kill(true); } catch { } return null; }
-            using var j = JsonDocument.Parse(outTask.GetAwaiter().GetResult());
+            var probe = ChildProcess.RunAsync("ffprobe",
+                ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height:format=duration", "-of", "json", path],
+                TimeSpan.FromSeconds(20)).GetAwaiter().GetResult();
+            if (probe.Exit == null) return null;
+            using var j = JsonDocument.Parse(probe.Out);
             var s = j.RootElement.GetProperty("streams")[0];
             double dur = 0;
             if (j.RootElement.TryGetProperty("format", out var f) && f.TryGetProperty("duration", out var d))
@@ -339,7 +336,7 @@ public static class ClipStore
         if (background) foreach (var a in new[] { "-n", "19", "ionice", "-c3", "ffmpeg" }) psi.ArgumentList.Add(a);
         foreach (var a in args) psi.ArgumentList.Add(a);
         Process p;
-        try { if (StartEncode(psi) is not { } sp) return false; p = sp; } catch { return false; }
+        try { if (ChildProcess.Start(psi) is not { } sp) return false; p = sp; } catch { return false; }
         using (p)
         {
             try
@@ -354,29 +351,10 @@ public static class ClipStore
                 try { Task.WaitAll([e, o], 5000); } catch { }
                 if (p.ExitCode != 0) return false;
             }
-            finally { EncodeEnded(p); }
+            finally { ChildProcess.Ended(p); }
         }
         try { return new FileInfo(dst).Length > 0; } catch { return false; }
     }
-
-    // Every ffmpeg the previews start (these clips, ServerHost.RunFfmpeg's stills and gif trims), so that StopAll ends them
-    // all and none starts after it: the process that stops (serve's stop, a worker the app takes the queue over from) never
-    // leaves one encoding behind it, whether or not it had work to hand off. A card's own clip and its stand-ins never see
-    // the queue's token, and a child goes on when its parent exits. Guard: scripts/test-backend-stop.sh "late".
-    private static readonly HashSet<Process> _encodes = new();
-    private static bool _encodesClosed;
-    // null once StopAll ran; started under the lock, so StopAll can't miss one starting at that moment
-    internal static Process? StartEncode(ProcessStartInfo psi)
-    {
-        lock (_encodes)
-        {
-            if (_encodesClosed) return null;
-            var p = Process.Start(psi);
-            if (p != null) _encodes.Add(p);
-            return p;
-        }
-    }
-    internal static void EncodeEnded(Process p) { lock (_encodes) _encodes.Remove(p); }
 
     // `tmp` becomes `dst` unless `dst` appeared meanwhile (the same clip made by a card's request and the worker at once): a
     // card may be playing that one, and a file replaced under a playing <video> breaks it mid-play. False: it was there.
@@ -650,15 +628,12 @@ public static class ClipStore
                 || _running is { Sweep: true } or { Backfill: not null } || PreviewBackfill.HasWork();
     }
     // nothing more starts, and the running encode stops (its half-made file deleted): another process makes it. Every other
-    // encode this process runs (a card's own, a still) ends too, and none starts after this (StartEncode).
+    // tool this process runs (a card's own clip, which never sees the queue's token, a still, an ffprobe) ends too, and none
+    // starts after this, whether or not there was work to hand off. Guard: scripts/test-backend-stop.sh "late", "probe".
     internal static void StopAll(string why)
     {
         lock (_lock) { _stopped = true; StopReason = why; _runningCts?.Cancel(); }
-        lock (_encodes)
-        {
-            _encodesClosed = true;
-            foreach (var p in _encodes) try { p.Kill(true); } catch { }
-        }
+        ChildProcess.StopAll();
         _wake.Release();
     }
     // true once no job runs (StopAll first: no next one starts)

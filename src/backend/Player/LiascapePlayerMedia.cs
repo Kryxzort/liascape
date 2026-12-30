@@ -2567,18 +2567,11 @@ public static class LiascapePlayerMedia
         string? bus = null;
         try
         {
-            var psi = new ProcessStartInfo("pactl") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
-            psi.ArgumentList.Add("list"); psi.ArgumentList.Add("short"); psi.ArgumentList.Add("sinks");
-            using var p = Process.Start(psi);
-            if (p != null)
+            var sinks = ChildProcess.RunAsync("pactl", ["list", "short", "sinks"], TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+            foreach (var line in sinks.Out.Split('\n'))
             {
-                var o = p.StandardOutput.ReadToEnd();
-                p.WaitForExit(2000);
-                foreach (var line in o.Split('\n'))
-                {
-                    var cols = line.Split('\t');
-                    if (cols.Length > 1 && cols[1].Trim() == "liascape-player-bus") { bus = cols[0].Trim(); break; }
-                }
+                var cols = line.Split('\t');
+                if (cols.Length > 1 && cols[1].Trim() == "liascape-player-bus") { bus = cols[0].Trim(); break; }
             }
         }
         catch { }

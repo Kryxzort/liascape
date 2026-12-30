@@ -18,7 +18,7 @@ namespace Liascape.Web;
 //     on disk; one still running after 10 s is killed with its process group. Nothing finished is made again, and nothing
 //     is made by both: serve's worker starts nothing before the lock is its own, however long that takes. Any other
 //     process (a CLI command run with no backend) never owns the queue: it makes nothing and stops no worker.
-//   - `serve`'s stop (HandOff, ApplicationStopping) ends every encode serve runs, work or none (ClipStore.StopAll: none
+//   - `serve`'s stop (HandOff, ApplicationStopping) ends every tool serve runs, work or none (ClipStore.StopAll: none
 //     outlives serve), then starts `previews-worker` when the queue holds work: detached
 //     (`setsid`, its own systemd scope when the user manager is known to take one: UserScope.KnownPrefix, never probed
 //     here), the whole process at idle priority (nice 19, idle I/O: every ffmpeg it starts inherits both), stdio to
@@ -106,7 +106,7 @@ public static class PreviewWorker
     }
 
     // the worker's own process group (setsid made it the leader): every process it started and still running after the
-    // stop's wait (one outside ClipStore.StartEncode, an ffprobe) ends before the worker lets the lock go
+    // stop's wait (one not started through ChildProcess) ends before the worker lets the lock go
     private static void ReapGroup()
     {
         int me = Environment.ProcessId;
@@ -165,7 +165,7 @@ public static class PreviewWorker
         {
             bool queued = ClipStore.HasQueuedWork();
             var box = PreviewBackfill.Box;
-            // serve's own encodes stop now, with work to hand off or none (a card's own clip isn't the queue's): none outlives
+            // serve's own tools stop now, with work to hand off or none (a card's own clip isn't the queue's): none outlives
             // serve, and the worker makes the queue's again once serve is gone. Guard: scripts/test-backend-stop.sh "late".
             ClipStore.StopAll("the app quit");
             if (!queued) return;
@@ -223,7 +223,7 @@ public static class PreviewWorker
                 if (stop.Wait(1000))
                 {
                     ClipStore.StopAll("the app took the queue over");
-                    // StopAll ended every encode and starts none (ClipStore.StartEncode); a job still on its way out is
+                    // StopAll ended every tool and starts none (ChildProcess.Start); a job still on its way out is
                     // waited for, and anything else its group holds is reaped until the job has ended, then once more
                     if (!ClipStore.WaitStopped(TimeSpan.FromSeconds(5)))
                         for (int round = 0; round < 8; round++) { ReapGroup(); if (ClipStore.WaitStopped(TimeSpan.FromMilliseconds(300))) break; }

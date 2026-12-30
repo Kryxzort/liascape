@@ -202,6 +202,8 @@ public static class FolderImportOps
                 if (await ImportOneAsync(f, link, watchedFrom(f), placing) is { } item) { added.Add(item); batch.Done(f.Path); }
                 else { failed.Add(ImportFailures.Nothing(f)); batch.Failed(f.Path); }
             }
+            // the app is closing, which ended its ffmpeg: still open in the batch's file, so the next start imports it once more
+            catch (Exception e) when (PendingImports.Stopping) { Console.WriteLine($"import: {f.Path}: {e.Message}"); return added; }
             catch (Exception e) { Console.WriteLine($"import: {f.Path}: {e.Message}"); failed.Add(ImportFailures.Of(f, e)); batch.Failed(f.Path); }
             Step(1);
             if (DateTime.UtcNow - shown > TimeSpan.FromSeconds(1)) { shown = DateTime.UtcNow; EventBus.Broadcast("library-synced", new { count = added.Count }); }
@@ -448,6 +450,7 @@ public static class FolderImportOps
                 pass.Had(f.Path);   // in the library before: it joins no playlist again
                 changed = true;
             }
+            catch (Exception e) when (PendingImports.Stopping) { Console.WriteLine($"watch: {f.Path}: {e.Message}"); return false; }
             catch (Exception e) { Console.WriteLine($"watch: {f.Path}: {e.Message}"); failed.Add(ImportFailures.Of(f, e)); pass.Failed(f.Path); }
         }
         ImportFailures.Report(failed.Where(x => Path.Exists(x.Path)).ToList(), asked: false);

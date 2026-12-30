@@ -219,7 +219,6 @@ public static class AppOps
         catch { return false; }
     }
 
-    // ffprobe the video length in seconds.
     // ---- scene user properties (the card settings modal's "Scene properties"; .claude/rules/backend/library.md) ----
     private static bool IsSceneItem(string path) =>
         !string.IsNullOrEmpty(path) && PlayerHelper.IsScenePath(path) && Directory.Exists(path);
@@ -336,21 +335,13 @@ public static class AppOps
                 .SelectMany(d => d?.Values.ToList() ?? []).ToList();
     }
 
-    public static double GetDurationSeconds(string path)
+    // ffprobe the video length in seconds; 0 = it can't be read, or not in time (a sleeping drive takes seconds to answer)
+    public static async Task<double> GetDurationSecondsAsync(string path, CancellationToken ct)
     {
-        try
-        {
-            var psi = new ProcessStartInfo("ffprobe") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
-            foreach (var a in new[] { "-v", "error", "-show_entries", "format=duration",
-                "-of", "default=noprint_wrappers=1:nokey=1", path })
-                psi.ArgumentList.Add(a);
-            using var proc = Process.Start(psi);
-            var output = proc?.StandardOutput.ReadToEnd().Trim();
-            proc?.WaitForExit(4000);
-            if (double.TryParse(output, NumberStyles.Float, CultureInfo.InvariantCulture, out double s)) return s;
-        }
-        catch { }
-        return 0;
+        var probe = await ChildProcess.RunAsync("ffprobe",
+            ["-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", path],
+            TimeSpan.FromSeconds(15), ct);
+        return double.TryParse(probe.Out.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double s) ? s : 0;
     }
 
     // Web-source download OR workshop acquire (the download mode's way) then import into the library. `oneOff` (a Workshop item's

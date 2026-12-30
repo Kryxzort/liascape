@@ -355,6 +355,7 @@ public static class PreviewBackfill
     private static bool Failed(Dictionary<string, string> fails, Kind k, string file) => fails.TryGetValue($"{k}|{file}", out var st) && st == StampOf(file);
     private static void Fail(Kind k, string file)
     {
+        if (ChildProcess.Stopped) return; // the stop ended its tool: the file is as good as before
         Console.WriteLine($"previews: can't make the {k.ToString().ToLowerInvariant()} of {file}: not tried again until it changes");
         string json;
         lock (_lock)

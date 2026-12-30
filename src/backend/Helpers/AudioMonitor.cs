@@ -395,17 +395,11 @@ public static class AudioMonitor
     {
         // liascape-player: its own streams are excluded by OWNERSHIP (pid / bus node / bus sink / name)
         var isOwnTask = Task.Run<Func<string, bool>?>(Liascape.Player.LiascapePlayerMedia.OwnStreamFilter, ct);
-        var proc = Tool("pactl", "list", "sink-inputs");
-        if (proc == null) return ([], []);
-
-        using (proc)
-        {
-            var output = await proc.StandardOutput.ReadToEndAsync(ct);
-            await proc.WaitForExitAsync(ct);
-            Func<string, bool>? isOwn;
-            try { isOwn = await isOwnTask; } catch (OperationCanceledException) { throw; } catch { isOwn = null; }
-            return ParseStreams(output, isOwn);
-        }
+        var inputs = await ChildProcess.RunAsync("pactl", ["list", "sink-inputs"], TimeSpan.FromSeconds(5), ct);
+        if (inputs.Exit == null) return ([], []);
+        Func<string, bool>? isOwn;
+        try { isOwn = await isOwnTask; } catch (OperationCanceledException) { throw; } catch { isOwn = null; }
+        return ParseStreams(inputs.Out, isOwn);
     }
 
     internal static (HashSet<uint> listed, HashSet<uint> foreign) ParseStreams(string output, Func<string, bool>? isOwn = null)
