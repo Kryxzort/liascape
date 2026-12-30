@@ -10,7 +10,7 @@
 #           a Nix store path only without a profile link on PATH), else `liascape` on PATH, else none (and why).
 #  installed: the menu entries an install writes (scripts/install-entries.sh: the app's and the quick switcher's): their Exec
 #           quoted for a folder with a space, bare for a plain one, and for one with every reserved character the same as
-#           the backend's own quoting.
+#           the backend's own quoting; then parsed back and run (stub programs), by the spec's rules and by `gio launch`.
 #  entry:   through a private backend: POST /settings writes $XDG_CONFIG_HOME/autostart/liascape.desktop at once (Exec, the
 #           marker) and removes it again; every other file in that folder is never touched (bytes, mtime, nothing added);
 #           a liascape.desktop the user wrote is left alone either way; a compositor line added later takes the entry away
@@ -22,7 +22,7 @@
 # Usage: scripts/test-autostart.sh [--no-build]   LIASCAPE_BACKEND_DLL=<dll>: another backend build (a RED run).
 #   LIASCAPE_INSTALL_ENTRIES=<script>: another install-entries.sh (a RED run).
 #   LIASCAPE_KEEP_TMP=1 keeps the temp folder; a failed run keeps only its logs and prints where (last line).
-# Needs: dotnet (or DOTNET=…), unshare + ip (iproute2), curl, jq.
+# Needs: dotnet (or DOTNET=…), unshare + ip (iproute2), curl, jq. The run-back checks use python3 and gio where present.
 # Last line `RESULT pass=N fail=M`, exit 0 = pass.
 set -u
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -180,8 +180,48 @@ check "installed: a folder with a space: the switcher entry is quoted" "$(exec_o
 ODD='/home/u/50% "a" `b` $c \d;e'
 installed odd "$ODD"
 detect odd LIASCAPE_LAUNCHER="$ODD/bin/liascape"
-check "installed: every reserved character, as the spec asks" "$(exec_of "$T/apps-odd/liascape.desktop")" '"/home/u/50%% \\"a\\" \\`b\\` \\$c \\\\d;e/bin/liascape"'
+check "installed: every reserved character, as the spec asks" "$(exec_of "$T/apps-odd/liascape.desktop")" 'env "/home/u/50%% \\"a\\" \\`b\\` \\$c \\\\d;e/bin/liascape"'
 check "installed: …as the backend quotes the autostart entry" "$(exec_of "$T/apps-odd/liascape.desktop") restore" "$(jf .exec)"
+
+# …and each parsed back and run as a launcher does it, on stub programs: by the spec's own rules, and by GLib's parser (`gio
+# launch`, where the machine has it) for the two entries something starts from: the menu's and the autostart one. The hidden
+# switcher entry is only matched by KWin, never launched.
+cat > "$T/spec-launch.py" <<'PY'
+import os, re, sys
+line = [l for l in open(sys.argv[1]).read().split("\n") if l.startswith("Exec=")][0][5:]
+# the string escapes first, then the quoting, then the field codes
+line = re.sub(r"\\(.)", lambda m: {"s": " ", "n": "\n", "t": "\t", "r": "\r", "\\": "\\"}.get(m[1], m[0]), line)
+args = []
+for quoted, bare in re.findall(r'"((?:\\.|[^"\\])*)"|([^ "]+)', line):
+    a = re.sub(r'\\(["`$\\])', r"\1", quoted) if not bare else bare
+    args.append(re.sub(r"%(.)", lambda m: "%" if m[1] == "%" else "", a))
+os.execvp(args[0], args)
+PY
+# runs <entry> <spec|gio> → what the stub it started says: its own path and arguments
+runs() {
+  rm -f "$T/ran"
+  if [ "$2" = spec ]; then python3 "$T/spec-launch.py" "$1" 2>"$T/launch.log"
+  else DBUS_SESSION_BUS_ADDRESS=unix:path=$T/nobus timeout 10 gio launch "$1" >"$T/launch.log" 2>&1; fi
+  for _ in $(seq 1 50); do [ -s "$T/ran" ] && break; grep -q . "$T/launch.log" && break; sleep 0.1; done
+  cat "$T/ran" 2>/dev/null || head -c 300 "$T/launch.log"
+}
+n=0
+for dir in 'My Apps' 'cash $HOME' '100% mine' 'a %f $b'; do
+  n=$((n+1)); P="$T/run-$n/$dir"; mkdir -p "$P/bin" "$P/libexec/liascape"
+  for f in "$P/bin/liascape" "$P/libexec/liascape/liascape-switcher"; do
+    printf '#!/bin/sh\nprintf "%%s|%%s" "$0" "$*" > "%s/ran"\n' "$T" > "$f"; chmod +x "$f"
+  done
+  installed "run-$n" "$P"
+  detect "run-$n" LIASCAPE_LAUNCHER="$P/bin/liascape"
+  printf '[Desktop Entry]\nType=Application\nName=Auto\nExec=%s\n' "$(jf .exec)" > "$T/apps-run-$n/autostart.desktop"
+  for how in spec gio; do
+    command -v "$([ $how = spec ] && echo python3 || echo gio)" >/dev/null || { echo "SKIP  run ($how): not on this machine"; continue; }
+    check "run ($how): '$dir': the menu entry" "$(runs "$T/apps-run-$n/liascape.desktop" $how)" "$P/bin/liascape|"
+    check "run ($how): '$dir': the autostart entry" "$(runs "$T/apps-run-$n/autostart.desktop" $how)" "$P/bin/liascape|restore"
+  done
+  command -v python3 >/dev/null && check "run (spec): '$dir': the switcher entry" \
+    "$(runs "$T/apps-run-$n/liascape-switcher.desktop" spec)" "$P/libexec/liascape/liascape-switcher|"
+done
 
 # ---- entry: written, removed, nothing else touched ---------------------------------------------------------------------
 AD=$C/autostart; E=$AD/liascape.desktop

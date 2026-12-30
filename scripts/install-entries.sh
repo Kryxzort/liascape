@@ -24,6 +24,10 @@ desktop_arg() {
   printf '"%s"' "$(printf '%s' "$v" | sed -e 's/["`$\\]/\\&/g' -e 's/\\/\\\\/g')"
 }
 APP=$(desktop_arg "$2")
+# GLib (GNOME's menu, `gio launch`) looks for the program before turning `%%` back into `%`, and drops the entry: `env`
+# starts such a one, the path an argument. Never the switcher's: KWin matches its Exec to the program itself, and nothing
+# launches it. The backend does the same for the autostart entry (Autostart.cs DesktopProgram).
+[[ $2 != *%* || $2 == *=* ]] || APP="env $APP"
 SWITCHER=$(desktop_arg "$3")
 
 mkdir -p "$DEST"

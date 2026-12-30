@@ -156,6 +156,11 @@ public static class Autostart
         return q.Append('"').ToString().Replace("\\", "\\\\");
     }
 
+    // The program an Exec line starts. GLib (GNOME's autostart and menu) looks for it before turning `%%` back into `%`,
+    // and drops the entry: `env` starts such a one, the path an argument (not one with a `=`, which env takes as a variable).
+    public static string? DesktopProgram(string path) =>
+        DesktopArg(path) is not { } arg ? null : path.Contains('%') && !path.Contains('=') ? "env " + arg : arg;
+
     // one word for `sh -c` (what Hyprland's exec-once and Sway's exec run)
     public static string ShellArg(string s) =>
         Regex.IsMatch(s, @"^[A-Za-z0-9_./+:@%-]+$") ? s : "'" + s.Replace("'", "'\\''") + "'";
@@ -207,7 +212,7 @@ public static class Autostart
         string? exec = null;
         if (cmd != null)
         {
-            if (DesktopArg(cmd) is { } arg) exec = arg + " restore";
+            if (DesktopProgram(cmd) is { } arg) exec = arg + " restore";
             else missing = $"Liascape's command ({cmd}) has a character an autostart entry can't hold";
         }
         // the line uses the bare name when the first `liascape` on PATH is that same command
