@@ -543,10 +543,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       the Library: their `local/<id>` links lead nowhere, and the auto-import makes no new link where an old one is
       (`LibraryService.SyncWallpaperEngine`). Point them at Steam's folder of today, as a restored one already is
       (`LibraryTrash.Repoint`). Read in the code, not reproduced.
-- [ ] A download whose index entry can't be written (a full disk, an unreadable `index.json`) is answered as done and lands
-      without its page: Browse doesn't mark it as in the library, and downloading it again adds a second one
-      (`DownloadHelper.Record` ignores the failed write; an import takes the item back and fails: `ImportService.AdmitAsync`).
-      Reproduced with an unreadable index.
 - [ ] Downloading a selection of cards that holds one still downloading: its Cancel then stops only the second request, and
       the wallpaper lands all the same (`download` in `app/ui/src/store/index.ts` replaces the first one's `dlCtrls` entry).
       Skip a card whose download is under way. Found reading the code, not reproduced.

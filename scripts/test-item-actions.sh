@@ -1228,6 +1228,20 @@ check "a long title: two that start the same are two items, whole, with their pi
   "$CODES $(cat "$T/dl.code") $(for k in "$LT0" "$LT1"; do cmp -s "$SITEV" "$LIB/desktophut/$k/$k.mp4" && [ -s "$LIB/desktophut/$k/$k.jpg" ] && echo whole; done | paste -sd' ') $(jq -c --arg t "$LT" '[.[].title | ltrimstr($t)] | sort' "$LIB/desktophut/index.json") $(left)" \
   '200 200 whole whole ["a","b"] 2 0'; wipe
 
+# an index that can't be read or written (/proc/self/mem: a read of it fails for the namespace's root too): a title the library
+# has already and a new one. What was there stays as it was
+download whole; wait "$CP"; DH=$LIB/desktophut; HAD=$(cd "$DH/Half Rain" && find . -type f -print0 | sort -z | xargs -0 sha1sum)
+mv "$DH/index.json" "$T/index.aside"; ln -s /proc/self/mem "$DH/index.json"
+for t in "Half Rain" "No Entry"; do
+  download whole "$t" "/page?index"; wait "$CP"
+  check "an index that can't be read, \"$t\": the download fails and says why, nothing of it left, what was there untouched" \
+    "$(cat "$T/dl.code") $(jq -r '.error | contains("index")' "$T/dl.body") $(left) $([ "$(cd "$DH/Half Rain" && find . -type f -print0 | sort -z | xargs -0 sha1sum)" = "$HAD" ] && echo untouched) $(readlink "$DH/index.json")" \
+    "500 true 1 0 untouched /proc/self/mem"
+done
+rm "$DH/index.json"; mv "$T/index.aside" "$DH/index.json"
+download whole "No Entry" "/page?index"; wait "$CP"
+check "…readable again: the download asked for again is one item" "$(cat "$T/dl.code") $(left) $(jq -c 'keys' "$DH/index.json")" '200 2 0 ["Half Rain","No Entry"]'; wipe
+
 # a trash batch waiting for its Undo, and a link named like a download's folder to one of the user's: a start deletes neither's files
 mkdir -p "$LIB/.trash/0badcafe/imported/kept" "$T/theirs"; echo keep > "$LIB/.trash/0badcafe/imported/kept/kept.mp4"; echo mine > "$T/theirs/mine.mp4"
 ln -s "$T/theirs" "$LIB/.trash/download-$(printf 'a%.0s' $(seq 32))"
@@ -1298,6 +1312,15 @@ check "a link named like a copy is unlinked, what it leads to untouched" "$([ -L
 rm "$WC/sub/hold.bin" "$KC/sub/hold.bin"
 check "done again: both are the library's own, whole, nothing left in the trash" \
   "$(oneoff) $(keep) $(cmp "$WC/v.mp4" "$LIB/workshop/950000001/v.mp4" && echo whole) $([ ! -L "$LIB/local/950000002" ] && cmp "$KC/v.mp4" "$LIB/local/950000002/v.mp4" && echo whole) $(new)" "200 200 whole whole "
+# an index that can't be read: a download that makes an item takes it back, one of an item that is there leaves it; Steam's
+# folder is never touched
+IW=$WE/950000003; cp -r "$WC" "$IW"; ISUM=$(cd "$IW" && find . -type f -print0 | sort -z | xargs -0 sha1sum)
+there() { api -m 30 -o "$T/dl.body" -w '%{http_code} ' -X POST "$U/download" -d "$(jq -nc --argjson s "$WESRC" --arg p "$WE/$1/v.mp4" --arg w "$1" --argjson o "$2" '{source: $s, apply: false, oneOff: $o, result: {title: "No Entry", thumbnailUrl: "", pageUrl: $p, workshopId: $w}}')"; jq -r '.error | contains("index")' "$T/dl.body"; }
+for s in local workshop; do mv "$LIB/$s/index.json" "$T/index.$s"; ln -s /proc/self/mem "$LIB/$s/index.json"; done
+check "an index that can't be read: a new link, a new copy and one there already all fail and say why" "$(there 950000003 false) $(there 950000003 true) $(there 950000001 true)" "500 true 500 true 500 true"
+check "…no link, copy or staging folder left, the one that was there and Steam's files untouched" \
+  "$(ls -d "$LIB/local/950000003" "$LIB/workshop/950000003" 2>/dev/null | wc -l) $(new) $(cmp "$WC/v.mp4" "$LIB/workshop/950000001/v.mp4" && echo whole) $([ "$(cd "$IW" && find . -type f -print0 | sort -z | xargs -0 sha1sum)" = "$ISUM" ] && echo untouched)" "0  whole untouched"
+for s in local workshop; do rm "$LIB/$s/index.json"; mv "$T/index.$s" "$LIB/$s/index.json"; done
 stopbe
 
 echo "RESULT pass=$PASS fail=$FAIL"

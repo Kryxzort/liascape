@@ -54,17 +54,21 @@ public static class DownloadHelper
             || (LibraryService.IsSymlink(linked) && RealPath(linked) == RealPath(folder)));
         string source = steams ? LibraryStore.Local : LibraryStore.Workshop;
         string item = Path.Combine(Directory.CreateDirectory(LibraryStore.SourceDir(source)).FullName, id);
+        bool made = false;
         if (!Directory.Exists(item) && !File.Exists(item))
         {
             try
             {
                 if (steams) File.CreateSymbolicLink(item, folder);
                 else CopyIn(folder, item);
+                made = true;
             }
             // another download of the same item made it meanwhile (a preset's base fetch beside the user's own): that one stands
             catch (IOException) when (Directory.Exists(item) || File.Exists(item)) { }
         }
-        Record(source, id, d, sourceUrl: null);
+        try { Record(source, id, d, sourceUrl: null); }
+        // only what this download made: an item that was there, or that another download of it recorded meanwhile, stays
+        catch when (made && !LibraryStore.LoadIndex(source).ContainsKey(id)) { LibraryService.TryDeleteDir(item); throw; }
         progress?.Report(1.0);
         string? still = FirstThere(item, "preview.jpg", "preview.png"), moving = FirstThere(item, "preview.gif", "preview.webp");
         if (d.IsScene) return Item(d, r.SourceId, item, still, moving, copiedScene: steams ? null : item);
@@ -154,7 +158,8 @@ public static class DownloadHelper
                 try { media = Land(media)!; still = Land(still); moving = Land(moving); }
                 catch { LibraryService.DropNewDir(folder); throw; }
             }
-            Record(source, key, d, sourceUrl: r.SourceId);
+            try { Record(source, key, d, sourceUrl: r.SourceId); }
+            catch { LibraryService.DropNewDir(folder); throw; }
             return Item(d, r.SourceId, media, still, moving);
         }
         finally { LibraryService.TryDeleteDir(stage); }
@@ -311,8 +316,12 @@ public static class DownloadHelper
         catch { return null; }
     }
 
-    // The item's index entry: everything the detail knows
-    private static void Record(string source, string key, WallpaperDetail d, string? sourceUrl) =>
+    // The item's index entry: everything the detail knows. One that can't be written (a full disk, an index that can't be read)
+    // fails the download, whose caller takes back what it made, as an import's does (ImportService.AdmitAsync): without its
+    // page the item isn't known as in the library, and downloading it again would add a second one.
+    // Guard: scripts/test-item-actions.sh § browse download, § workshop copy "an index that can't be read"
+    private static void Record(string source, string key, WallpaperDetail d, string? sourceUrl)
+    {
         LibraryStore.UpdateIndex(source, (index) =>
         {
             var m = index.GetValueOrDefault(key) ?? new LibMeta();
@@ -332,7 +341,11 @@ public static class DownloadHelper
             m.Tags = d.Tags;
             index[key] = m;
             return true;
-        });
+        }, out bool written);
+        if (written) return;
+        Console.WriteLine($"download: {source}/{key} couldn't be written to the library's index");
+        throw new LinkRefused("It couldn't be written to the library's index, so it wasn't added. The disk may be full.");
+    }
 
     private static LibraryItem Item(WallpaperDetail d, string? sourceId, string path, string? still, string? moving, string? copiedScene = null) => new()
     {

@@ -78,6 +78,8 @@ themselves. How the Steam side works (sessions, the one-off and preset-base rout
   download "the site sends no more …".
 - Never take a 2xx for the file: a page or an empty answer in its place fails the download with why (`DownloadHelper.NoFile`).
   Guard: `scripts/test-item-actions.sh` § browse download "a page instead of the video …".
+- A download whose index entry can't be written fails with why and takes back only what it made (`DownloadHelper.Record`).
+  Guard: `scripts/test-item-actions.sh` § browse download, § workshop copy "an index that can't be read …".
 - A still a source downloads lands as it came (`LibraryService.StillName`: `<key>.still.<ext>`), never re-encoded.
   Guard: scraper-selftest "download: a still, as the library lists it". One that comes with no thumbnail (an import
   from a link, a failed thumbnail fetch) gets its `<key>.jpg` card picture from the picture, the file import's way
