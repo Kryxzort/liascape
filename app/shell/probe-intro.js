@@ -34,6 +34,9 @@
 //                     past a quick start's hold (Intro.tsx WAIT_CUE_MS) its accent ring ripples off it again and again, the
 //                     same ripple as its first, the logo itself still and no words; then it turns into the cards (the
 //                     hand-over) within the usual deadlines counted from the data. Screenshot intro-wait-<n>s.png (a ripple)
+//   intro:wait:fit    the first library landing right after a frame, well past the hold: the cover would open in the very frame
+//                     that first lays the grid out, its columns not fitted yet (useGridFit). One tile per card of the row as
+//                     it is fitted, the rest after it. Proved nothing unless that order came (tried up to 6 openings)
 //   intro:wait:3s:off, intro:wait:10s:off  the same with "Smooth window animations" off: the logo holds still, a quiet
 //                     "Loading…" fades in under it after a moment (opacity alone), no ring; once the data is in, the logo,
 //                     the words and the ground fade out in place onto the cards, which show throughout. Screenshot
@@ -179,13 +182,13 @@ async function shot(name) { const img = await win.webContents.capturePage(); fs.
 // the page's own answers changed before its first request: `empty` / `few` = GET /library answers no items / its first 2, `many`
 // = its items 8 times over (each copy its own path, the same pictures: rows to join and room to scroll), `slow` = `many`
 // with GET /settings answered SLOW_DATA_MS after the page's first frame (the sampler's), `wait` = `many` with GET /library
-// answered `ms` after it, `sideHang` = `many` with GET /library/ops (a side read) held 30 s, `hiddenHang` = the same
+// answered `ms` after it, `fit` = its items 3 times over, answered right after the first frame past `ms`, `sideHang` = `many` with GET /library/ops (a side read) held 30 s, `hiddenHang` = the same
 // with GET /hidden, `steamLate` = `many` with GET /steam/status and `hiddenLate` = GET /hidden answered `ms` after it, `favLate` = `steamLate` with a signed-in status, `gone` = `many`
 // with GET /library and Browse's first ask refused as by a closed port, all back after it, `no<path>` = `many` with the first GET of that path answered with a 500, `steam500` / `steamRefused` = `many`
 // with GET /steam/status answered with a 500 / refused as by a closed port, `failed` = GET /library refused with the backend's words (a 500), `dead` = every request refused
 // as by a closed port (a TypeError, as fetch throws), `hung` = every request never answered, `sideFail` = `failed` with GET
 // /library/ops held; the last four until the cell sets window.__libUp (the backend back: a hung request stays hung)
-const STUB = (kind, ms = 0) => `(() => { const f = window.fetch.bind(window), many = ["many", "slow", "wait", "sideHang", "hiddenHang", "steamLate", "favLate", "gone", "no/settings", "no/sources", "steam500", "steamRefused"].includes(${J(kind)});
+const STUB = (kind, ms = 0) => `(() => { const f = window.fetch.bind(window), many = ["many", "slow", "wait", "fit", "sideHang", "hiddenHang", "steamLate", "favLate", "gone", "no/settings", "no/sources", "steam500", "steamRefused"].includes(${J(kind)});
   window.fetch = async (u, o) => { const p = new URL(String(u?.url ?? u), location.href).pathname, get = !o?.method || o.method === "GET";
     if (${J(kind)} === "dead" && !window.__libUp) throw new TypeError("Failed to fetch");
     if (${J(kind)} === "hung" && !window.__libUp) return new Promise(() => {});
@@ -198,6 +201,15 @@ const STUB = (kind, ms = 0) => `(() => { const f = window.fetch.bind(window), ma
     if (${J(kind)} === "no" + p && get && !window.__refused) { window.__refused = true;
       return new Response(JSON.stringify({ error: "it can't be read" }), { status: 500, headers: { "Content-Type": "application/json" } }); }
     if (get && p === "/library") window.__libAsks = (window.__libAsks ?? 0) + 1;
+    // the answer ready beforehand and handed over just after a frame: the page renders it with most of a frame to go. __fit.early:
+    // the next frame's callbacks still found the grid without its fitted columns (the order this kind is for)
+    if (${J(kind)} === "fit" && get && p === "/library") { const all = await (await f(u, o)).json();
+      const out = JSON.stringify(Array.from({ length: 3 }, (_, n) => all.map((it) => (n ? { ...it, videoPath: it.videoPath + ".copy" + n, title: it.title + " " + n } : it))).flat());
+      new MutationObserver((_, mo) => { const sc = document.querySelector(".lib-scroll"); if (!sc?.querySelector(".card")) return; mo.disconnect();
+        setTimeout(() => requestAnimationFrame(() => { window.__fit = { early: !sc.style.getPropertyValue("--cols") }; })); }).observe(document, { childList: true, subtree: true });
+      await new Promise((ok) => setTimeout(ok, Math.max(0, (window.__intro?.phase[0]?.[0] ?? 0) + ${ms} - performance.now())));
+      await new Promise((ok) => requestAnimationFrame(() => setTimeout(ok)));
+      return new Response(out, { status: 200, headers: { "Content-Type": "application/json" } }); }
     // Browse's pages, for the browse: cells: three cards a source, each ask kept
     if (["steamLate", "favLate", "gone", "no/settings", "no/sources"].includes(${J(kind)}) && p === "/browse/many") { const asks = JSON.parse(o.body).asks; (window.__asks ??= []).push(...asks.map((a) => a.source + ":" + a.page));
       return new Response(asks.map((a) => JSON.stringify({ source: a.source, page: a.page, items: a.page > 1 ? [] : [1, 2, 3].map((i) => ({ title: "late-" + a.source + "-" + i, thumbnailUrl: "",
@@ -913,6 +925,24 @@ app.whenReady().then(async () => {
     await errorCell("intro:hung", "hung", false);
     await waitCell("intro:wait:3s", 3000, false);
     await waitCell("intro:wait:10s", 10000, false);
+    await cell("intro:wait:fit", async () => {
+      const waitMs = 900;
+      let s = null, tries = 0;
+      while (!s && tries++ < 6) {
+        await open({ stub: "fit", stubMs: waitMs });
+        const one = await frames(); if (!one) return ["the sampler never finished"];
+        if (await js(`window.__fit?.early === true`)) s = one;
+      }
+      if (!s) return ["in 6 openings the grid was always fitted before the cover could open — proved nothing"];
+      const v = [], tm = deadlines(s, v, { see: waitMs + SEE_MS, end: waitMs + END_CARDS_MS, usable: waitMs + USABLE_MS });
+      console.log(`        ${tm.line}; opening ${tries}`);
+      if (tm.play == null) return v;
+      const row = await firstRow();
+      if (!row?.length) return [...v, "no cards in the Library's first row — proved nothing"];
+      await handedOver(s, tm, row, v);
+      joined(s, tm, row, v);
+      return v;
+    });
     await errorCell("intro:failed", "failed", false);
     await errorCell("intro:dead", "dead", false);
 

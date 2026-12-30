@@ -186,12 +186,16 @@ export function Intro() {
       const t = setTimeout(() => setWaiting(true), Math.max(0, ms(WAIT_CUE_MS) - (now - started.current)));
       return () => clearTimeout(t);
     }
-    const left = ms(REVEAL_MS) - (now - started.current);
-    let f = 0;
-    const t = setTimeout(() => {
-      // the cards as this frame draws them; the plan and the phase land in one render
-      f = requestAnimationFrame(() => { setPlan(still ? null : measurePlan(logo.current)); setPhase("open"); });
-    }, Math.max(0, left));
+    // The cards' first frame goes by before they are measured: the grid takes its column count in that frame, after its layout
+    // (useGridFit), so cards measured in it, as a library that came in after the hold was, stood in the default five columns and
+    // the tiles missed the row. Guard: probe-intro intro:wait:fit
+    let f = 0, t: ReturnType<typeof setTimeout> | undefined;
+    f = requestAnimationFrame(() => {
+      t = setTimeout(() => {
+        // the cards as this frame draws them; the plan and the phase land in one render
+        f = requestAnimationFrame(() => { setPlan(still ? null : measurePlan(logo.current)); setPhase("open"); });
+      }, Math.max(0, ms(REVEAL_MS) - (performance.now() - started.current)));
+    });
     return () => { clearTimeout(t); cancelAnimationFrame(f); };
   }, [phase, settled, waiting, still]);
   // once open, its end is fixed by what opened (data landing meanwhile doesn't move it); the plan goes with it, and with it
