@@ -463,6 +463,17 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       suite watches for it; investigate the next sighting from that run's log (what else ran, which frame was held).
 
 ## Backend structure
+- [ ] The library's own copy of a Workshop wallpaper stays when its item is subscribed (again), so it is on disk twice, and
+      "Replace direct downloads with Workshop copies" has no row and does nothing (its saved value is kept). Bring the swap
+      for a link to Steam's folder back so that no copy is ever lost; an unsubscribe on Steam's website can't be seen, so:
+      a copy that gives way always goes to the trash with its entry, identical or not, and never while our own unsubscribe
+      of the item is queued, sent or not yet taken back by a subscribe Steam confirmed (remembered with the identity of
+      Steam's folder until then, or until that folder is gone; a queue file that can't be read means no swap). It gives way
+      only to a folder that is whole for the copy's own type, whose main file is no smaller, and that doesn't overlap with
+      the copy or the library; the Workshop folder setting must be an absolute path. A copy "Unsubscribe without deleting"
+      is making is left alone, marked before the items are read. Link and folder change places in one step, and a failure
+      at any point puts the copy back. Waits for the owner: when the trash is emptied, as every replaced copy takes disk
+      space until then (the item "The library's trash is never emptied" below).
 - [ ] (owner) The library's trash is never emptied; when should it be? Every deleted wallpaper stays on disk under
       `library/.trash`, with the staging of any copy a crash cut short: nothing calls `AppOps.PurgeTrash`. The Undo stack
       is only in memory, so after a restart the app has no way to bring those items back or to free their space.

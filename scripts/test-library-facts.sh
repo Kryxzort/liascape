@@ -44,6 +44,9 @@
 #     leftover scene.pkg isn't whole; an item Steam downloads into the new library while the setting names the old one stays
 #     one item; an Undo tells the pages about the links it repaired, and one that can't look for them still puts the playlist
 #     back.
+# 13. the library's own copies stay, whatever is in Steam's folder: one kept by "Unsubscribe without deleting" while Steam is
+#     closed, then a Subscribe nobody clicked, a sync, the click and a restart; a direct download beside a broken folder of
+#     its id, with "Replace direct downloads with Workshop copies" saved as on (its row is hidden, its value untouched).
 # Never touches ~/.config/liascape or the real library; everything it started is stopped on exit.
 #
 # Usage: scripts/test-library-facts.sh [--no-build]   LIASCAPE_BACKEND_DLL=<dll>: another backend build (a RED run).
@@ -633,6 +636,39 @@ check "a relative Wallpaper Engine folder that holds the item: its link isn't po
 cp -a "$D/$REL" "$B/$REL"; sync12
 within 10 follows $REL b:$REL
 check "…it follows to the real library once it's there" "$(to $REL) $(listed $REL)" "b:$REL [\"named-$REL\"]"
+stopbe
+
+echo "== 13. The library's own copies stay"
+mv "$LIB" "$T/library-12"; mkdir -p "$LIB/local" "$LIB/workshop" "$LIB/imported"
+echo '{"Pending":[],"Blocked":[]}' > "$UNSUB"; echo '{"VideoPaths":[]}' > "$XDG_CONFIG_HOME/liascape/playlist_state.json"
+mv "$B" "$T/ws-12"; mkdir -p "$B"; WE=$B
+KEEP=930000001 DIRECT=930000002
+we_item $KEEP video '["Anime"]' 320x180; we_item $DIRECT video '["Anime"]' 320x180 arrival; cp -a "$B/$DIRECT" "$LIB/workshop/"
+mv "$B/$DIRECT/v.mp4" "$B/$DIRECT/scene.pkg"
+entry() { jq -n --arg i "$1" '{($i): {title: ("own-" + $i), workshopId: $i, volume: 21, tags: ["Video"], trailerCheckedAt: 4102444800}}'; }
+entry $KEEP > "$LIB/local/index.json"; entry $DIRECT > "$LIB/workshop/index.json"; echo '{}' > "$LIB/imported/index.json"
+sums() { (cd "$1" 2>/dev/null && find . -type f -exec sha1sum {} + | sort | sha1sum); }
+KSUM=$(sums "$B/$KEEP"); DSUM=$(sums "$LIB/workshop/$DIRECT")
+isown() { [ -d "$LIB/$1" ] && [ ! -L "$LIB/$1" ] && [ "$(sums "$LIB/$1")" = "$2" ] && echo own || echo LOST; }
+wefolder "$B"
+jq '.ReplaceDirectWithWorkshop = true | .WorkshopDownloadMode = "subscribe"' "$XDG_CONFIG_HOME/liascape/settings.json" > "$T/i.json" && mv "$T/i.json" "$XDG_CONFIG_HOME/liascape/settings.json"
+start run13a
+api -X POST "$U/library/sync" -d '{}' >/dev/null || bad "POST /library/sync"; sleep 1
+check "a direct download beside a folder without its video: it stays, one item" "$(isown workshop/$DIRECT "$DSUM") $(listed_in workshop $DIRECT) $(to $DIRECT)" "own [\"own-$DIRECT\"] "
+api -X POST "$U/workshop/unsubscribe-keep" -d "$(jq -nc --arg id $KEEP '{workshopId: $id, title: "keep"}')" > "$T/keep.json" || bad "POST /workshop/unsubscribe-keep"
+check "(kept as the library's own copy, Steam's folder still there)" "$(isown local/$KEEP "$KSUM") $(jq .kept "$T/keep.json") $([ -d "$B/$KEEP" ] && echo there)" "own 1 there"
+api -X POST "$U/workshop/subscribe" -d "$(jq -nc --arg id $KEEP '{workshopId: $id, title: "keep"}')" > "$T/sub.json" || bad "POST /workshop/subscribe"
+api -X POST "$U/library/sync" -d '{}' >/dev/null || bad "POST /library/sync"; sleep 1
+check "a Subscribe nobody clicked, then a sync: the copy stays" "$(jq -c '[.subscribed, .inSteamTodo]' "$T/sub.json") $(isown local/$KEEP "$KSUM")" "[false,true] own"
+within 5 api -X POST "$U/steam-todo/next" >/dev/null || bad "POST /steam-todo/next"
+sleep 1; api -X POST "$U/library/sync" -d '{}' >/dev/null || bad "POST /library/sync"; sleep 1
+check "…clicked: it stays, one item, subscribed" "$(isown local/$KEEP "$KSUM") $(lib | jq -c --arg i $KEEP '[.[] | select(.workshopId == $i) | [.title, .volumeOverride, .subscribed]]')" "own [[\"own-$KEEP\",21,true]]"
+stopbe
+start run13b
+api -X POST "$U/library/sync" -d '{}' >/dev/null || bad "POST /library/sync"; sleep 1
+mv "$B/$KEEP" "$T/steam-took-it"
+check "…a restart, and Steam removes its folder: both copies are there" "$(isown local/$KEEP "$KSUM") $(isown workshop/$DIRECT "$DSUM")" "own own"
+check "the hidden setting keeps its saved value" "$(jq '.ReplaceDirectWithWorkshop // .replaceDirectWithWorkshop' "$XDG_CONFIG_HOME/liascape/settings.json")" true
 stopbe
 
 echo "RESULT pass=$PASS fail=$FAIL"

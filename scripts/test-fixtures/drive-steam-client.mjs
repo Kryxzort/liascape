@@ -504,19 +504,19 @@ out(rk.status === 200 && bk?.kept === 0 && filesOf(kLink) === steamBefore && !!(
 const rkb = await post("/workshop/unsubscribe-keep", { workshopId: "1;rm", title: "x" });
 out(rkb.status === 400, "unsubscribe-keep: a non-digit id → 400", String(rkb.status));
 
-// Subscribe the library's own copy again (the Library sidebar's Subscribe): with auto-import on, Steam's copy takes the own
-// copy's place at the same path once delivered — one library item, a link into Steam's folder again, subscribed
-// (WorkshopSubOps.AfterSubscribeAsync → LibraryService.RelinkOwnCopies)
+// Subscribe the library's own copy again (the Library sidebar's Subscribe), auto-import on: subscribed, and the copy stays as it
+// is, one library item, once Steam has delivered its folder too
 await post("/settings", { autoAddWeWallpapersToLibrary: true });
-const kBefore = await item(kid), wasOwn = !isLink(kLink) && fs.existsSync(kLink);
+const kBefore = await item(kid), wasOwn = !isLink(kLink) && fs.existsSync(kLink), ownFiles = filesOf(kLink);
 rs = await post("/workshop/subscribe", { workshopId: kid, title: "ws-740000003" });
 bs = await rs.json().catch(() => null);
-await until(() => isLink(kLink));
+await until(() => filesOf(kSteam) === steamBefore);
+await post("/library/sync"); await sleep(1000);
 const kNow = (await lib()).filter((i) => i.workshopId === kid);
-out(wasOwn && rs.status === 200 && bs?.subscribed === true && !!kBefore && kBefore.subscribed === false && isLink(kLink) && kNow.length === 1
-  && kNow[0].videoPath === kBefore.videoPath && kNow[0].subscribed === true && fs.existsSync(kNow[0].videoPath),
-  "subscribing its own copy again (auto-import on): Steam's copy takes its place at the same path — one item, a link, subscribed",
-  `own before ${wasOwn} ${rs.status} ${JSON.stringify(bs)} | link ${isLink(kLink)} items ${JSON.stringify(kNow.map((i) => [i.videoPath, i.subscribed]))}`);
+out(wasOwn && rs.status === 200 && bs?.subscribed === true && !!kBefore && kBefore.subscribed === false && filesOf(kSteam) === steamBefore
+  && !isLink(kLink) && filesOf(kLink) === ownFiles && kNow.length === 1 && kNow[0].videoPath === kBefore.videoPath && kNow[0].subscribed === true,
+  "subscribing its own copy again (auto-import on): the copy stays at its path — one item, subscribed",
+  `own before ${wasOwn} ${rs.status} ${JSON.stringify(bs)} | link ${isLink(kLink)} Steam's ${filesOf(kSteam)} items ${JSON.stringify(kNow.map((i) => [i.videoPath, i.subscribed]))}`);
 await post("/settings", { autoAddWeWallpapersToLibrary: false });
 
 // "Subscribe with Steam login" signed out: the toggle goes through the Steam to-do — never the Steam client

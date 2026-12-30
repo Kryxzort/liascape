@@ -1066,7 +1066,6 @@ public static class LibraryService
         if (string.IsNullOrEmpty(workshopPath) || !Directory.Exists(workshopPath)) return added;
         var localDir = LibraryStore.SourceDir(LibraryStore.Local);
         Directory.CreateDirectory(localDir);
-        RelinkOwnCopies(workshopPath);
         var adds = new Dictionary<string, LibMeta>(); // applied under the index lock at the end
         var have = ExistingWorkshopIds();
         var blocked = WorkshopUnsubQueue.SnapshotBlockedSet();
@@ -1116,48 +1115,6 @@ public static class LibraryService
         return added;
     }
 
-    // ---------- the library's own copy → Steam's folder again (subscribed again) ----------
-    // A `local/<id>` that is the library's own copy (KeepOwnCopy) of an item the user subscribed to again: once Steam's folder
-    // for it is whole and no unsubscribe of it is queued, the copy gives way to a link at the same path, so the library keeps
-    // ONE item (the playlist, the playing item and its settings keep pointing at it) and Steam keeps it up to date. The copy
-    // moves into the trash's staging and comes back if the link can't be made.
-    // Guard: test-steam-signin.sh § 3 i (subscribing the own copy again)
-    public static List<string> RelinkOwnCopies(string workshopPath, string? onlyId = null)
-    {
-        var swapped = new List<string>();
-        if (string.IsNullOrEmpty(workshopPath) || !Directory.Exists(workshopPath)) return swapped;
-        var localDir = LibraryStore.SourceDir(LibraryStore.Local);
-        if (!Directory.Exists(localDir)) return swapped;
-        var blocked = WorkshopUnsubQueue.SnapshotBlockedSet();
-        foreach (var own in SafeDirs(localDir).ToList())
-        {
-            var id = Path.GetFileName(own);
-            if ((onlyId != null && id != onlyId) || IsSymlink(own) || blocked.Contains(id)) continue;
-            var steam = Path.Combine(workshopPath, id);
-            if (!SteamCopyWhole(steam, id)) continue;
-            var stage = Path.Combine(TrashPath, "relink-" + Guid.NewGuid().ToString("N")[..8]);
-            try
-            {
-                Directory.CreateDirectory(TrashPath);
-                Directory.Move(own, stage);
-                try { File.CreateSymbolicLink(own, steam); }
-                catch { Directory.Move(stage, own); throw; }
-                TryDeleteDir(stage);
-                swapped.Add(id);
-                Console.WriteLine($"library: {id}: subscribed again — its own copy gave way to Steam's folder (same path)");
-            }
-            catch (Exception e) { Console.WriteLine($"library: {id}: couldn't hand its own copy back to Steam's folder: {e.Message}"); }
-        }
-        return swapped;
-    }
-
-    // is `local/<id>` the library's own copy (a folder, not a link into Steam's)?
-    public static bool IsOwnCopy(string id)
-    {
-        var p = Path.Combine(LibraryStore.SourceDir(LibraryStore.Local), id);
-        return Directory.Exists(p) && !IsSymlink(p);
-    }
-
     // Steam's folder holds the item whole: its project.json and its media (or a scene, or a preset: its project.json is all
     // of it, its base is another item). Steam moves a download in from its staging folder only at the end, so a folder here
     // isn't half-written.
@@ -1186,48 +1143,6 @@ public static class LibraryService
         foreach (var m in LibraryStore.LoadIndex(LibraryStore.Imported).Values)
             if (m.WorkshopId is { Length: > 0 } w) ids.Add(w);
         return ids;
-    }
-
-    // ---------- replace a direct-DL with the WE-dir copy when it appears ----------
-    public static void ReconcileDirectDownloads(string workshopPath, bool copyFilesInsteadOfSymlinking)
-    {
-        if (string.IsNullOrEmpty(workshopPath) || !Directory.Exists(workshopPath)) return;
-        var workshopLib = LibraryStore.SourceDir(LibraryStore.Workshop);
-        if (!Directory.Exists(workshopLib)) return;
-        var localDir = LibraryStore.SourceDir(LibraryStore.Local);
-        Directory.CreateDirectory(localDir);
-        var moved = new List<string>();
-        // a blocked id's folder in the WE dir isn't a subscription (an unsubscribed item, a one-off download's): Steam deletes it,
-        // so the library's own copy stays. Guard: steam-selftest "reconcile"
-        var blocked = WorkshopUnsubQueue.SnapshotBlockedSet();
-        foreach (var dir in SafeDirs(workshopLib).ToList())
-        {
-            var id = Path.GetFileName(dir);
-            if (blocked.Contains(id)) continue;
-            var weDir = Path.Combine(workshopPath, id);
-            if (!Directory.Exists(weDir)) continue;            // the WE-dir copy hasn't appeared
-            var link = Path.Combine(localDir, id);
-            if (Directory.Exists(link) || File.Exists(link)) continue; // already represented under local/
-            bool made = false;
-            try
-            {
-                File.CreateSymbolicLink(link, weDir);          // local/<id> → WE dir (scene-ness rides in meta.IsScene)
-                made = true;
-                Directory.Delete(dir, recursive: true);        // drop the direct-DL copy (reclaim disk)
-                moved.Add(id);
-            }
-            catch { try { if (made) File.Delete(link); } catch { } } // one a sync or a download made meanwhile stays
-        }
-        if (moved.Count == 0) return;
-        // each moved entry (with its overrides as they are NOW) goes workshop → local under the index lock; local
-        // is saved first, so a reader never finds the item in neither index
-        LibraryStore.UpdateIndex(LibraryStore.Workshop, workshopIdx =>
-        {
-            var metas = moved.ToDictionary(id => id, id => workshopIdx.GetValueOrDefault(id) ?? new LibMeta { WorkshopId = id });
-            LibraryStore.UpdateIndex(LibraryStore.Local, localIdx => { foreach (var (id, m) in metas) localIdx[id] = m; return true; });
-            foreach (var id in moved) workshopIdx.Remove(id);
-            return true;
-        });
     }
 
     // ---------- trash / delete / restore ----------

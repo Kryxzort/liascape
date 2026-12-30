@@ -542,7 +542,6 @@ public static class SteamSelfTest
         Check(SecretStore.Backend == ExpectBackend, $"secrets: the {ExpectBackend} backend is in use ({SecretStore.Backend})");
         ActionRule();
         OneOffRoutes();
-        ReconcileSkipsBlocked();
         WarmUp();
         await LoggedOffSessionLetsGo();
         await LeftCallerKeepsConnect();
@@ -1044,26 +1043,5 @@ public static class SteamSelfTest
             }
         }
         SteamOps.SignOut();
-    }
-
-    private static void ReconcileSkipsBlocked()
-    {
-        string we = Path.Combine(Environment.GetEnvironmentVariable("HOME")!, "reconcile-ws", "431960");
-        foreach (var id in new[] { "800000021", "800000022" })
-        {
-            Directory.CreateDirectory(Path.Combine(we, id));
-            File.WriteAllBytes(Path.Combine(we, id, "v.mp4"), [0, 0, 0, 0]);
-            LibItem(id, id);
-        }
-        WorkshopUnsubQueue.AddPending(["800000021"]);
-        WorkshopUnsubQueue.MarkBlocked("800000021");
-        LibraryService.ReconcileDirectDownloads(we, copyFilesInsteadOfSymlinking: false);
-        string own(string id) => Path.Combine(LibraryStore.SourceDir(LibraryStore.Workshop), id);
-        string link(string id) => Path.Combine(LibraryStore.SourceDir(LibraryStore.Local), id);
-        bool isLink(string p) => (File.Exists(p) || Directory.Exists(p)) && new FileInfo(p).LinkTarget != null;
-        Check(Directory.Exists(own("800000021")) && !isLink(own("800000021")) && !isLink(link("800000021")),
-            "reconcile: a blocked id's own workshop/<id> copy stays, no link into Steam's lingering folder");
-        Check(!Directory.Exists(own("800000022")) && isLink(link("800000022")), "reconcile: an unblocked id's copy still gives way to Steam's folder");
-        WorkshopUnsubQueue.Unblock("800000021");
     }
 }

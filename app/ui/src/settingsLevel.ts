@@ -29,7 +29,7 @@ export const LEVEL_OF_KEY: Record<string, Level> = {
   normalizeTargetLufs: "advanced", autoMuteDelayMs: "advanced", autoUnmuteDelayMs: "advanced", autoMuteMinLevelDb: "advanced",
   stayPausedWhenSwitching: "advanced", hwDec: "advanced", limitVramPerScene: "advanced", sceneVramLimitMib: "advanced", sceneSpareWorker: "advanced",
   textShadow: "advanced", previewOnHover: "advanced", previewNotHovered: "advanced", gifPreviewsAsVideo: "advanced",
-  copyFilesInsteadOfSymlinking: "advanced", replaceDirectWithWorkshop: "advanced",
+  copyFilesInsteadOfSymlinking: "advanced",
   transitionMethod: "advanced", volumeKeyTarget: "advanced",
   // expert
   disableCache: "expert", demuxerMaxMib: "expert", demuxerMaxBackMib: "expert", sceneVramStopShows: "expert",

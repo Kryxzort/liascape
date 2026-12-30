@@ -105,7 +105,7 @@ namespace Liascape.Models;
     public bool DebugMode { get; set; } = false;             // UI: enable the liascapeDbg bridge + metrics
     public bool DebugOverlay { get; set; } = true;           // UI: show the on-screen debug HUD (when DebugMode on)
     public bool StayPausedWhenSwitching { get; set; } = false;     // next/prev/random while paused: false = resume and switch, true = stay paused (the transition plays on the still frames)
-    public bool ReplaceDirectWithWorkshop { get; set; } = false; // swap a direct-DL copy for a WE-dir symlink/copy when it appears
+    public bool ReplaceDirectWithWorkshop { get; set; } = false; // read by nothing and without a row for now (docs/TODO.md § Backend structure): kept so a saved value isn't lost
     public int LibrarySortIndex { get; set; } = 5;
     // The global rotation (player-adapter.md § Rotation): GlobalSwitchWhenVideoEnds ("Switch when video ends") off →
     // GlobalIntervalSeconds is a plain timer ("Switch every"); on → it is the minimum play time and

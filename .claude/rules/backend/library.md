@@ -30,7 +30,8 @@ Root `~/.local/share/liascape/library/<source>/<key>/` — every item is its own
 ## Layout and identity
 - Identity = the folder name: `<id>` for `workshop/` and `local/`, `<name>` for web sources and `imported/`.
 - `local/<id>` is a symlink into the user's Wallpaper Engine folder (Steam owns the bytes); `workshop/<id>` is an owned copy ("Download without subscribing").
-- "Unsubscribe without deleting" (`LibraryService.KeepOwnCopy`) turns a `local/<id>` link into an owned copy at the same path, copied through a staging folder under `.trash` and swapped in for the link before the unsubscribe is queued; never moved to `workshop/<id>`: the path is the item's identity (playlist, playing item, sidebar), and the reconcile of direct downloads would swap a `workshop/<id>` copy back to a link and delete it while Steam's folder still exists. So test "is it a link", never "is it under `local/`", for "Steam owns it". Subscribed again (auto-import on), the copy gives way to a link at the same path once Steam's folder is whole (`LibraryService.RelinkOwnCopies`). Guard: `scripts/test-steam-signin.sh` § 3 i.
+- "Unsubscribe without deleting" (`LibraryService.KeepOwnCopy`) turns a `local/<id>` link into an owned copy at the same path, copied through a staging folder under `.trash` and swapped in for the link before the unsubscribe is queued; never moved to `workshop/<id>`: the path is the item's identity (playlist, playing item, sidebar). So test "is it a link", never "is it under `local/`", for "Steam owns it". Guard: `scripts/test-steam-signin.sh` § 3 i.
+- The library's own copy (`local/` or `workshop/`) stays whatever Steam's folder holds, subscribed again or not: Steam may be about to remove that folder, so nothing swaps a copy for a link (`docs/TODO.md` § Backend structure says what must hold first). Guard: `scripts/test-library-facts.sh` § 13.
 - A scene's play path IS its folder (no `.scene` marker): `PlayerHelper.IsScenePath` = no media extension. Scene-ness on load: index `IsScene`, else `project.json` `type:"scene"`, else a preset (§ Presets), else a `scene.pkg`.
 - Deleting a `local/<id>` item unlinks the link only. One whose folder is gone is still an item: `LinksIn` lists it, `Directory.GetDirectories` doesn't; it follows a moved Steam library (`sources-steam.md` § Steam libraries).
 
@@ -119,7 +120,7 @@ Root `~/.local/share/liascape/library/<source>/<key>/` — every item is its own
   that folder's own `project.json` names the id (a folder name is a guess); none there → "Needs its base scene". Steam's downloads: `.claude/rules/backend/sources-steam.md` § Workshop downloads.
 - Find the base by Workshop id at every ask (`Presets.BaseDirOf`: `local/<id>`, else `workshop/<id>`, else the
   `imported/` entry whose `WorkshopId` is the id); never keep its path or a link target: the base's form changes at the
-  same path (`KeepOwnCopy`, `RelinkOwnCopies`).
+  same path (`KeepOwnCopy`).
 - Reasons (`presetReason`, exact text), first match wins (`Presets.StatusFor`): no base id or its own id → "Its preset
   file names no base scene"; `LibMeta.BaseKind` (the download's) not `scene`, while no scene base of that id is in the
   library (a saved kind never outlives a scene base landing) → "Its base is a(n) {kind} wallpaper, not a scene"; no base folder (or one with no kind yet) → "Needs its base scene"; the base folder a preset or a video → the

@@ -477,8 +477,7 @@ export function ItemSide({ tab, w, lib, libTargets, hide, clearSel, onRemoved, o
     : deleteSource ? [{ key: "delete-source", label: "Delete and unsubscribe", icon: <CloudOff size={14} />, disabled: !!unsubOff,
       onPick: () => { void rm.doDeleteSource(libTargets, onRemoved); } }] : [];
   // the library's own copy of a Workshop item ("Unsubscribe without deleting", a one-off copy): Subscribe beside the split
-  // (POST /workshop/subscribe; with auto-import on Steam's copy then takes the own copy's place,
-  // WorkshopSubOps.AfterSubscribeAsync). Not for an item the Workshop no longer has. Guard: probe-steam side:resub
+  // (POST /workshop/subscribe; the own copy stays). Not for an item the Workshop no longer has. Guard: probe-steam side:resub
   const ownCopy = !!lib?.workshopId && !lib.offWorkshop && lib.subscribed === false && !multi;
   const subProg = useStore((s) => (ownCopy ? s.subProgress[lib!.workshopId!] : undefined));
   // once subscribed it fades out (the Delete half turns Unsubscribe, sliding in); its words stay put meanwhile

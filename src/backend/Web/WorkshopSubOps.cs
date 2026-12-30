@@ -125,7 +125,7 @@ public static class WorkshopSubOps
         if (r.Subscribed)
         {
             _subscribedHere[id] = 1;
-            _ = AfterSubscribeAsync(id);
+            AfterSubscribe(id);
             _ = PresetDownloads.SubscribeBaseAsync(id); // a preset: its base scene too
             Progress(id, 1, r.Message, done: true);
             return new { subscribed = true, inSteamTodo = false, message = r.Message };
@@ -148,36 +148,18 @@ public static class WorkshopSubOps
                 await wake;
             }
             bool ok = e.Outcome is SteamTodo.Outcome.Done or SteamTodo.Outcome.UseSteamApp;
-            if (ok) { _subscribedHere[id] = 1; _ = AfterSubscribeAsync(id); }
+            if (ok) { _subscribedHere[id] = 1; AfterSubscribe(id); }
             Progress(id, ok ? 1 : 0, ok ? "Subscribed" : "Not subscribed", done: true, skipped: !ok);
         }
         catch (Exception ex) { Console.WriteLine($"workshop: {id}: watching its Steam to-do entry failed: {ex.Message}"); }
     }
 
     /// After a Subscribe of an item the library holds (the Library sidebar's Subscribe of its own copy, or the Browse sidebar's):
-    /// the Library re-reads (its `subscribed` changed), and with auto-import on Steam's copy takes the own copy's place once
-    /// Steam has delivered it (LibraryService.RelinkOwnCopies; waits up to 30 min, polling like a download).
-    static async Task AfterSubscribeAsync(string id)
+    /// the Library re-reads (its `subscribed` changed). The library's own copy stays (.claude/rules/backend/library.md § Layout).
+    static void AfterSubscribe(string id)
     {
-        try
-        {
-            if (!LibraryService.LoadAll().Any(i => i.WorkshopId == id)) return;
-            EventBus.Broadcast("library-synced", new { count = 0 });
-            var until = DateTime.UtcNow.AddMinutes(30);
-            while (DateTime.UtcNow < until && LibraryService.IsOwnCopy(id))
-            {
-                var s = SettingsService.Load();
-                if (!s.AutoAddWeWallpapersToLibrary) return;
-                if (LibraryService.RelinkOwnCopies(s.WorkshopFolder, id).Count > 0)
-                {
-                    EventBus.Broadcast("library-synced", new { count = 0 });
-                    LibraryFactsOps.Kick("relink"); // its size on disk, now Steam's folder's
-                    return;
-                }
-                await Task.Delay(WorkshopDownloader.PollMs);
-            }
-        }
-        catch (Exception e) { Console.WriteLine($"workshop: {id}: after subscribing, handing its library copy to Steam failed: {e.Message}"); }
+        try { if (LibraryService.LoadAll().Any(i => i.WorkshopId == id)) EventBus.Broadcast("library-synced", new { count = 0 }); }
+        catch (Exception e) { Console.WriteLine($"workshop: {id}: after subscribing, telling the Library failed: {e.Message}"); }
     }
 
     /// Unsubscribe from the Browse sidebar. In the library → Delete from source (trash + queue, undoable: `batch`); else the
