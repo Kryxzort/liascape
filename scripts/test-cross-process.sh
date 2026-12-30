@@ -5,10 +5,11 @@
 # `liascape volume-up` with no backend running — each one a local load → +5 → save of settings.json — and
 # expects every step to land. Temp HOME + every XDG dir; never touches the real settings, a backend or a
 # player (no serve.port → nothing to forward to; no player socket → the live push is a no-op).
+# Then a settings.json that can't be read: the CLI's save and a backend's /settings set it aside whole, never over it.
 #
 # Usage: scripts/test-cross-process.sh [--no-build]
 #   LIASCAPE_KEEP_TMP=1 keeps the temp folder; a failed run keeps only its logs / screenshots and prints where (last line).
-# Needs: dotnet (or DOTNET=…), jq. Last line `RESULT pass=N fail=M`, exit 0 = pass.
+# Needs: dotnet (or DOTNET=…), jq, curl. Last line `RESULT pass=N fail=M`, exit 0 = pass.
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/test-lock.sh" # one heavy test run at a time on this machine
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)  # physical path: a symlinked alias makes MSBuild delete its own outputs
@@ -19,7 +20,8 @@ BUILD=1; [ "${1:-}" = "--no-build" ] && BUILD=0
 DOTNET=${DOTNET:-$(command -v dotnet || true)}
 [ -n "$DOTNET" ] || { echo "dotnet not found — set DOTNET=/path/to/dotnet"; exit 2; }
 command -v jq >/dev/null || { echo "missing: jq"; exit 2; }
-DLL=$ROOT/src/backend/bin/Debug/net10.0/liascape-backend.dll
+# LIASCAPE_XP_DLL: another backend build to test (an older commit's, for a RED run)
+DLL=${LIASCAPE_XP_DLL:-$ROOT/src/backend/bin/Debug/net10.0/liascape-backend.dll}
 if [ $BUILD = 1 ]; then
   "$DOTNET" build "$ROOT/src/backend" -nologo -v q 2>&1 | grep -E " error |Build succeeded" | sort -u
   [ ${PIPESTATUS[0]} = 0 ] || { echo "dotnet build failed"; exit 2; }
@@ -48,7 +50,8 @@ mkdir -p "$T/bin"; printf '#!/bin/sh\nexit 1\n' > "$T/bin/liascape-player"; chmo
 export LIASCAPE_PLAYER_BIN=$T/bin/liascape-player
 export XDG_RUNTIME_DIR=$T/rt XDG_STATE_HOME=$T/st DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
 unset LIASCAPE_PLAYER_SOCKET LD_LIBRARY_PATH WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK LIASCAPE_UI_DIR LIASCAPE_PORT
-cleanup() { rc=$?; lp_tmp_done "$T" liascape-xp- "$rc"; }
+cleanup() { rc=$?; [ -n "$BP" ] && kill "$BP" 2>/dev/null; lp_tmp_done "$T" liascape-xp- "$rc"; }
+BP=""
 trap cleanup EXIT
 pass=0; fail=0
 ok()  { echo "  ok   $*"; pass=$((pass+1)); }
@@ -67,5 +70,38 @@ for round in 1 2 3; do
   if [ "$v" = "$want" ]; then ok "round $round: $N concurrent local volume-ups → $v"
   else bad "round $round: $N concurrent local volume-ups → $v, expected $want (lost $(( (want - ${v:-0}) / 5 )))"; fi
 done
+
+# damaged settings: a settings.json that can't be read (a hand edit's typo, an empty file after a power cut, a value of the
+# wrong kind) is set aside whole by the next save, never written over with the defaults, whoever saves: the CLI or /settings
+CF=$XDG_CONFIG_HOME/liascape
+same() { [ "$2" = "$3" ] && ok "$1" || bad "$1: got '$2', expected '$3'"; }
+aside() { find "$CF" -maxdepth 1 -name 'settings.json.bad-*' | sort; }
+damaged() { # $1 = what it is, $2 = the file's text; then a CLI save
+  rm -f "$SJ" "$CF"/settings.json.bad-*
+  printf '%s' "$2" > "$SJ"
+  "$DOTNET" "$DLL" volume-down >>"$T/cli.log" 2>&1; local rc=$?
+  same "$1: the save itself lands" "$rc $(jq -r .Volume "$SJ" 2>/dev/null)" "0 95"
+  same "$1: the damaged file is kept whole beside it" "$(aside | wc -l) $(cat $(aside) /dev/null)" "1 $2"
+}
+damaged "a trailing comma" '{"Volume":30,"Theme":"Nord","VolumeKeyTarget":"global","LastSession":{"Paths":["/a.mp4"]},}'
+damaged "a value of the wrong kind" '{"Volume":"loud","Theme":"Nord"}'
+damaged "an empty file" ''
+rm -f "$SJ" "$CF"/settings.json.bad-*
+"$DOTNET" "$DLL" volume-down >>"$T/cli.log" 2>&1
+same "no settings yet: nothing is set aside" "$(aside | wc -l) $(jq -r .Volume "$SJ")" "0 95"
+printf '%s' '{"Volume":30,"Theme":"Nord",}' > "$SJ"
+"$DOTNET" "$DLL" serve > "$T/backend.log" 2>&1 & BP=$!
+for _ in $(seq 1 200); do [ -s "$CF/serve.port" ] && break; kill -0 $BP 2>/dev/null || break; sleep 0.1; done
+api() { curl -s -m 20 -H "X-Liascape-Token: $(cat "$CF/serve.token")" -H 'Content-Type: application/json' "http://127.0.0.1:$(cat "$CF/serve.port")$1" "${@:2}"; }
+health() { api /health/features | jq -r '.features[] | select(.id == "settings-file") | .reason'; }
+same "a backend started on a damaged file leaves it as it is" "$(cat "$SJ")" '{"Volume":30,"Theme":"Nord",}'
+case "$(health)" in "settings.json can't be read"*) ok "…and says so in the feature health" ;; *) bad "…its feature health says: $(health)" ;; esac
+same "a refused /settings leaves it as it is" "$(api /settings -o /dev/null -w '%{http_code}' -d '{"volume":"loud"}') $(cat "$SJ") $(aside | wc -l)" '400 {"Volume":30,"Theme":"Nord",} 0'
+same "/settings on it answers 200" "$(api /settings -o /dev/null -w '%{http_code}' -d '{"volume":44}')" "200"
+same "…saves the change" "$(jq -r .Volume "$SJ")" "44"
+same "…and keeps the damaged file whole" "$(aside | wc -l) $(cat $(aside) /dev/null)" '1 {"Volume":30,"Theme":"Nord",}'
+case "$(health)" in *"set aside as $(basename "$(aside)")"*) ok "…named in the feature health" ;; *) bad "…the feature health says: $(health)" ;; esac
+kill "$BP" 2>/dev/null; wait "$BP" 2>/dev/null
+
 echo "RESULT pass=$pass fail=$fail"
 [ $fail = 0 ]

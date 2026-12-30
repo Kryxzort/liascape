@@ -40,6 +40,9 @@ The CLI, `serve` and the player-side processes all read and write them concurren
 - Every settings write is field-level: `SettingsService.Update(s => s.Field = …)` or `Patch`. `Save` is private; never load, change and save a whole copy (it reverts what another writer saved meanwhile).
 - Compute a step (a volume key's +5) INSIDE the mutate from what's saved, never from an earlier load. Guard: `scripts/test-cross-process.sh`.
 - Write shared files atomically (`AtomicFile.WriteAllText`: temp + rename) and read them with a retried parse (`AtomicFile.ReadJson`). Never write a shared state file in place — a torn read loads C# defaults and the next save writes them back. Guards: matrix `race:settingsSaveLoad`, `race:playlistSaveLoad`, `race:indexSaveLoad`.
+- A `settings.json` that can't be read loads as the defaults; the next save sets it aside whole as `settings.json.bad-<time>` first
+  (`SettingsService.KeepDamaged`), never written over, and the feature health names it. Guard: `scripts/test-cross-process.sh`
+  § damaged settings.
 - Cross-process locking: `FileLock` (`flock` on `<file>.lock`) inside the in-process lock (`PatchLock` for settings).
 - A playlist bar is changed only through `AppOps.EditPlaylistState` / `SavePlaylistState`, a list a page or a Play sent through `SaveSentState` / `SaveSent`, which leave out what was trashed since (`PlaylistService.UpdateState`: read and written under its lock; its name alone: `NameState`). A saved playlist's delete, rename and Undo run whole under `AppOps._playlistOp`; the lock order is at its definition. Guard: `scripts/test-saved-playlists.sh` § late, § races.
 - Accepted limits of the playlist bar:
