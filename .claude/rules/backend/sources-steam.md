@@ -70,6 +70,9 @@ themselves. How the Steam side works (sessions, the one-off and preset-base rout
 - Fetch a download's files into a staging folder under the library's `.trash`, never into its item folder (a listing takes
   any video there for a wallpaper, half of one too), and name it so `ImportService.LeftStages` clears it at the next start.
   Guard: `scripts/test-item-actions.sh` § browse download.
+- A website's wallpaper lands once: take `POST /download` and a pasted page's import through `ServerHost.OnceAsync` (by page
+  address), which answers with the library's item, or waits for the same page's download under way. The UI doesn't check: a
+  selection of cards holds ones the library has. Guard: `scripts/test-item-actions.sh` § browse download "asked for …".
 - A still a source downloads lands as it came (`LibraryService.StillName`: `<key>.still.<ext>`), never re-encoded.
   Guard: scraper-selftest "download: a still, as the library lists it". One that comes with no thumbnail (an import
   from a link, a failed thumbnail fetch) gets its `<key>.jpg` card picture from the picture, the file import's way

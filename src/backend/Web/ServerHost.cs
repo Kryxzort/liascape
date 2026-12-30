@@ -208,10 +208,10 @@ public static class ServerHost
             && (oneOff ? WorkshopDownloader.OneOffRouteFor(SettingsService.Load()).Missing
                 : WorkshopDownloader.Blocked(SettingsService.Load(), WorkshopDownloader.WorkshopAction.Download)) is { } refused)
             return Results.Json(new { error = refused }, statusCode: 400);
-        var detail = await src.GetDownloadDetailAsync(result);
+        async Task<LibraryItem> Get() => await AppOps.DownloadAsync(await src.GetDownloadDetailAsync(result), result.ThumbnailUrl, result.PageUrl, ct,
+            result.AnimatedThumbnailUrl, oneOff, src.Library);
         LibraryItem item;
-        try { item = await AppOps.DownloadAsync(detail, result.ThumbnailUrl, result.PageUrl, ct, result.AnimatedThumbnailUrl, oneOff,
-            src.Library); }
+        try { item = src.Library is { } library ? await OnceAsync(library, result.PageUrl, Get, ct) : await Get(); }
         // Skip / Stop in the Steam to-do: not a failure — the card leaves its download with "Skipped" (.claude/rules/backend/sources-steam.md § Workshop downloads)
         catch (WorkshopDownloader.SkippedException e) { return Results.Json(new ImportedAnswer(Skipped: true, Message: e.Message)); }
         if (apply)
@@ -239,6 +239,20 @@ public static class ServerHost
             catch (InvalidOperationException e) { return NotApplied(e.Message); }
         }
         return Results.Json(item);
+    }
+
+    // A website's wallpaper is in the library once: a page the library has an item from is answered with that item, the site not
+    // asked, and one being downloaded already (a selection of cards with it among them, its link pasted meanwhile) is waited for,
+    // then answered the same. The download waited for cancelled or failed: this one is the download. (A Workshop item's folder is
+    // its id, so it can't double.) Guard: scripts/test-item-actions.sh § browse download "asked for …"
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Task> _coming = new(StringComparer.Ordinal);
+    private static async Task<LibraryItem> OnceAsync(string library, string page, Func<Task<LibraryItem>> get, CancellationToken ct)
+    {
+        var mine = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        while (!_coming.TryAdd(page, mine.Task))
+            if (_coming.TryGetValue(page, out var other)) await other.WaitAsync(ct);
+        try { return LibraryService.LoadFrom(library, page) ?? await get(); }
+        finally { _coming.TryRemove(page, out _); mine.SetResult(); }
     }
 
     // GET /sources: every Browse source in its Sources section's order with its traits. Guard: scraper-selftest "sources: what /sources answers, …"

@@ -28,7 +28,8 @@
 #  browse download: a Browse source's video (a stand-in site that sends half of it and waits) is no wallpaper until it is
 #         whole: not in /library meanwhile, nor after a cancel, a dropped connection, a SIGTERM or a SIGKILL in the middle of
 #         it or of its thumbnail and a new start, which clears what the download left (a pasted link's too) and nothing else
-#         in the trash; downloaded again it is one whole item. Helpers/DownloadHelper.cs.
+#         in the trash; downloaded again it is one whole item. Asked for again, in the library or still coming, it stays one.
+#         Helpers/DownloadHelper.cs.
 #  workshop copy: the backend killed in the middle of a Workshop item's copy ("Download without subscribing", "Unsubscribe
 #         without deleting") and a new start: the half copy is gone from the trash, the library's item and Steam's files are as
 #         they were, done again it is whole; the trash's folders that may hold an item's only copy (keep-, relink-, redl-,
@@ -1196,6 +1197,17 @@ check "cancelled there: nothing listed, nothing left on disk" "$(rains) $(left)"
 
 download drop; wait "$CP"
 check "the connection dropped half-way: the download fails, nothing listed, nothing left" "$(cat "$T/dl.code") $(rains) $(left)" "500 [] 0 0"; wipe
+
+# the same card asked for again: a selection of cards with one the library has, or one still downloading, among them
+download whole; wait "$CP"; download drop; wait "$CP"
+check "asked for again once it is in: answered with the library's item, nothing fetched, still one" \
+  "$(cat "$T/dl.code") $(jq -r .videoPath "$T/dl.body") $(rains) $(left)" "200 $LIB/desktophut/Half Rain/Half Rain.mp4 [\"Half Rain\"] 1 0"; wipe
+touch "$T/mark"; download hold; C1=$CP; within 10 partly || bad "half the video never reached the disk (proved nothing)"
+download hold; sleep 0.5; touch "$T/site.go"; wait "$C1" "$CP"
+check "asked for twice at once: both answered, one item" "$(cat "$T/dl.code") $(rains) $(left)" '200 ["Half Rain"] 1 0'; wipe
+touch "$T/mark"; download hold; C1=$CP; within 10 partly || bad "half the video never reached the disk (proved nothing)"
+download hold; sleep 0.5; kill "$C1"; wait "$C1" 2>/dev/null; touch "$T/site.go"; wait "$CP"
+check "asked for twice, the first cancelled: the second brings it" "$(cat "$T/dl.code") $(rains) $(left)" '200 ["Half Rain"] 1 0'; wipe
 
 # a trash batch waiting for its Undo, and a link named like a download's folder to one of the user's: a start deletes neither's files
 mkdir -p "$LIB/.trash/0badcafe/imported/kept" "$T/theirs"; echo keep > "$LIB/.trash/0badcafe/imported/kept/kept.mp4"; echo mine > "$T/theirs/mine.mp4"

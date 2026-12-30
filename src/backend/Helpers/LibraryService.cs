@@ -706,6 +706,10 @@ public static class LibraryService
         return BuildItem(source, itemDir, ctx.Index(source).GetValueOrDefault(key), ctx);
     }
 
+    // the item that came from this address (LibMeta.SourceUrl), as LoadAll lists it (null: none, or its media is gone)
+    public static LibraryItem? LoadFrom(string source, string sourceUrl) =>
+        LibraryStore.LoadIndex(source).Where(e => e.Value.SourceUrl == sourceUrl).Select(e => LoadOne(source, e.Key)).FirstOrDefault(i => i != null);
+
     // items that aren't in the library's own folders (the trash's: LibraryTrash.List), as LoadAll would list them, over one
     // reading of the indexes: (source, the item's folder, its entry) → the item, null when its media is gone
     internal static Func<string, string, LibMeta?, LibraryItem?> ItemBuilder()
