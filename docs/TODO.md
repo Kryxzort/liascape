@@ -463,9 +463,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       suite watches for it; investigate the next sighting from that run's log (what else ran, which frame was held).
 
 ## Backend structure
-- [ ] A playlist's list edited while the player restarts and then the app closed before the player is back: the rotation keeps
-      its old list until the next edit. What the bar held before the edit is known only to the app that took it
-      (`PlayerProgram._barWas`), and without it that rotation can't be told from another list under the same playlist.
 - [ ] A wallpaper picked in place of a playlist while the player can't be started, then the app closed: the next player
       brings the playlist back, not the picked wallpaper. That the playlist ended is known only to the app it was picked in
       (`PlayerProgram._destroyLost`); the saved session (`LastSession`, a screen's `Session`) names the wallpaper and could

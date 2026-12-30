@@ -72,11 +72,11 @@ public sealed class PlayerProgram
     private int _epoch;             // bumped by each Load / End / Forget (a live edit only updates _model): ReapplyNow's check
     private List<string>? _paths;   // its items, as this backend knows them (the model's, or read by Sync)
     private string? _wantKey;       // a key to set before the next items push (another playlist into the bar)
-    // the bar as it was (its key and items) before each edit the player may not have, while this backend has no model to keep
-    // the edits in: what a rotation must still hold to take the bar as it is (TakeMissed). `_barWasUntil`: when they lapse
-    // (Environment.TickCount64; MaxValue while the last edit isn't on the player)
-    private sealed record Before(string Key, List<string> Paths);
-    private readonly List<Before> _barWas = [];
+    // the bar as it was before each edit the player may not have: what a rotation must still hold to take the bar as it is
+    // (TakeMissed; a model takes the edits itself, but goes with the app). `_barWasUntil`: when they lapse
+    // (Environment.TickCount64; MaxValue while the last edit isn't on the player). Kept for the next app (Helpers/MissedEdits)
+    // only while no player takes them (KeepMissed)
+    private List<MissedEdits.Before> _barWas = [];
     private long _barWasUntil;
     private int _barWasTaken; // how many of them came before the last edit the player took: the next one is the list it holds
     private JsonElement? _sentItems, _sentDefaults; // the last items / defaults sent (a push that changes nothing sends nothing)
@@ -238,6 +238,7 @@ public sealed class PlayerProgram
             _exists = true; // /current.timed at once; the events confirm (or LoadNow clears it on failure)
             _key = spec.Key;
         }
+        DropMissed(); // the items of a Play are its own, for the next app too
         return LiascapePlayerMedia.QueueEssential<string?>(() =>
         {
             bool switching = false;
@@ -365,6 +366,7 @@ public sealed class PlayerProgram
             had = _exists || _model != null || !SeededFor(C);
             _model = null; _paths = null; _exists = false; _path = null; _index = -1; _wantKey = null; _barWas.Clear(); _epoch++;
         }
+        DropMissed();
         if (!had) return;
         LiascapePlayerMedia.QueueEssential(DestroyNow);
     }
@@ -408,6 +410,7 @@ public sealed class PlayerProgram
     public void Forget()
     {
         lock (_lock) { _model = null; _paths = null; _exists = false; _path = null; _index = -1; _wantKey = null; _barWas.Clear(); _sentItems = _sentDefaults = null; _epoch++; }
+        DropMissed();
     }
 
     // `previous` at the session's first item has nothing before it (the player's `can_prev` false — it counts a switch still on its
@@ -586,28 +589,59 @@ public sealed class PlayerProgram
     }
 
     // The bar goes from `was` to `now` (every save of it, before it is sent): what it was is kept while the player may still
-    // hold it, restarting, not met yet, or crashed before it wrote the edit down. Nothing with a model (it takes the edit) or a
-    // player whose `state` said it has no such rotation. `wasKey`: the key `was` is under now, its name having moved (MovePoint).
+    // hold it, restarting, not met yet, or crashed before it wrote the edit down. Nothing with a player whose `state` said it
+    // has no such rotation. `wasKey`: the key `was` is under now, its name having moved (MovePoint).
     internal void BarEdited(CustomPlaylist was, CustomPlaylist now, string? wasKey = null)
     {
         string key = wasKey ?? KeyOf(was.Name, Target);
         if (key == KeyOf(now.Name, Target) && was.VideoPaths.SequenceEqual(now.VideoPaths)) return;
-        bool runs = C.SocketExists;
+        var client = C;
+        bool runs = client.SocketExists;
+        var kept = MissedEdits.Of(Target);
         lock (_lock)
         {
-            if (_model != null || (runs && SeededFor(C) && !_exists)) return;
-            if (Environment.TickCount64 > _barWasUntil) _barWas.Clear();
-            _barWasTaken = Math.Min(_barWasTaken, _barWas.Count); // cleared since
-            if (_barWas.Count >= 16)
-            {
-                // a long absence: the list the player holds stays, and those from before it (its snapshot may be behind)
-                if (_barWas.Count > _barWasTaken + 1) _barWas.RemoveAt(_barWasTaken + 1);
-                else { _barWas.RemoveAt(0); _barWasTaken--; }
-            }
-            _barWas.Add(new(key, ItemPaths(was.VideoPaths)));
+            if (_model == null && runs && SeededFor(client) && !_exists) return;
+            TakeUp(kept);
+            _barWas.Add(new(key, MissedEdits.ListId(ItemPaths(was.VideoPaths))));
+            (_barWasTaken, _barWas) = MissedEdits.Merge(null, new(_barWasTaken, _barWas));
             _barWasUntil = long.MaxValue;
+            runs = runs && SeededFor(client) && client.EventsLive && !client.IsStalled;
+        }
+        // nobody to take it: written down now, the app may close before anybody is. A player that is there gets it with the
+        // push that follows, which writes it down when it fails (PushItemsNow)
+        if (!runs) KeepMissed();
+    }
+
+    // What this process remembers, less what lapsed, with what was written down by another. Under `_lock`.
+    private void TakeUp(MissedEdits.Waiting? kept)
+    {
+        if (Environment.TickCount64 > _barWasUntil) _barWas.Clear();
+        _barWasTaken = Math.Min(_barWasTaken, _barWas.Count); // cleared since
+        if (kept == null || kept.Was.All(_barWas.Contains)) return;
+        (_barWasTaken, _barWas) = MissedEdits.Merge(kept, new(_barWasTaken, _barWas));
+        _barWasUntil = long.MaxValue; // whether the player has them is seen next
+    }
+
+    // The bars before the edits that wait, for whichever process meets the player (MissedEdits). `_keeping` around both: a
+    // Play's DropMissed is never followed by a write of what it dropped. Not under `_lock` (file I/O).
+    private readonly object _keeping = new();
+    private void KeepMissed()
+    {
+        lock (_keeping)
+        {
+            MissedEdits.Waiting mine;
+            lock (_lock)
+            {
+                if (_barWas.Count == 0 || _barWasUntil != long.MaxValue) return;
+                mine = new(_barWasTaken, [.. _barWas]);
+            }
+            MissedEdits.Keep(Target, mine);
         }
     }
+    private void DropMissed(IReadOnlyCollection<MissedEdits.Before>? known = null) { lock (_keeping) MissedEdits.Drop(Target, known); }
+
+    // An edit made while the player was away, by an app gone since: for a process that sends nothing else (`liascape restore`)
+    internal void PushMissed() { if (MissedEdits.Of(Target) != null) PushItems(); }
 
     // An edit of the bar the player missed becomes the next push, when its rotation is that bar's: it holds exactly the items
     // the bar had before, under the bar's key then or now (a rename reached it). Any other rotation (a session replayed,
@@ -615,38 +649,66 @@ public sealed class PlayerProgram
     private void TakeMissed(LiascapePlayerClient client)
     {
         List<string>? holds;
+        var kept = MissedEdits.Of(Target);
         lock (_lock)
         {
-            if (Environment.TickCount64 > _barWasUntil) _barWas.Clear();
             holds = _paths;
-            if (_barWas.Count == 0 || _model != null || _wantKey != null || holds == null) return;
+            if (_model != null || _wantKey != null || holds == null) return;
+            TakeUp(kept);
+            if (_barWas.Count == 0) return;
         }
         if (Get(client, "key") is not { ValueKind: JsonValueKind.String } k) return; // no answer: the next pass
         var held = k.GetString();
         var bar = PlaylistService.LoadState(Target);
         string? now = bar == null ? null : KeyOf(bar.Name, Target);
+        MissedEdits.Before[] over;
+        bool emptied = false;
         lock (_lock)
         {
             if (_model != null || _wantKey != null || !ReferenceEquals(_paths, holds)) return; // edited again: that push has it
-            if (bar?.VideoPaths is not { Count: > 0 } list) { _barWas.Clear(); return; } // emptied: the rotation plays on
-            var paths = ItemPaths(list);
-            if (held == now && holds.SequenceEqual(paths)) { OnPlayer(); return; } // it has the edit already
-            if (_barWas.Any(w => (w.Key == held || held == now) && w.Paths.SequenceEqual(holds)))
+            if (bar?.VideoPaths is not { Count: > 0 } list) emptied = true; // the rotation plays on
+            else
             {
-                _paths = paths; _wantKey = now; _key = held;
-                return;
+                var paths = ItemPaths(list);
+                if (held == now && holds.SequenceEqual(paths)) { OnPlayer(); return; } // it has the edit already
+                var id = MissedEdits.ListId(holds);
+                if (_barWas.Any(w => (w.Key == held || held == now) && w.List == id))
+                {
+                    _paths = paths; _wantKey = now; _key = held;
+                    _barWasUntil = long.MaxValue; // one that lost it again gets the whole time again
+                    return;
+                }
             }
+            over = [.. _barWas];
             _barWas.Clear();
         }
-        LiascapePlayerClient.Log($"program: {Id} isn't the playlist the bar was edited from — it keeps its items");
+        DropMissed(over);
+        if (!emptied) LiascapePlayerClient.Log($"program: {Id} isn't the playlist the bar was edited from — it keeps its items");
     }
 
     // The bar's last edit is on the player: what it was is kept a little longer, since a crash before the player's snapshot is
-    // written (250 ms after a change, seconds on a busy disk) brings it back. Under `_lock`.
+    // written (250 ms after a change, seconds on a busy disk) brings it back. What was written down goes when the player still
+    // has the edit after that; an app closed sooner leaves it to the next one, which sees the same. Under `_lock`.
+    private const int LapseMs = 15_000;
     private void OnPlayer()
     {
         _barWasTaken = _barWas.Count;
-        if (_barWasUntil == long.MaxValue) _barWasUntil = Environment.TickCount64 + 15_000;
+        if (_barWasUntil != long.MaxValue) return;
+        _barWasUntil = Environment.TickCount64 + LapseMs;
+        if (_barWas.Count > 0 && MissedEdits.Any)
+            _ = Task.Delay(LapseMs + 100).ContinueWith(_ => LiascapePlayerMedia.QueueSet($"{Id}:missed", DropTaken));
+    }
+
+    private void DropTaken()
+    {
+        if (MissedEdits.Of(Target) is not { } kept) return;
+        lock (_lock) if (Environment.TickCount64 <= _barWasUntil) return; // edited or lost since
+        var client = C;
+        if (!client.SocketExists || PlaylistService.LoadState(Target) is not { VideoPaths: { } list } bar) return;
+        if (Get(client, "key") is { ValueKind: JsonValueKind.String } k && k.GetString() == KeyOf(bar.Name, Target)
+            && Get(client, "items") is { ValueKind: JsonValueKind.Array } items
+            && items.EnumerateArray().Select(i => Str(i, "path")).SequenceEqual(ItemPaths(list)))
+            DropMissed(kept.Was);
     }
 
     private static List<string> ItemPaths(IEnumerable<string> paths) => paths.Where(x => !string.IsNullOrEmpty(x)).Distinct().ToList();
@@ -672,22 +734,25 @@ public sealed class PlayerProgram
     private bool Unseeded() => !SeededFor(C);
     private bool SeededFor(LiascapePlayerClient c) => _known && _gen == c.Generation && ReferenceEquals(_genOf, c);
 
-    private void PushItemsNow()
+    private void PushItemsNow() { if (!SendItems()) KeepMissed(); }
+
+    // → false: the player didn't get them
+    private bool SendItems()
     {
         EnsureSynced();
         var client = C;
         List<string>? paths; string? wantKey;
-        lock (_lock) { if (!_exists) return; paths = _paths; wantKey = _wantKey; }
-        if (!client.SocketExists) return;
+        lock (_lock) { if (!_exists) return SeededFor(client); paths = _paths; wantKey = _wantKey; }
+        if (!client.SocketExists) return false;
         if (paths == null)
         {
             // a program this backend didn't load (it restarted): its own items
-            if (Get(client, "items") is not { ValueKind: JsonValueKind.Array } cur) return;
+            if (Get(client, "items") is not { ValueKind: JsonValueKind.Array } cur) return false;
             paths = cur.EnumerateArray().Select(i => Str(i, "path")).Where(x => x.Length > 0).ToList();
             lock (_lock) _paths ??= paths;
         }
         TakeMissed(client);
-        lock (_lock) { if (_paths == null) return; paths = _paths; wantKey = _wantKey; }
+        lock (_lock) { if (_paths == null) return true; paths = _paths; wantKey = _wantKey; }
         // built before the key goes out: the items follow it at once, so no switch comes between the two (its item would be
         // the old playlist's under the new one's key)
         var items = BuildItems(paths, SettingsService.Load(), null, Target);
@@ -700,7 +765,7 @@ public sealed class PlayerProgram
                 lock (_lock) { _key = wantKey; if (_wantKey == wantKey) _wantKey = null; if (_model != null) _model = _model with { Key = wantKey }; }
             // refused or unanswered: the items wait with it (under the old key they would take that playlist's resume
             // point); the next push or the reapply sends both
-            else return;
+            else return false;
         }
         var json = J(ItemsJson(items));
         JsonElement? sent;
@@ -708,11 +773,12 @@ public sealed class PlayerProgram
         sent ??= Get(client, "items"); // a player not sent any yet: what it holds
         if (!(sent is { } prev && LiascapePlayerMedia.JsonSame(prev, json)))
         {
-            if (items.Count == 0) return; // an empty bar: the rotation keeps its items (a playlist emptied plays on, as today)
-            if (!SetProp(client, "items", ItemsJson(items))) return;
+            if (items.Count == 0) return true; // an empty bar: the rotation keeps its items (a playlist emptied plays on, as today)
+            if (!SetProp(client, "items", ItemsJson(items))) return false;
             lock (_lock) { _sentItems = json; if (_model != null) _model = _model with { Items = items }; }
         }
         if (wantKey != null) lock (_lock) if (ReferenceEquals(_paths, paths)) OnPlayer();
+        return true;
     }
 
     // A new key for the bar whose list is now `items`. The list the player has already: the same playlist under another name
@@ -809,7 +875,9 @@ public sealed class PlayerProgram
         if (!client.SocketExists) return;
         if (whole) SendMoves(client); // the program under its playlist's name before its key is compared
         EnsureSynced();
-        lock (_lock) if (!_exists) { if (SeededFor(client)) _barWas.Clear(); return; }
+        bool gone = false;
+        lock (_lock) if (!_exists) { gone = SeededFor(client); if (gone) _barWas.Clear(); else return; }
+        if (gone) { DropMissed(); return; } // no rotation left to take them
         // a screen that isn't connected has no level to read (LevelFor): its values wait for its replug, whose sync pushes them
         bool values = whole && (Target == "all" ? LiascapePlayerScreens.Connected.Count > 0 : LiascapePlayerScreens.Connected.ContainsKey(Target));
         var s = SettingsService.Load();
@@ -903,18 +971,22 @@ public sealed class PlayerProgram
             int at = path != null ? model.Items.FindIndex(i => SamePath(i.Path, path)) : -1;
             LiascapePlayerClient.Log($"program: liascape-player has no rotation any more (restarted without its snapshot) — loading it again"
                 + (at >= 0 ? $" at {Path.GetFileName(path)}" : " from the start"));
-            if (LoadNow(model, at >= 0 ? "index" : "start", Math.Max(0, at), unpause: false, out _) == null) KeyTaken(model.Key);
+            if (LoadNow(model, at >= 0 ? "index" : "start", Math.Max(0, at), unpause: false, out _) == null) { KeyTaken(model.Key); Reapplied(); }
             return;
         }
-        int sent = 0;
+        // a bar's edit this app took while the player was away is on it now, with the rest (`paths`: none came since)
+        void Reapplied() { lock (_lock) if (_wantKey == null && ReferenceEquals(_paths, paths)) OnPlayer(); }
+        int sent = 0; bool all = true;
         foreach (var (prop, value) in Props(model))
         {
             var want = J(value);
             if (Get(client, prop) is { } have && LiascapePlayerMedia.JsonSame(have, want)) { if (prop == "key") KeyTaken(model.Key); continue; }
             if (prop == "key" ? SetKey(client, model.Key, model.Items) : SetProp(client, prop, value)) { sent++; if (prop == "key") KeyTaken(model.Key); }
             else if (prop == "key") { LiascapePlayerClient.Log("program: the reapply's key wasn't taken — its other props wait for the next one"); return; }
+            else if (prop == "items") all = false;
         }
         lock (_lock) { _sentItems = J(ItemsJson(model.Items)); _sentDefaults = J(model.Defaults); }
+        if (all) Reapplied();
         if (sent > 0) LiascapePlayerClient.Log($"program: re-applied {sent} rotation setting(s) (R81)");
     }
 

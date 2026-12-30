@@ -3762,8 +3762,9 @@ public static class LiascapePlayerSelfTest
         // `taken`: edits the player takes before it goes (handed what waits for them)
         // `name`: the bar's saved playlist. `late`: the new player is up before the save, not asked anything yet. `twice`: it took
         // the save, then crashed before it wrote it down. `wide`: what is sent of the player-wide settings (null: not judged)
+        // `closed`: the app that took the save closes before the player is back, the next one meets it (its files are the app's)
         void Case(string what, string target, bool own, App app, bool? restart, Action save, string want, string[]? plays = null, string? key = null, bool muted = false, bool screenMuted = false,
-            string name = "", bool late = false, bool twice = false, string? wide = null, Action<Action>? taken = null)
+            string name = "", bool late = false, bool twice = false, string? wide = null, Action<Action>? taken = null, bool closed = false)
         {
             SettingsService.Update(s =>
             {
@@ -3841,6 +3842,15 @@ public static class LiascapePlayerSelfTest
                     save();
                     Settle();
                     if (player.Log().Any(x => x.Cmd == "set" && x.Path.StartsWith(prog.Id + ".", StringComparison.Ordinal))) fails.Add($"saved in a restart: {what}: the old player still took it, proved nothing");
+                    if (closed)
+                    {
+                        var missed = Path.Combine(AppDirs.Data, "playlist-missed.json");
+                        var kept = File.Exists(missed) ? File.ReadAllBytes(missed) : null;
+                        NewApp(); // forgets as a stop does, the file too
+                        if (kept != null) File.WriteAllBytes(missed, kept);
+                        LiascapePlayerProgram.Startup();
+                        gen = LiascapePlayerClient.Shared.Generation;
+                    }
                     next ??= new ProgramPlayer(sock, prog.Id, player) { Outputs = outputs, Graph = graph };
                     if (!Met(gen)) return;
                     if (twice)
@@ -3955,6 +3965,21 @@ public static class LiascapePlayerSelfTest
                         Bar("all", p => p.VideoPaths = [b, c]);
                         Globals(s => s.GlobalIntervalSeconds = 40);
                     }, "interval_ms=40000", plays, key);
+            // the app that took the edit closed too: the next one gives it to the rotation it was made on, and to no other
+            foreach (var app in Enum.GetValues<App>())
+                foreach (var crash in new[] { false, true })
+                {
+                    string how = $"the app closed × {(crash ? "a crash" : "an upgrade")} × {app}";
+                    foreach (var target in new[] { "all", "s2" })
+                        Case($"the list on {target}, {how}", target, target == "s2", app, crash, () =>
+                        {
+                            Bar(target, p => p.VideoPaths = [c]);
+                            Bar(target, p => p.VideoPaths = [b, c]);
+                        }, Items(b, c), closed: true);
+                    Case($"the list emptied, {how}", "all", false, app, crash, () => Bar("all", p => p.VideoPaths = []), "", closed: true);
+                    foreach (var (what, plays, key) in new (string, string[], string?)[] { ("another list", [a, c], null), ("another playlist", [a, b], "name:Other") })
+                        Case($"the bar edited, {what} plays, {how}", "all", false, app, crash, () => Bar("all", p => p.VideoPaths = [b, c]), "", plays, key, closed: true);
+                }
             // the new player is up, nobody asked it anything yet: the edit is still its
             Case("the list, just before the player is met", "all", false, App.Opening, false, () => Bar("all", p => p.VideoPaths = [b, c]), Items(b, c), late: true);
             foreach (var app in new[] { App.Reopened, App.Opening })

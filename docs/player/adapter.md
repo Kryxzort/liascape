@@ -71,10 +71,10 @@ The semantics are the rule's; the player's `recipes/program/` runs them (`docs/p
   `IsSkippedPath`, rotation from `EffectiveRotation`, `transition` from `TransitionService.Effective`, `key` =
   `name:<saved name>` | `bar` (a screen's own: `bar:<id>`), `while_parked` from `RotateWhileParked`. `PlayerProgram` holds one
   program's mirror and model (`All`, `For(id)`); its `outputs` go only into `create` (fixed there).
-- **Live edits** are coalescible sets diffed prev → now (`ApplyChange`: a settings save on every running program, a bar's
-  save on its own); what no diff shows (saved while the player was away) is found by comparing props
-  with the saved ones (`Reconcile`, `Reapply`, `FirstMet`). A missed edit of the list goes only to a program holding the
-  bar's items from before it. Every resolver pass feeds the next B (`PushDefaults`, `PushItems`; nothing sent when nothing changed).
+- **Live edits** are coalescible sets diffed prev → now (`ApplyChange`: a settings save on every running one, a bar's
+  save on its own); what no diff shows (saved while the player was away) is found by comparing (`Reconcile`, `Reapply`,
+  `FirstMet`). A missed edit of the list goes only to a program holding the bar's items from before it (for the next app
+  too: `Helpers/MissedEdits.cs`). Every resolver pass feeds the next B (`PushDefaults`, `PushItems`; only what changed).
 - **Mirror:** `program.` events → `IsActive`, `CurrentPath`; seeded by `Sync` at serve start and after a restart,
   or on the queue's worker before a one-shot CLI process's first push (`Unseeded`).
 

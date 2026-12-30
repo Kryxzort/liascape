@@ -177,7 +177,7 @@ public static class LiascapePlayerProgram
     public static Task<string?> Load(Spec spec, string from, int index, bool keepPause) => A.Load(spec, from, index, keepPause);
     public static void End() => A.End();
     internal static void RetryLostDestroy() { foreach (var p in PlayerProgram.Known) p.RetryLostDestroy(); }
-    public static void Forget() { foreach (var p in PlayerProgram.Known) p.Forget(); } // `stop` destroys every program
+    public static void Forget() { foreach (var p in PlayerProgram.Known) p.Forget(); MissedEdits.Drop(null); } // `stop` destroys every program, not only those met
     public static bool PrevIsNoOp() => A.PrevIsNoOp();
     public static bool? ToggleKeep() => A.ToggleKeep();
     internal static bool SwitchedOn(int generation) => A.SwitchedOn(generation);
@@ -215,6 +215,7 @@ public static class LiascapePlayerProgram
             return;
         }
         foreach (var p in PlayerProgram.Known) p.Rekeyed(from, to);
+        MissedEdits.Rekey(from, to);
         LiascapePlayerMedia.QueueEssential(() =>
         {
             var client = LiascapePlayerClient.Shared;

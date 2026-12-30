@@ -106,9 +106,9 @@ Every rule runs in the player's program `prog:main` (`.claude/rules/player/runti
 - A settings save reaches every running program that follows the globals, each resolved against its own bar
   (`AppOps.ApplySettingsToRotations` → `PlayerProgram.ApplyChange`, a bar's save through the same); never All's alone. Guards:
   adapter IT § "screens: the global playlist settings reach every rotation that follows them", self-test `ProgramChangeAssertions`.
-- A save while the player is away, restarts or isn't met yet reaches it when it is: `PlayerProgram.Reapply` takes what is
-  saved then, never as it was at the Play; for a program this backend didn't load, only what differs (`Reconcile`), and the
-  bar's list only where the player holds exactly the list the bar was edited from. Never a retry per push. Guards: self-test `RestartedSettingsAssertions`, adapter
+- A save while the player is away, restarts or isn't met yet reaches it then: `PlayerProgram.Reapply` takes what is
+  saved then, never as at the Play; for a program this backend didn't load, only what differs (`Reconcile`), and the
+  bar's list only where the player holds the list it was edited from (`MissedEdits`: app closed too). No retry per push. Guards: self-test `RestartedSettingsAssertions`, adapter
   IT § "screens: playlist settings saved while the player restarts".
 - B becomes the session's current item when its effect STARTS (`transition.started`), not at the handoff.
 - "Keep playing this one" (`liascape toggle-loop-current`) toggles `prog:main.keep`; it lives in the player only (kept across player restarts, never carried by `Reapply`); a Play / play-from clears it.

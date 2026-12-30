@@ -4095,6 +4095,23 @@ away; cli toggle-mute; back serve-gap2d.log "$o" "$w" "the same key again while 
 waitfor 5000 muted_all 0 && ok "…heard again, on both screens" || bad "unmuted while away, yet: $(mute_facts)"
 backend_up backend-screens13.log; waitfor $WAIT eval '[ -n "$(scr_on VIRTUAL-2)" ]' || bad "precondition: the app opened without the tap, no VIRTUAL-2"
 setting ".Volume = $v0 | .PauseWhenCovered = \"$cov0\""
+# both lists edited while the player is away, the app closed before it is back: the next app, or `liascape restore`, gives
+# each rotation its own (Helpers/MissedEdits.cs)
+items_of() { ctl get "{\"path\":\"$1.items\"}" 2>/dev/null | jq -c '[.value[]?.path]'; }
+turned() { [ "$(items_of prog:main)" = "$la" ] && [ "$(items_of "$P2")" = "$lb" ]; }
+turn_lists() {   # $1 = the new player's log, $2 = what
+  local a0 b0; a0=$(items_of prog:main); b0=$(items_of "$P2"); la=$(jq -c reverse <<< "$a0"); lb=$(jq -c reverse <<< "$b0")
+  [ "$a0" != "$la" ] && [ "$b0" != "$lb" ] || bad "precondition: two lists that turn round differ: $a0, $b0"
+  away; post /playlist/state "{\"videoPaths\":$la}" >/dev/null; post "/playlist/state?screen=$S2" "{\"videoPaths\":$lb}" >/dev/null; backend_down
+  back "$1" "$o" "$w" "$2"
+  [ "$(items_of prog:main) $(items_of "$P2")" = "$a0 $b0" ] || bad "$2: the player has other lists than before the edits: proves nothing"
+}
+turn_lists serve-gap2e.log "both lists edited while the player was away, the app closed"
+backend_up backend-screens14.log; waitfor $WAIT turned && ok "…the next app gives each rotation its own" || bad "the next app: $(items_of prog:main), $(items_of "$P2") (want $la, $lb)"
+[ "$(nsch)" = 0 ] && v_are "$A" "$Bc" && ok "…no switch" || bad "the next app: $(vs), $(nsch) switches"
+turn_lists serve-gap2f.log "the same, then \`liascape restore\`"
+cli restore; waitfor 5000 turned && [ "$(nsch)" = 0 ] && ok "…a restore gives them too, no switch" || bad "a restore: $(items_of prog:main), $(items_of "$P2") (want $la, $lb), $(nsch) switches"
+backend_up backend-screens15.log; waitfor $WAIT eval '[ -n "$(scr_on VIRTUAL-2)" ]' || bad "precondition: the app opened again, no VIRTUAL-2"
 # this backend's own programs, paused; $S2's list and order too
 post /playlist/play "{\"paths\":[\"$A\",\"$C\"],\"settings\":{\"overrideGlobalSettings\":false}}" >/dev/null; waitfor $WAIT v_are "$A" "$A" || bad "precondition: [a, c] on All → $(vs)"
 post /playlist/play "{\"paths\":[\"$Bc\",\"$C\"],\"settings\":{\"overrideGlobalSettings\":false},\"screen\":\"$S2\"}" >/dev/null; waitfor $WAIT v_are "$A" "$Bc" || bad "precondition: [b, c] on $S2 → $(vs)"

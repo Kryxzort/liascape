@@ -28,14 +28,20 @@
 #            changes the file while a request waits for it. A rename, a delete, an Undo and a partial save of the bar keep that
 #            change, and so do a wallpaper's delete and its Undo; a rename, a save, a delete and an Undo of a saved playlist wait for it; a second rename, or the Undo,
 #            waits for the operation before it. No step is timed: a request that doesn't wait is given 0.5 s to show it
+#  missed:   the bar's list edited while the player is away and the app closed: the next app, or `liascape restore`, gives the
+#            edit to the rotation that holds what the bar held before (Helpers/MissedEdits.cs, playlist-missed.json), whichever
+#            way the player left, app after app, on every bar, across a rename; any other rotation keeps its items; a Play, a
+#            wallpaper and a stop end the wait; nothing is written while the player takes the edits. A python stand-in answers
+#            on the player's socket. With a real player: scripts/test-liascape-player-adapter.sh § "screens: playlist settings
+#            saved while the player restarts"
 # Runs in its own network namespace (`unshare -rnm` + `scripts/test-netns.sh`), a temp HOME + XDG dirs and a private backend
-# whose player is an `exit 1` stub (nothing plays: the rotation's side is the UI matrix's plDelete / plRename cells, and per
+# whose player is an `exit 1` stub, or § missed's stand-in (nothing plays: the rotation's side is the UI matrix's plDelete / plRename cells, and per
 # screen test-liascape-player-adapter.sh § "screens: a saved playlist renamed and deleted").
 # Never touches ~/.local/share/liascape or ~/.config/liascape; everything it started is stopped on exit.
 #
 # Usage: scripts/test-saved-playlists.sh [--no-build]   LIASCAPE_BACKEND_DLL=<dll>: another backend build (a RED run).
 #   LIASCAPE_KEEP_TMP=1 keeps the temp folder; a failed run keeps only its logs and prints where (last line).
-# Needs: dotnet (or DOTNET=…), unshare + ip (iproute2), curl, jq, sha256sum, flock.
+# Needs: dotnet (or DOTNET=…), unshare + ip (iproute2), curl, jq, sha256sum, flock, python3.
 # Last line `RESULT pass=N fail=M`, exit 0 = pass.
 set -u
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -45,7 +51,7 @@ if [ -z "${LIASCAPE_SAVEDPL_T:-}" ]; then
   BUILD=1; [ "${1:-}" = "--no-build" ] && BUILD=0
   DOTNET=${DOTNET:-$(command -v dotnet || true)}
   [ -n "$DOTNET" ] || { echo "dotnet not found — set DOTNET=/path/to/dotnet"; exit 2; }
-  for t in unshare ip curl jq timeout sha256sum flock; do command -v $t >/dev/null || { echo "missing: $t"; exit 2; }; done
+  for t in unshare ip curl jq timeout sha256sum flock python3; do command -v $t >/dev/null || { echo "missing: $t"; exit 2; }; done
   DLL=${LIASCAPE_BACKEND_DLL:-$ROOT/src/backend/bin/Debug/net10.0/liascape-backend.dll}
   if [ $BUILD = 1 ] && [ -z "${LIASCAPE_BACKEND_DLL:-}" ]; then
     "$DOTNET" build "$ROOT/src/backend" -nologo -v q 2>&1 | grep -E " error |Build succeeded" | sort -u
@@ -58,7 +64,7 @@ if [ -z "${LIASCAPE_SAVEDPL_T:-}" ]; then
   trap cleanup EXIT
   trap 'exit 130' INT TERM HUP
   export DOTNET LIASCAPE_SAVEDPL_T=$T
-  timeout -k 10 300 unshare -rnm bash "$ROOT/scripts/test-netns.sh" "$T" bash "${BASH_SOURCE[0]}"
+  timeout -k 10 420 unshare -rnm bash "$ROOT/scripts/test-netns.sh" "$T" bash "${BASH_SOURCE[0]}"
   exit $?
 fi
 
@@ -397,6 +403,154 @@ check "a delete waits for it" "$(waits /playlist/delete '{"name":"Chi"}') $([ -e
 check "its Undo waits for it" "$(waits /library/undo '') $([ -e "$P/Chi.json" ] && echo back || echo gone)" "waited 200 back"
 check "no request gave up on a lock and wrote without it" "$(grep -c 'FileLock:.*writing unlocked' "$LOG")" "0"
 
-stopbe
+echo "== missed"
+# A stand-in for the player, on its socket: it answers what the backend asks, holds programs (their key and items, in a file
+# each process reads as it starts, its snapshot) and writes down every request. Nothing plays
+cat > "$T/player.py" <<'PY'
+import json, os, socket, sys, threading
+sock, snap, log = sys.argv[1:]
+progs = json.load(open(snap)); out = open(log, "a", buffering=1); gate = threading.Lock()
+OUTPUTS = [{"name": "VIRTUAL-1", "group": "s1", "enabled": True}, {"name": "VIRTUAL-2", "group": "s2", "enabled": True},
+           {"name": "VIRTUAL-3", "group": "s3", "enabled": True}, {"name": "VIRTUAL-4", "group": "all", "enabled": True}]
+def save():
+    with open(snap + ".tmp", "w") as f: json.dump(progs, f)
+    os.replace(snap + ".tmp", snap)
+def answer(cmd, a):
+    path = a.get("path") or ""
+    pid, _, prop = path.partition(".")
+    if cmd == "hello": return {"pid": os.getpid(), "capabilities": []}
+    if cmd == "state": return {"programs": [{"id": p} for p in progs], "outputs": OUTPUTS, "transitions": [], "graph": {}}
+    if cmd == "create": progs[a["id"]] = dict(a["props"]); return {}
+    if cmd == "destroy": return {} if progs.pop(a["id"], None) else None
+    if cmd == "stop": progs.clear(); return {}
+    if cmd == "program.play": return {"corr": "tr-1", "path": progs[a["id"]]["items"][0]["path"]}
+    if cmd == "program.rekey" and "moves" in a:
+        for m in a["moves"]:
+            for p in progs.values():
+                if p["key"] == m["from"]: p["key"] = m["to"]
+        return {"applied": 0}
+    if cmd == "program.rekey": progs[a["id"]]["key"] = a["key"]; return {}
+    if pid.startswith("prog:"):
+        if pid not in progs: return None
+        if cmd == "get": return {"value": progs[pid].get(prop)}
+        if cmd == "set": progs[pid][prop] = a["value"]; return {}
+    return {"value": None} if cmd == "get" else {}
+def serve(c):
+    try:
+        for line in c.makefile("r"):
+            r = json.loads(line); a = r.get("args") or {}
+            with gate:
+                res = answer(r["cmd"], a); out.write(json.dumps([r["cmd"], a.get("path") or a.get("id") or ""]) + "\n"); save()
+            c.sendall((json.dumps({"id": r["id"], "ok": True, "result": res} if res is not None else
+                {"id": r["id"], "ok": False, "error": {"code": "no_such_node", "message": "no such node"}}) + "\n").encode())
+    except (OSError, ValueError): pass
+if os.path.exists(sock): os.remove(sock)
+s = socket.socket(socket.AF_UNIX); s.bind(sock); s.listen(32)
+while True: threading.Thread(target=serve, args=(s.accept()[0],), daemon=True).start()
+PY
+SOCK=$H/rt/liascape/liascape-player.sock; SNAP=$T/snap.json; PLOG=$T/player.log; MF=$D/playlist-missed.json; PP=""
+Cc=/x/c.mp4; Dd=/x/d.mp4
+mkdir -p "$(dirname "$SOCK")"
+player_up() { : > "$PLOG"; python3 "$T/player.py" "$SOCK" "$SNAP" "$PLOG" & PP=$!; for _ in $(seq 1 100); do [ -S "$SOCK" ] && return; sleep 0.05; done; bad "the stand-in player didn't start"; }
+player_gone() { kill "$PP" 2>/dev/null; wait "$PP" 2>/dev/null; PP=""; [ "${1:-}" = crash ] || rm -f "$SOCK"; }   # a crash leaves its socket file
+trap 'stopbe; player_gone' EXIT
+# program <id> <key> <item>...: that program alone (more: programs) in the snapshot
+program() { jq -n --arg id "$1" --arg k "$2" '{($id): {key: $k, items: [$ARGS.positional[] | {path: ., props: {}, skip: false}], defaults: {}}}' --args "${@:3}"; }
+list() { jq -nc '$ARGS.positional' --args "$@"; }
+edit_bar() { post "/playlist/state${E_ON:+?screen=$E_ON}" "{\"videoPaths\":$(list "$@")}" >/dev/null; }
+name_bar() { post "/playlist/state${E_ON:+?screen=$E_ON}" "{\"videoPaths\":$(list "${@:2}"),\"name\":\"$1\",\"settings\":{\"overrideGlobalSettings\":false}}" >/dev/null; }
+held() { jq -r --arg id "${1:-prog:main}" '.[$id] | if . then "\(.key): \([.items[].path | split("/")[-1][0:1]] | join(" "))" else "none" end' "$SNAP"; }
+waits_for() { jq -c '[to_entries[] | "\(.key) \(.value.was | length)"] | join(", ")' "$MF" 2>/dev/null || echo none; }   # which bars have an edit waiting, and how many lists
+until_is() { local i; for i in $(seq 1 "$1"); do [ "$("${@:3}")" = "$2" ] && break; sleep 0.1; done; "${@:3}"; }
+compared() { grep -q '"prog:.*\.while_parked"' "$PLOG" && echo yes || echo no; }   # an app compared a rotation with what is saved; its list comes last
+# the app opens with the player there (it must be seen comparing) and has sent what it will
+next_app() { player_up; startbe; [ "$(until_is 100 yes compared)" = yes ] || bad "the next app never compared the rotation, proved nothing"; sleep 0.7; }
+disturbed() { grep -cE '^\["(create|destroy|transition|stop|program\.play|program\.next)"' "$PLOG"; }
+# a fresh start: nothing waits, the bar holds [a, b] with no name, the player [a, b] under the key "bar"
+fresh() { stopbe; player_gone; rm -f "$MF"; jq -n --argjson l "$(list "$A" "$B")" '{VideoPaths: $l, Name: ""}' > "$C/playlist_state.json"; program prog:main bar "$A" "$B" > "$SNAP"; }
+
+for gone in "" crash; do
+  fresh; next_app
+  check "the app opened with the rotation there: nothing sent (${gone:-upgrade})" "$(held) $(waits_for)" "bar: a b none"
+  [ -n "$gone" ] || { edit_bar "$B" "$A"; check "an edit with the player there: taken, nothing written down" "$(until_is 30 "bar: b a" held) $(waits_for)" "bar: b a none"; edit_bar "$A" "$B"; until_is 30 "bar: a b" held >/dev/null; }
+  player_gone $gone; edit_bar "$Cc"; edit_bar "$B" "$Cc"; stopbe
+  check "edited while the player is away, the app closed: the player as it was" "$(held)" "bar: a b"
+  next_app
+  check "…the next app gives it the edit, last one first" "$(until_is 30 "bar: b c" held)" "bar: b c"
+  check "…and no switch" "$(disturbed)" "0"
+done
+check "…what it was goes once the player has kept the edit for a while" "$(sleep 13; until_is 60 none waits_for)" "none"
+
+fresh; startbe; edit_bar "$B" "$Cc"; stopbe; startbe; edit_bar "$Cc" "$Dd"; stopbe
+next_app; check "edited in one app, then in another, no player for either" "$(until_is 30 "bar: c d" held)" "bar: c d"
+
+fresh; startbe; edit_bar "$B" "$Cc"; stopbe; player_up
+"$DOTNET" "$DLL" restore >> "$LOG" 2>&1
+check "liascape restore gives it the edit" "$(until_is 30 "bar: b c" held) $(disturbed)" "bar: b c 0"
+
+# this app's own Play, then the same
+fresh; echo '{}' > "$SNAP"; player_up; startbe
+check "a Play (set-up)" "$(post /playlist/play "{\"paths\":$(list "$A" "$B"),\"settings\":{\"overrideGlobalSettings\":false}}") $(until_is 50 "bar: a b" held)" "200 bar: a b"
+player_gone; edit_bar "$B" "$A"; stopbe; next_app
+check "the list of the app's own Play, edited while the player is away" "$(until_is 30 "bar: b a" held) $(disturbed)" "bar: b a 0"
+
+# it took the edit, crashed before it wrote it down, the app closed
+fresh; startbe; edit_bar "$B" "$Cc"; cp "$SNAP" "$T/snap0"; player_up
+check "the player back, it takes the edit (set-up)" "$(until_is 100 "bar: b c" held)" "bar: b c"
+player_gone crash; stopbe; cp "$T/snap0" "$SNAP"; next_app
+check "…crashed before its snapshot, the app closed: it gets it again" "$(until_is 30 "bar: b c" held)" "bar: b c"
+
+# a screen's own bar beside All's
+fresh; jq -s add <(program prog:main bar "$A" "$B") <(program prog:s1 bar:s1 "$B" "$A") > "$T/two"; mv "$T/two" "$SNAP"
+jq -n --argjson l "$(list "$B" "$A")" '{VideoPaths: $l, Name: ""}' > "$C/playlist_state.s1.json"
+startbe; edit_bar "$B" "$Cc"; E_ON=s1 edit_bar "$Dd"; stopbe; next_app
+check "All's list and a screen's own, each its own edit" "$(until_is 30 "bar: b c" held), $(until_is 30 "bar:s1: d" held prog:s1)" "bar: b c, bar:s1: d"
+
+# a rename, a delete of its playlist
+for how in rename delete; do
+  pl=Omega-$how   # a name each: every player process gets the whole log of moves
+  fresh; program prog:main "name:$pl" "$A" "$B" > "$SNAP"; startbe
+  save $pl "$(list "$A" "$B")"; name_bar $pl "$A" "$B"; rm -f "$MF"; edit_bar "$B" "$Cc"
+  want="bar: b c"; [ $how = rename ] && want="name:Psi: b c"
+  if [ $how = rename ]; then post /playlist/rename '{"name":"Omega-rename","newName":"Psi"}' >/dev/null; else post /playlist/delete '{"name":"Omega-delete"}' >/dev/null; fi
+  stopbe; next_app
+  check "edited, then its playlist's $how" "$(until_is 30 "$want" held)" "$want"
+done; rm -f "$P/Psi.json"
+
+echo "-- not the bar's"
+other() { # $1 = what, $2 = the player's program by then, $3 = the key and list it must keep
+  fresh; startbe; edit_bar "$B" "$Cc"; stopbe
+  [ "$(waits_for)" != none ] || bad "$1: nothing waited, proved nothing"
+  echo "$2" > "$SNAP"; next_app
+  check "$1 keeps its items, what waited goes" "$(held) $(until_is 20 none waits_for)" "$3 none"
+}
+other "another list under the bar (a session replayed)" "$(program prog:main bar "$A" "$Dd")" "bar: a d"
+other "the same list as another playlist's" "$(program prog:main name:Other "$A" "$B")" "name:Other: a b"
+fresh; startbe; edit_bar "$B" "$Cc"; edit_bar; stopbe; next_app
+check "the bar emptied: the rotation plays on, what waited goes" "$(held) $(until_is 20 none waits_for)" "bar: a b none"
+# what ends the wait: the player comes back on the very list the edit was made from, as a rotation of its own
+ends() { # $1 = what, $2... = the command
+  fresh; startbe; edit_bar "$B" "$Cc"
+  [ "$(waits_for)" != none ] || bad "$1: nothing waited, proved nothing"
+  "${@:2}" >/dev/null; check "$1: nothing waits any more" "$(until_is 30 none waits_for)" "none"
+}
+ends "a Play" post /playlist/play "{\"paths\":$(list "$A" "$B"),\"settings\":{\"overrideGlobalSettings\":false}}"
+ends "a wallpaper in its place" post /apply "{\"path\":\"$A\"}"
+ends "a stop" post /stop '{}'
+
+echo "-- the file"
+fresh; startbe
+for i in $(seq 1 20); do edit_bar "/x/$i.mp4"; done; edit_bar "$B" "$Cc"
+check "twenty edits: sixteen lists kept" "$(waits_for)" '"all 16"'
+stopbe; next_app; check "…the one the player holds among them" "$(until_is 30 "bar: b c" held)" "bar: b c"
+# another process adds a bar of its own while this one waits for the file
+fresh; startbe; edit_bar "$B"; cp "$MF" "$T/mf0" 2>/dev/null
+hold "$MF"; bgpost w /playlist/state "{\"videoPaths\":$(list "$Cc")}"; soon answered w && early=yes || early=no
+edit "$MF" '.s9 = {taken: 0, was: [{key: "bar:s9", list: "x"}]}' "$T/mf0"; letgo; wait "${BG[w]}"
+check "another process's own is kept, the write waits for it" "$early $(waits_for)" 'no "all 2, s9 1"'
+check "…and no temp file is left" "$(find "$D" -maxdepth 1 -name '.playlist-missed*.tmp' | wc -l)" "0"
+echo '{"all":{"was":[nu' > "$MF"; edit_bar "$B" "$Cc"
+check "one that can't be read is written anew" "$(waits_for | grep -c '^"all ')" "1"
+stopbe; player_gone
 echo "RESULT pass=$PASS fail=$FAIL"
 [ "$FAIL" = 0 ]

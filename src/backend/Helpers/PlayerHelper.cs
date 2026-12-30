@@ -297,6 +297,7 @@ public static class PlayerHelper
         try { RestoreAll(settings); }
         catch (InvalidOperationException e) { allWhy = e.Message; }
         finally { screensWhy = RestoreScreens(); }
+        foreach (var p in PlayerProgram.Known) p.PushMissed(); // a rotation back as it was before an edit nobody could take
         if (allWhy != null || screensWhy.Count > 0)
             throw new InvalidOperationException(string.Join("; ", (allWhy is null ? [] : new[] { allWhy }).Concat(screensWhy)));
     }

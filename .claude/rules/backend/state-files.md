@@ -10,6 +10,7 @@ paths:
   - "src/backend/Helpers/FileLock.cs"
   - "src/backend/Helpers/JsonMerge.cs"
   - "src/backend/Helpers/HiddenItems.cs"
+  - "src/backend/Helpers/MissedEdits.cs"
   - "src/backend/Helpers/ScreensService.cs"
   - "src/backend/Models/ScreenSetup.cs"
   - "src/backend/Web/PendingImports.cs"
@@ -23,7 +24,8 @@ paths:
 Files: `~/.config/liascape/settings.json` (`AppSettings`), `playlist_state.json` (the playlist bar, `CustomPlaylist`),
 named playlists in `~/.local/share/liascape/playlists/` (`PlaylistService`: a rename never replaces another, a delete
 goes to the library's trash with an Undo step, and every bar saved as it follows, each screen's own too: `AppOps.NameBars`;
-each is logged for the player in `playlist-moves.json`, `PlaylistMoves`;
+each is logged for the player in `playlist-moves.json`, `PlaylistMoves`; what a bar held before an edit no player took waits
+in `playlist-missed.json`, `MissedEdits`: written only then, gone once the player is seen to hold the edit or that rotation ends;
 Guard: `scripts/test-saved-playlists.sh`), per-source library `index.json` (`.claude/rules/backend/library.md`),
 the hidden cards `~/.local/share/liascape/hidden.json` (`src/backend/Helpers/HiddenItems.cs`: `Change` touches only the keys it names; a file
 that doesn't parse is never written over; Guard: `scripts/test-hidden.sh`), the screens `~/.config/liascape/screens.json`
