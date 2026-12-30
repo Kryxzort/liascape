@@ -11,7 +11,7 @@
 #           stops it within 3 s and on starts it again, the tray outlives the backend's stop and reconnects to the next
 #           one (never a second tray), a serve started with the setting off stops a tray left running; GET /tray needs the
 #           token.
-#  mute:    POST /mute reaches the tray's Mute (the mute-changed event).
+#  mute:    POST /mute reaches the tray's Mute (the mute-changed event); the user's mute holds over a backend restart.
 #  volume:  /settings' volume and a saved playlist reach the menu (the tray-changed event).
 #  recent:  /apply notes the wallpaper in recent.json, newest first, no repeats; GET /tray lists them.
 # Runs in its own network namespace (`unshare -rnm` + `scripts/test-netns.sh`), a temp HOME + XDG dirs, its own
@@ -165,6 +165,14 @@ menu_muted() { [ "$(toggle Mute)" = 1 ]; }
 if wait_until 3 menu_muted; then
   ok "mute: ticked after POST /mute (the mute-changed event)"
 else bad "mute: the tray's Mute didn't follow ($(toggle Mute))"; fi
+# the app closed and opened again (a reboot): its own copy of the mute is what every wallpaper it plays next gets
+stopbe
+CM=$(env -i "${ENV[@]}" timeout 30 "$DOTNET" "$DLL" tray-state 2>>"$T/tray-state.log" | tail -1 | jq -c .muted)
+startbe
+check "mute: the user's mute holds with the app closed, and once it runs again" "$CM $(api "$U/tray" | jq -c .muted)" "true true"
+wait_until 5 menu_muted && sleep 0.5 && menu_muted && ok "mute: …the tray's Mute still ticked" || bad "mute: …the tray's Mute is $(toggle Mute)"
+api -o /dev/null -X POST "$U/action" -d '{"name":"toggle-mute"}'
+check "mute: …and one toggle-mute lifts it" "$(api "$U/tray" | jq -c .muted)" "false"
 api -o /dev/null -X POST "$U/mute" -d '{"value":false,"user":true}'
 
 echo "== volume: the tray's Volume and Playlists follow /settings and a saved playlist (tray-changed)"
