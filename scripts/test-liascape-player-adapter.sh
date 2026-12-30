@@ -3726,15 +3726,17 @@ j=$(post /library/undo '{}'); vols_ok 65 90 "Undo → $S2's 90 % back"
 [ "$(jq -r .kind <<<"$j")" = screens ] && waitfor 3000 spd_are 1 1.5 && ok "…its 1.5× too" || bad "undo → $j"
 # a switch with an effect there: the next one comes in at its value for the screen; the old one keeps its own to the end,
 # also while All's is being changed
-setting '.GlobalTransitionEnabled = true | .GlobalTransitionEffectIds = ["wipeLeft"] | .GlobalTransitionDurationMs = 6000'
-post "/playlist/state?screen=$S2" '{"settings":{"overrideGlobalSettings":false}}' >/dev/null   # its bar has its own settings from the playlists above: transitions off
+# (its bar has its own settings from the playlists above, transitions off: it follows the global ones here, whose rotation
+# must not switch to cee by itself first, at bee's end: the wipe would then be from cee to cee)
+setting '.GlobalTransitionEnabled = true | .GlobalTransitionEffectIds = ["wipeLeft"] | .GlobalTransitionDurationMs = 6000 | .GlobalSwitchWhenVideoEnds = false | .GlobalIntervalSeconds = 600'
+post "/playlist/state?screen=$S2" '{"settings":{"overrideGlobalSettings":false}}' >/dev/null
 old=$(src_on VIRTUAL-2); post /apply "{\"path\":\"$LC\",\"screen\":\"$S2\"}" >/dev/null
 mid() { ctl state | jq -c --arg o "$old" --arg c "$LC" '. as $s | [.transitions[] | select(.phase == "running" and $s.graph[.to].path == $c)][0] | select(.) | [$s.graph[$o].gain.user, $s.graph[$o].speed, $s.graph[.to].gain.user]'; }
 mid_is() { python3 -c "import json,sys; m=json.loads(sys.argv[1]); sys.exit(any(abs(a-b)>0.05 for a,b in zip(m, map(float, sys.argv[2:]))))" "$(mid)" "$@" 2>/dev/null; }
 waitfor $WAIT mid_is "$(dB 90)" 1.5 "$(dB 35)" && ok "a wipe to cee on $S2 → cee in at its 35 %, bee still at 90 % and 1.5×" || bad "mid-switch [bee's gain, speed, cee's gain]: $(mid) (want $(dB 90), 1.5, $(dB 35))"
 pv "$LBc" all 50; waitfor 3000 gain_is VIRTUAL-1 user "$(dB 50)"; m=$(mid)
 [ -n "$m" ] && mid_is "$(dB 90)" 1.5 "$(dB 35)" && gain_is VIRTUAL-1 user "$(dB 50)" && ok "…All's bee to 50 % meanwhile → VIRTUAL-1's source alone" || bad "All's change mid-switch: $m → $(mid), $(vols)"
-setting '.GlobalTransitionEnabled = false | .GlobalTransitionEffectIds = ["fade"] | .GlobalTransitionDurationMs = 300'; pv "$LBc" all 65
+setting '.GlobalTransitionEnabled = false | .GlobalTransitionEffectIds = ["fade"] | .GlobalTransitionDurationMs = 300 | .GlobalSwitchWhenVideoEnds = true | .GlobalIntervalSeconds = 0'; pv "$LBc" all 65
 waitfor 12000 eval '[ "$(on_out VIRTUAL-2)" = "$LC" ] && settled' || bad "the wipe never ended"; vols_ok 65 35 "…and cee at 35 % after it"
 post /apply "{\"path\":\"$LBc\",\"screen\":\"$S2\"}" >/dev/null; waitfor $WAIT bee_both || bad "after: bee on $S2 again"
 # without a place: everywhere
