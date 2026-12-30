@@ -294,6 +294,8 @@ struct WlOut {
     /// Wants a fresh frame (reported once via `take_redraws`).
     redraw: bool,
     buttons: u32,
+    /// The pointer's last place on the surface (pixels).
+    pointer: (f64, f64),
     motion_logged: Option<Instant>,
     motion_suppressed: u64,
     /// Out of use (`out:<c>.enabled false`, `OutputBackend::set_shown`): no layer surface, so
@@ -551,7 +553,26 @@ impl WlState {
         ls
     }
 
-    fn bury(&mut self, gl: Option<Gl>, surface: Option<LayerSurface>) {
+    /// Output `i`'s surface goes (freed in `process`, window target first); a new one starts
+    /// from nothing, a failed window target tried again. A button held on it is let go here: no
+    /// release or leave finds an output whose surface is gone, and its scene, still on another
+    /// screen, would see the button down until the pointer came back. Guard:
+    /// `scripts/test-screen-unused.sh` § a held button.
+    fn bury(&mut self, i: usize) {
+        let o = &mut self.outs[i];
+        let (gl, surface) = (o.gl.take(), o.surface.take());
+        o.configured = None;
+        o.gl_failed = None;
+        o.reset_frames();
+        if std::mem::take(&mut o.buttons) != 0 {
+            self.samples.push(PointerSample {
+                output: o.info.name.clone(),
+                x: o.pointer.0,
+                y: o.pointer.1,
+                buttons: 0,
+                entered: false,
+            });
+        }
         if gl.is_some() || surface.is_some() {
             self.dead.push(Dead {
                 gl,
@@ -870,9 +891,7 @@ impl OutputBackend for Wayland {
         } else {
             // layer-shell v1 has no set_layer (or not mapped yet): re-create the surface
             // on the new layer (`process`).
-            let (gl, surface) = (o.gl.take(), o.surface.take());
-            o.configured = None;
-            st.bury(gl, surface);
+            st.bury(i);
         }
         log::event(
             "wl",
@@ -899,11 +918,7 @@ impl OutputBackend for Wayland {
         }
         o.hidden = !shown;
         if !shown {
-            // the surface goes (freed in `process`, window target first); a new one comes on show
-            let (gl, surface) = (o.gl.take(), o.surface.take());
-            o.configured = None;
-            o.reset_frames();
-            st.bury(gl, surface);
+            st.bury(i); // a new surface comes on show (`process`)
         }
         log::event(
             "wl",
@@ -1053,6 +1068,7 @@ impl OutputHandler for WlState {
             gl_failed: None,
             redraw: true,
             buttons: 0,
+            pointer: (0.0, 0.0),
             motion_logged: None,
             motion_suppressed: 0,
             hidden: false,
@@ -1103,14 +1119,12 @@ impl OutputHandler for WlState {
         let Some(i) = self.outs.iter().position(|o| o.wl_output == output) else {
             return;
         };
-        let mut o = self.outs.remove(i);
-        self.changes
-            .push(OutputChange::Removed(o.info.name.clone()));
+        self.bury(i);
+        let o = self.outs.remove(i);
+        self.changes.push(OutputChange::Removed(o.info.name));
         if let Some(ft) = &mut self.ft {
             ft.dirty = true;
         }
-        let (gl, surface) = (o.gl.take(), o.surface.take());
-        self.bury(gl, surface);
     }
 }
 
@@ -1123,18 +1137,14 @@ impl LayerShellHandler for WlState {
         else {
             return;
         };
-        let o = &mut self.outs[i];
         log::event(
             "wl",
             Level::Info,
             "wl.surface_closed",
             None,
-            json!({ "output": o.info.name }),
+            json!({ "output": self.outs[i].info.name }),
         );
-        let (gl, surface) = (o.gl.take(), o.surface.take());
-        o.configured = None;
-        o.reset_frames();
-        self.bury(gl, surface); // re-created in `process` if the output stays
+        self.bury(i); // re-created in `process` if the output stays
     }
 
     fn configure(
@@ -1258,6 +1268,7 @@ impl PointerHandler for WlState {
                 }
                 PointerEventKind::Axis { .. } => continue,
             };
+            self.outs[i].pointer = (x, y);
             self.samples.push(PointerSample {
                 output: self.outs[i].info.name.clone(),
                 x,

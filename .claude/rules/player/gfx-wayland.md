@@ -159,6 +159,8 @@ measurements: `docs/player/modules/gfx-egl.md`, `docs/player/modules/composition
 - Wayland hotplug runs the same add/remove path as headless hotplug in the runtime (adopt into a live transition,
   else the same wallpaper as the first output, else unpark; retire/park on remove), plus `redraw.forget`.
 - A `closed` layer surface whose output remains is re-created (`wl.surface_recreated`).
+- End a surface only through `WlState::bury`: it resets the pacing and the configure and lets go a held mouse button. Out
+  of use (`set_shown`) = no surface at all. Guard `scripts/test-screen-unused.sh`.
 - Pointer samples only `set_observed` `out:<c>.pointer` — never a picture change; motion logs are rate-limited.
 
 ## Seam probe (`src/player/src/probe/frames.rs`)

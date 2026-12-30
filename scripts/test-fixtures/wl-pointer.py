@@ -7,8 +7,8 @@ speaks zwlr_virtual_pointer_v1 on the wire (no Wayland library needed) and keeps
 
 Usage: wl-pointer.py <width> <height> [<seat>]   (the output's size: moves are in its pixels; the seat by its name,
 else the compositor's default one)
-Reads lines on stdin: `move X Y`, `click` (the left button), `wheel N` (N notches, + = down); answers `ok` to each once
-the compositor has handled it (a roundtrip), `ready` once the pointer is there.
+Reads lines on stdin: `move X Y`, `click` (the left button; `press` / `release`: its halves), `wheel N` (N notches,
++ = down); answers `ok` to each once the compositor has handled it (a roundtrip), `ready` once the pointer is there.
 """
 import os
 import socket
@@ -115,8 +115,8 @@ def main():
         if cmd[0] == "move":
             wl.send(pointer, 1, ms(), int(cmd[1]), int(cmd[2]), w, h)  # motion_absolute
             wl.send(pointer, 4)  # frame
-        elif cmd[0] == "click":
-            for state in (1, 0):
+        elif cmd[0] in ("click", "press", "release"):
+            for state in {"click": (1, 0), "press": (1,), "release": (0,)}[cmd[0]]:
                 wl.send(pointer, 2, ms(), BTN_LEFT, state)  # button
                 wl.send(pointer, 4)
         elif cmd[0] == "wheel":

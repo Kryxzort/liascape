@@ -3840,7 +3840,11 @@ impl Runtime {
                 continue;
             }
             let entered = s.entered || std::mem::take(&mut self.desktop_pointer.surface_jump);
-            reached.extend(self.forward_pointer(&s.output, (s.x, s.y), s.buttons, entered));
+            let got = self.forward_pointer(&s.output, (s.x, s.y), s.buttons, entered);
+            if s.buttons == 0 {
+                self.let_go_elsewhere(&got);
+            }
+            reached.extend(got);
         }
         reached.extend(self.desktop_pointer_forward(desktop));
         reached
@@ -4008,6 +4012,21 @@ impl Runtime {
         }
         // their first tick now, not at the next wake
         self.host.update_only(&self.gfx, &mut self.graph, &ids);
+    }
+
+    /// No button is down on the output the pointer is on: a scene that sample didn't reach (it let
+    /// go on a letterbox bar, or the output shows another wallpaper by now) lets go too, where it
+    /// last had the pointer. Guard:
+    /// `tests/api.rs::a_button_let_go_off_the_scene_reaches_it`.
+    fn let_go_elsewhere(&mut self, reached: &[String]) {
+        for id in self.host.scene_ids() {
+            if !reached.contains(&id)
+                && let Some(sc) = self.host.scene_mut(&id)
+                && let Some((x, y, _)) = sc.pointer()
+            {
+                sc.set_pointer(x, y, 0, false);
+            }
+        }
     }
 
     /// `entered` = the pointer came onto the output here (no stroke from where it left).
@@ -4228,7 +4247,14 @@ impl Runtime {
     /// the output showed), which is parked.
     pub(crate) fn apply_output_changes(&mut self) {
         self.backend.process(&self.gfx);
-        for ch in self.backend.take_changes() {
+        let changes = self.backend.take_changes();
+        // only then: another change's new size isn't in the graph yet, and a pointer mapped now would land beside it
+        if changes.iter().any(|c| matches!(c, OutputChange::Removed(_))) {
+            // a gone output's last samples (a held button let go) while the graph still says what
+            // it showed. Guard: `scripts/test-screen-unused.sh` § a held button
+            self.pointer_events();
+        }
+        for ch in changes {
             match ch {
                 OutputChange::Added(info) => {
                     self.redraw.forget(&info.name);
@@ -4587,6 +4613,9 @@ impl Runtime {
             json!({ "output": id, "enabled": enabled }),
         );
         self.backend.set_shown(&self.gfx, conn, enabled);
+        if !enabled {
+            self.pointer_events(); // a held button let go, before its layer empties
+        }
         self.redraw.mark(conn);
         if enabled {
             let (corr, content) = self.join_peers(conn);

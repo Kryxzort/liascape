@@ -301,10 +301,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       `WorkshopTags.Unplayable` and the Browse type filter. The same web player serves Lively's web wallpapers (next).
 
 ## On a real desktop session (not hermetic)
-- [ ] "Don't use this screen" on a real Wayland session: taking an output out of use (`set out:<c>.enabled false`)
-      destroys its layer surface so the compositor's own background shows, and back in use it gets a new surface showing
-      what its group shows. The headless backend's half is tested; the Wayland half (`wl.rs` `set_shown`) has no hermetic
-      test (the agent window has no layer shell). The checkbox is in the screen's settings, behind the top bar's chip.
 - [ ] (owner) Keybinds act at once, the owner's own case: a volume / next / random key bound in the compositor, through
       `liascape-dev` and the installed `liascape`, timed from the key to the change heard and seen (the compositor's
       spawn, mpv's audio buffer and PipeWire's, a real library's `next` / `random`), or the owner's word that it is

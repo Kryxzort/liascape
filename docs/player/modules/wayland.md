@@ -22,6 +22,13 @@ headless `FALLBACK` output when every monitor is disabled; it is ignored so the 
 `out:<c>.layer` is live. On Hyprland a `set_layer` before the surface is mapped is lost, so v1 or an unmapped
 surface is re-created on the new layer instead.
 
+An output out of use (`set_shown` false) has no layer surface at all, so the compositor's own background shows;
+`process` makes a new one when it is shown again, on the layer set meanwhile. Whatever ends a surface (that, an unplug,
+the compositor closing it, a layer change before it is mapped) goes through `WlState::bury`: a late frame callback or
+configure finds no output (both match by the surface), and a mouse button held on it is let go, since no release or
+leave finds it either. The runtime hands that release out before the output's layer empties or its node goes
+(`Runtime::pointer_events`), so a scene still on another screen gets it. Guard: `scripts/test-screen-unused.sh`.
+
 ## Present
 
 Each output owns an RGBA8 texture + FBO that compose draws into (also what `capture` reads) and a `WindowTarget`
@@ -73,8 +80,9 @@ target before its `wl_surface`. A connector seen before gets its remembered outp
 
 Pointer enter/leave/motion/buttons on our surface become `PointerSample {output, x, y, buttons}` in surface pixels
 (logical × scale; buttons bit 0 left, 1 right, 2 middle, 3 side, 4 extra; leave clears buttons and keeps x/y),
-observed into `out:<c>.pointer` and forwarded to scenes. On enter the cursor is set to the default shape. Axis
-events are ignored.
+observed into `out:<c>.pointer` and forwarded to scenes. With no button down, a scene the sample doesn't reach (let go
+on a letterbox bar, or after its screen changed wallpaper) lets go too (`Runtime::let_go_elsewhere`). On enter the cursor is set
+to the default shape. Axis events are ignored.
 
 ## NVIDIA: explicit sync and the default queue
 

@@ -8942,6 +8942,52 @@ fn broken_after_three_restarts_in_60s() {
     near(png_pixel(&p, 320, 180), [255, 0, 0], 2, "the last frame, not the preview");
 }
 
+/// A button pressed on a scene and let go where the scene isn't (a letterbox bar; its screen shows
+/// another wallpaper by then, the scene still on the other screen) is let go for the scene too.
+#[test]
+fn a_button_let_go_off_the_scene_reaches_it() {
+    let Some(srv) = scene_serve(&[]) else { return };
+    let mut c = srv.client();
+    let id = create_scene(&mut c, "api-ptr-letgo", &synth(Pattern::PointerDot), json!({}));
+    show_all(&mut c, &id);
+    let point = |c: &mut Client, out: &str, x: i32, buttons: u32| -> Value {
+        c.ok("headless.pointer", json!({"output": out, "x": x, "y": 90, "buttons": buttons}));
+        for _ in 0..3 {
+            c.step(16);
+        }
+        worker_of(c, &id)["pointer"].clone()
+    };
+    c.step(16);
+    c.step(16);
+    let down = point(&mut c, "VIRTUAL-1", 160, 1);
+    assert_eq!(down[2], json!(1), "pressed: {down}");
+    let bar = point(&mut c, "VIRTUAL-1", -5, 1);
+    assert_eq!(bar, down, "dragged off the picture, still held");
+    let up = point(&mut c, "VIRTUAL-1", -5, 0);
+    assert_eq!(up, json!([down[0], down[1], 0]), "let go off the picture");
+
+    let down = point(&mut c, "VIRTUAL-2", 160, 1);
+    assert_eq!(down[2], json!(1), "pressed on VIRTUAL-2: {down}");
+    let other = create_scene(&mut c, "api-ptr-letgo-b", &synth(Pattern::PointerDot), json!({}));
+    c.ok("set", json!({"path": "lay:VIRTUAL-2:main.content", "value": other}));
+    let up = point(&mut c, "VIRTUAL-2", 160, 0);
+    assert_eq!(up, json!([down[0], down[1], 0]), "let go over VIRTUAL-2's new wallpaper");
+
+    // a press still waiting for its frame: let go where it was made, no drag from there to an older one
+    let send = |c: &mut Client, x: i32, buttons: u32| {
+        c.ok("headless.pointer", json!({"output": "VIRTUAL-1", "x": x, "y": 90, "buttons": buttons}));
+    };
+    send(&mut c, 160, 1);
+    send(&mut c, 160, 0);
+    send(&mut c, 200, 1);
+    send(&mut c, -5, 0);
+    for _ in 0..6 {
+        c.step(16);
+    }
+    let up = worker_of(&mut c, &id)["pointer"].clone();
+    assert_eq!(up, json!([600.0, 270.0, 0]), "let go at the newest press");
+}
+
 /// Mouse on: `headless.pointer` over an output reaches the scene in its own coordinates (the
 /// pointer_dot scene draws its dot there), and during a fade both sides see it.
 #[test]
