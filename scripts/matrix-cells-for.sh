@@ -90,7 +90,7 @@ for f in $FILES; do
     # the Library's status line in the playlist bar's head (a status message, the background work, the hint), and the notices
     # beside their controls on the other tabs
     app/ui/src/components/BarStatus.tsx|app/ui/src/components/Notice.tsx)
-      echo "  $f → nothing in the matrix (--probe probe-libops.js libops:status / libops:combined / libops:single, notice:, bar:status:room; --probe probe-layout.js look:vramHold)" >&2; runs probe-libops.js 'libops:status|libops:combined|libops:single|notice:|bar:status:room'; runs probe-layout.js 'look:vramHold'; runs probe-screens.js 'screens:status:|screens:bar:single'; runs probe-select.js perf:drag ;;
+      echo "  $f → nothing in the matrix (--probe probe-libops.js libops:status / libops:combined / libops:single, notice:, bar:status:room; --probe probe-layout.js look:vramHold)" >&2; runs probe-libops.js 'libops:status|libops:combined|libops:single|notice:|bar:status:room'; runs probe-layout.js 'look:vramHold'; runs probe-screens.js 'screens:status:(perScreen|loop)|screens:bar:single'; runs probe-select.js perf:drag ;;
     # what couldn't be done with an item or a Browse list, on its card, in its sidebar and in the grid
     app/ui/src/components/FailedNote.tsx|app/ui/src/components/GridMsg.tsx)
       echo "  $f → nothing in the matrix (--probe probe-libops.js notice:browseFail* / failOff / browseGrid / browseMore)" >&2; runs probe-libops.js 'notice:(browseFail|failOff|browseGrid|browseMore)' ;;

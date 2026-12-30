@@ -46,6 +46,7 @@
 //   screens:status:loopOwn    toggle-loop-current on a screen's own playlist marks that screen's part of the line and its item's
 //                          sidebar, never All's: after a reload, with one screen left, until it is let go or something else plays there
 //   screens:status:loopAll    the same on All while a screen has its own playlist: All's is marked, never that screen's
+//   screens:status:stopFails  Stop with the backend not answering says so on the line; the button stays, the wallpaper plays on
 //   screens:pop:open       the chip opens its screen's settings under it, focus in them, Tab going round inside, no key reaching the
 //                          carousel; Escape closes an open list first, then them (focus back on the chip); a click beside closes them
 //                          and nothing else
@@ -775,6 +776,17 @@ app.whenReady().then(async () => {
     };
     await cell("screens:status:loopOwn", loopCell(true));
     await cell("screens:status:loopAll", loopCell(false));
+
+    await cell("screens:status:stopFails", async () => {
+      const v = []; await bars();
+      await js(`const f = window.fetch; window.fetch = (u, o) => { if (new URL(String(u), location.href).pathname !== "/stop") return f(u, o); window.fetch = f; return Promise.reject(new TypeError("Failed to fetch")); }; return true`);
+      await clickAt(`document.querySelector(".topbar .glow-stop:not(.out)")`);
+      const want = "Couldn't stop: Liascape's backend isn't answering";
+      const says = () => js(`return document.querySelector(".playlist-bar-head .status .st-layer:not(.out)")?.textContent ?? null`); // a message, not bar()'s now-playing line
+      if (!(await waitFor(async () => (await says()) === want, 2000))) v.push(`the line says ${J(await says())} (want ${J(want)})`);
+      if (!(await js(`return !!document.querySelector(".topbar .glow-stop:not(.out)")`))) v.push("Stop went, though nothing was stopped");
+      return v;
+    });
 
     await cell("screens:bar:look", async () => {
       const v = [];

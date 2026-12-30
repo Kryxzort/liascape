@@ -1412,7 +1412,10 @@ export const useStore = create<State>((set, get) => ({
       get().setStatus(words, false); get().notify("screens", words, 6000);
     }
   },
-  async stop() { await api.stop(); set({ playingBy: {}, playingPath: null }); get().setStatus("Stopped"); },
+  async stop() {
+    try { await api.stop(); } catch (e) { get().tell(`Couldn't stop: ${whyFailed(e)}`); return; } // Guard: probe-screens screens:status:stopFails
+    set({ playingBy: {}, playingPath: null }); get().setStatus("Stopped");
+  },
   resetAllSettings() {
     // spread defaults over current → preserves daemon-owned fields (lastSession, steam tokens) the
     // backend also guards; re-applies the default theme's CSS vars (settings.theme alone won't).
