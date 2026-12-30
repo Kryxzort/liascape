@@ -10,6 +10,9 @@
 //! append modules here — see
 //! `.claude/rules/player/core.md` for the map.
 
+// `json!` recurses once per token of an object: `Runtime::bounds`' map is at the default 128.
+#![recursion_limit = "256"]
+
 pub mod anim;
 pub mod api;
 pub mod audio;

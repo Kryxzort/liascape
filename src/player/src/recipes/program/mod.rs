@@ -469,6 +469,9 @@ struct Prog {
     backoff_ms: u64,
     /// The backoff's end and the reason the switch after it gets.
     backoff_until: Option<Duration>,
+    /// The wallpaper that came back where this program's item never showed (`Runtime::skipped`):
+    /// what its outputs show then is no other client's switch, for as long as it does.
+    stand_in: Option<String>,
     /// Items whose switch failed (passed over until the items change, or every item failed).
     failed: BTreeSet<String>,
     /// Items whose source broke (a broken scene; passed over from then on).
@@ -578,6 +581,7 @@ impl Prog {
             failures: 0,
             backoff_ms: 0,
             backoff_until: None,
+            stand_in: None,
             failed: BTreeSet::new(),
             broken: BTreeSet::new(),
             has_scene: false,
@@ -818,6 +822,7 @@ impl Prog {
         self.playing_key = Some(p.key);
         self.order.commit(p.step);
         self.rearm = None;
+        self.backoff_until = None; // an item plays: no failed one is left to move on from
         self.cur_src = b;
         self.held = false;
         self.empty_logged = false;
@@ -865,7 +870,13 @@ impl Prog {
         let time_pos = self
             .cur_src
             .as_deref()
-            .and_then(|s| src_f64(g, s, "time_pos"))
+            // one restored but not playing yet (`--switch-follows` never opens it) is where it was
+            // saved: its `time_pos` still reads 0. Guard: `tests/supervise.rs`
+            // `a_skipped_playlist_keeps_its_resume_point`
+            .and_then(|s| {
+                let ready = matches!(g.get(&PropPath(format!("{s}.ready"))), Ok(PropValue::Bool(true)));
+                src_f64(g, s, if ready { "time_pos" } else { "position" })
+            })
             .unwrap_or(0.0);
         Some(resume::ResumePoint {
             program: String::new(), // the store's (`ResumeStore::put`)
@@ -911,6 +922,11 @@ impl Prog {
             remaining_ms: remaining.round(),
             last_effect: self.last_effect.clone(),
             failures: self.failures,
+            stand_in: self.started
+                && coming.is_none()
+                && shown.is_some()
+                && shown == self.stand_in
+                && shown != self.cur_src,
             broken: self.broken.iter().cloned().collect(),
             rng: Some(self.rng.state()),
             order: (order.items() != self.order.items()).then(|| order.items().to_vec()),
@@ -1035,6 +1051,8 @@ impl Prog {
         now: Duration,
         state: SetState,
         foreign_busy: bool,
+        replaced: bool,
+        awaited: bool,
         held: bool,
         rejoining: bool,
         defaults_of: &dyn Fn(&str) -> Option<Map<String, Value>>,
@@ -1138,7 +1156,8 @@ impl Prog {
 
         // 3. what the outputs show: another client's switch took over — never an output that
         // joined the set still showing the group it left, while its rejoin waits
-        // (`Runtime::rejoin_group`)
+        // (`Runtime::rejoin_group`), nor a restored picture still to come (`awaited`: the B of a
+        // switch the last player went with takes over once it shows)
         if broke.is_none()
             && !parked
             && !rejoining
@@ -1146,6 +1165,8 @@ impl Prog {
             && self.running.is_none()
             && let (Some(cur), Some(shown)) = (self.cur_src.clone(), self.shown(g))
             && shown != cur
+            && !awaited
+            && self.stand_in.as_ref() != Some(&shown)
         {
             let path = src_str(g, &shown, "path");
             self.held = false;
@@ -1200,9 +1221,16 @@ impl Prog {
         // 5. a broken current item moves on at once — once its set shows it again while frozen
         // (an empty set, a parked hold): a switch then would go onto no output and fail
         // a held break is its source's: another item committed meanwhile (a switch while parked)
-        // drops it
+        // drops it.
+        // Another client's switch on its way here (`replaced`) is what comes next: neither this nor
+        // the ladder cuts it off, and both go on if it ends without a picture. Guard:
+        // `tests/supervise.rs::a_dead_playlist_item_leaves_a_slow_switch_alone`
+        let waits = frozen || replaced;
+        // …and a held break waits for the switch asked for meanwhile, whose item is what comes next.
+        // Guard: `tests/program.rs::a_held_break_leaves_the_users_own_switch_alone`
+        let own = self.pending.as_ref().is_some_and(|p| p.align == Align::Now);
         let broke = broke.or_else(|| {
-            if frozen {
+            if waits || own {
                 None
             } else {
                 self.broke_held
@@ -1212,7 +1240,7 @@ impl Prog {
             }
         });
         if let Some(reason) = broke
-            && frozen
+            && waits
         {
             self.broke_held = Some((reason, self.cur_src.clone()));
             self.set_observed(id, g);
@@ -1234,7 +1262,7 @@ impl Prog {
         // 6. the failure ladder (frozen, it waits like every other rule). Guard:
         // `tests/program.rs::an_empty_set_holds_the_failure_ladder`
         if let Some(until) = self.backoff_until {
-            if now < until || frozen {
+            if now < until || waits {
                 self.set_observed(id, g);
                 return acts;
             }
@@ -1479,13 +1507,15 @@ impl Programs {
     /// next. Guards: the unit `a_removed_item_that_shows_is_restored_and_goes_on`,
     /// `tests/program.rs::a_restored_rotation_keeps_its_place`,
     /// `tests/supervise.rs::a_crash_after_the_loading_item_is_removed_keeps_the_rotation`.
+    /// Shown a wallpaper that stood in for the item ([`store::ProgramSnap::stand_in`]), it is on that
+    /// item too, with the failure ladder to go on ([`Programs::arm_ladder`]).
     pub fn restore(
         &mut self,
         id: &str,
         def: &store::ProgramDef,
         snap: Option<&store::ProgramSnap>,
         file_rev: u64,
-        shown: Option<String>,
+        mut shown: Option<String>,
         g: &mut Graph,
     ) {
         self.def_rev = self.def_rev.max(file_rev);
@@ -1512,6 +1542,10 @@ impl Programs {
         let shown_path = shown.as_deref().map(|s| src_str(g, s, "path"));
         let cur = match &sn.current_path {
             Some(c) if shown_path.as_deref() == Some(c.as_str()) => c.clone(),
+            Some(c) if sn.stand_in && shown.is_some() => {
+                p.stand_in = shown.replace(String::new()); // the item's own source is no more
+                c.clone()
+            }
             other => {
                 if other.is_some() {
                     log::event(
@@ -1555,6 +1589,19 @@ impl Programs {
                     "remaining_ms": p.remaining_ms, "reanchored": !exact }),
         );
         p.set_observed(id, g);
+    }
+
+    /// A program restored with a wallpaper standing in for its item tries the next one after the wait
+    /// it was in, counted again from `now`. Guard: `tests/supervise.rs`
+    /// `a_restart_while_the_old_wallpaper_stands_in_keeps_the_playlist`.
+    pub fn arm_ladder(&mut self, id: &str, now: Duration) {
+        let Some(p) = self.progs.get_mut(id).filter(|p| p.started && p.stand_in.is_some()) else {
+            return;
+        };
+        let step = (p.failures.max(1) as usize - 1).min(BACKOFF_MS.len() - 1);
+        p.backoff_ms = BACKOFF_MS[step];
+        p.backoff_until = Some(now + Duration::from_millis(p.backoff_ms));
+        p.failed.extend(p.order.current().map(str::to_string));
     }
 
     /// `stop` / `quit`: every program goes (what plays is the caller's to tear down).
@@ -2295,11 +2342,27 @@ impl Programs {
         }
     }
 
+    /// The restored source `src` got no picture in the time a switch's B has and is gone: a program
+    /// playing it moves on like after a failed switch, on the ladder (`now` stands in a pause or a
+    /// hold, so it does too). One that reported an error is step 2's. Guard:
+    /// `tests/supervise.rs::a_playlist_goes_on_after_its_first_item_is_lost_in_a_crash`.
+    pub fn on_source_given_up(&mut self, src: &str, now: Duration) {
+        for (id, p) in &mut self.progs {
+            if p.started && p.pending.is_none() && p.cur_src.as_deref() == Some(src) {
+                let path = p.order.current().unwrap_or("").to_string();
+                p.fail(id, &path, "no first frame after a restore", now);
+            }
+        }
+    }
+
     /// One tick, after `Transitions::tick`: the transitions' and sources' events, the
     /// clocks (`now` = `Runtime::rotation_now`), the rules. `set_state` = where each program's
     /// item can be seen, from its config and current source ([`SetState`]);
-    /// `active` = every in-flight transition's corr; `held` = the clocks stand (a user pause or
-    /// a rule's hold) — no rule starts a switch then ("a rotation never switches under a hold").
+    /// `active` = every in-flight transition's corr and outputs; `held` = the clocks stand (a user
+    /// pause or a rule's hold) — no rule starts a switch then ("a rotation never switches under a hold");
+    /// `unopened` = the sources a switch asked for elsewhere is about to replace
+    /// (`Runtime::skipped`): their programs start none either; `skipped` = all of those, opened or
+    /// not: one that shows where a program's item doesn't stands in for it (`Prog::stand_in`).
     #[allow(clippy::too_many_arguments)]
     pub fn tick(
         &mut self,
@@ -2308,16 +2371,40 @@ impl Programs {
         src_events: &[(String, SourceEvent)],
         now: Duration,
         set_state: &dyn Fn(&ProgCfg, Option<&str>) -> SetState,
-        active: &[CorrId],
+        active: &[(CorrId, Vec<String>)],
         held: bool,
         rejoining: &BTreeSet<String>,
+        unopened: &BTreeSet<String>,
+        skipped: &BTreeSet<String>,
         defaults_of: &dyn Fn(&str) -> Option<Map<String, Value>>,
     ) -> Vec<ProgramAction> {
-        self.issued.retain(|c| active.contains(c));
-        let foreign_busy = active.iter().any(|c| !self.issued.contains(c));
+        self.issued.retain(|c| active.iter().any(|(a, _)| a == c));
+        let foreign: Vec<&Vec<String>> = active
+            .iter()
+            .filter(|(c, _)| !self.issued.contains(c))
+            .map(|(_, outs)| outs)
+            .collect();
         let mut acts = Vec::new();
         for (id, p) in self.progs.iter_mut() {
             let state = set_state(&p.cfg, p.cur_src.as_deref());
+            let shown = p.shown(g);
+            if let Some(s) = shown.as_ref().filter(|s| skipped.contains(*s)) {
+                p.stand_in = Some(s.clone());
+            }
+            // on the output `Prog::shown` reads: once it shows there, the program goes idle
+            let on = g.resolve(&p.cfg.outputs);
+            let first = on.first().cloned().unwrap_or_default();
+            // …where a restored one that isn't the program's may be on its way too. Guard:
+            // `tests/supervise.rs::a_crash_while_another_clients_switch_loads_keeps_the_playlist`
+            let waited = first.strip_prefix("out:").and_then(|c| g.waited_for(c));
+            let other = waited.filter(|w| {
+                p.cur_src.as_deref() != Some(*w) && p.stand_in.as_deref() != Some(*w)
+            });
+            let awaited = other.is_some() && other == shown.as_deref();
+            let to_come = other.is_some() || shown.is_some_and(|s| unopened.contains(&s));
+            // a switch of the program's goes onto all its outputs: another client's on its way to any
+            // of them counts. Guard: `tests/program.rs::a_break_waits_for_a_switch_of_another_output`
+            let replaced = to_come || foreign.iter().any(|outs| outs.iter().any(|o| on.contains(o)));
             acts.extend(p.tick(
                 id,
                 g,
@@ -2325,7 +2412,11 @@ impl Programs {
                 src_events,
                 now,
                 state,
-                foreign_busy,
+                !foreign.is_empty()
+                    || to_come
+                    || p.cur_src.as_ref().is_some_and(|s| unopened.contains(s)),
+                replaced,
+                awaited,
                 held,
                 rejoining.contains(&p.cfg.outputs),
                 defaults_of,

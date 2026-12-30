@@ -8,7 +8,7 @@ Covers `src/player/src/runtime.rs`, `headless.rs`, `paths.rs`, `mem.rs` and `ser
 
 `liascape-player serve [--headless [--outputs 1920x1080@60,…] [--redraw-policy content|every_tick]] [--clock
 real|stepped] [--ao <ao>] [--socket <path>] [--log-level <l>] [--render-worker on|off] [--restore
-[--session-start]] [--no-supervise] [--debug]`. Without `--headless` it draws on the Wayland outputs and refuses
+[--session-start] [--switch-follows <outputs>]] [--no-supervise] [--debug]`. Without `--headless` it draws on the Wayland outputs and refuses
 `--outputs`. Unless `--no-supervise` the process you start is the supervisor and the compositor is its child
 ([persistence.md](persistence.md) § Supervisor).
 

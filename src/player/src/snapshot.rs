@@ -103,6 +103,14 @@ pub struct Snapshot {
 pub struct OutputSnap {
     /// A key of [`Snapshot::sources`], or `None` (the output showed nothing).
     pub content: Option<String>,
+    /// What shows there if `content`, a switch's B that hasn't shown yet, never does (a key of
+    /// [`Snapshot::sources`]): the wallpaper `--switch-follows` left unopened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standby: Option<String>,
+    /// How `standby` lies there (`span`, `fit`), where `content` comes with its own; a `span` with
+    /// the monitor it belongs to, like `props`.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub standby_layout: Map<String, Value>,
     /// Settable output props (`layer`, `paused`) that differ from their defaults.
     #[serde(default)]
     pub props: Map<String, Value>,
@@ -197,6 +205,19 @@ pub struct Capture<'a> {
     /// Restored sources → the connectors whose layer shows them at their `Ready`: saved as
     /// those outputs' content (`Runtime::pending_show`).
     pub pending: &'a BTreeMap<String, BTreeSet<String>>,
+    /// Connector → what shows there if the switch on its way fails (`Runtime::standby_on`).
+    pub standby: &'a BTreeMap<String, Standby>,
+}
+
+/// The wallpaper standing by on an output ([`OutputSnap::standby`]).
+#[derive(Debug, Clone)]
+pub struct Standby {
+    pub id: String,
+    /// The output's `span` and its main layer's `fit` with it on screen.
+    pub layout: [PropValue; 2],
+    /// Those of the restored source the layer waits for: the graph's are the other one's while that
+    /// shows meanwhile.
+    pub waited: Option<[PropValue; 2]>,
 }
 
 fn get_str(g: &Graph, id: &str, prop: &str) -> String {
@@ -382,13 +403,35 @@ pub fn capture(c: &Capture) -> Snapshot {
                 .find(|(id, cs)| cs.contains(&conn) && g.kind_of(id) == Some(NodeKind::Source))
                 .map(|(id, _)| (id.clone(), false))
         });
+        let mut standby = c
+            .standby
+            .get(&conn)
+            .filter(|s| g.kind_of(&s.id) == Some(NodeKind::Source));
+        // it shows while the layer waits for a restored source: that one is still to come. Guard:
+        // `tests/supervise.rs::a_crash_shows_the_old_wallpaper_beside_a_slow_one`
+        let content = content.map(|on| {
+            let waits = c.pending.iter().find(|(id, cs)| cs.contains(&conn) && **id != on.0);
+            match (standby, waits) {
+                (Some(s), Some((b, _))) if s.id == on.0 => (b.clone(), false),
+                _ => on,
+            }
+        });
+        // the switch is over with nothing shown: it is what comes back
+        let content = content.or_else(|| standby.take().map(|s| (s.id.clone(), false)));
+        // …and one that waits or shows there with no switch is the content already
+        standby = standby.filter(|s| content.as_ref().is_none_or(|(id, _)| *id != s.id));
         if let Some((id, b)) = &content {
             let e = wanted.entry(id.clone()).or_insert(false);
             *e |= *b;
         }
+        if let Some(s) = standby {
+            wanted.entry(s.id.clone()).or_insert(false);
+        }
         snap.output_props.remove(&conn);
         let mut props = persistent(g, c.anim, &out, NodeKind::Output, &[], true);
-        for v in brought.iter().filter_map(|t| t.to_come.spans.get(&out)) {
+        let waited = standby.and_then(|s| s.waited.as_ref());
+        let spans = brought.iter().filter_map(|t| t.to_come.spans.get(&out));
+        for v in waited.map(|[span, _]| span).into_iter().chain(spans) {
             props.remove("span");
             if *v != PropValue::Null {
                 props.insert("span".into(), v.to_json());
@@ -408,15 +451,33 @@ pub fn capture(c: &Capture) -> Snapshot {
             &["output", "content"],
             false,
         );
+        if let Some([_, fit]) = waited {
+            layer.insert("fit".into(), fit.to_json());
+        }
         for t in brought.iter().filter(|t| t.outputs.contains(&out)) {
             if let Some(f) = t.to_come.fit {
                 layer.insert("fit".into(), Value::String(f.as_str().into()));
+            }
+        }
+        let mut standby_layout = Map::new();
+        if let Some([span, fit]) = standby.map(|s| &s.layout) {
+            let (span, fit) = (span.to_json(), fit.to_json());
+            if span != *props.get("span").unwrap_or(&Value::Null) {
+                standby_layout.insert("span".into(), span);
+                for k in ["make", "model"] {
+                    standby_layout.insert(k.into(), Value::String(get_str(g, &out, k)));
+                }
+            }
+            if Some(&fit) != layer.get("fit") {
+                standby_layout.insert("fit".into(), fit);
             }
         }
         snap.outputs.insert(
             conn.clone(),
             OutputSnap {
                 content: content.map(|(id, _)| id),
+                standby: standby.map(|s| s.id.clone()),
+                standby_layout,
                 props,
                 layer,
             },
@@ -451,7 +512,7 @@ impl Snapshot {
     pub fn referenced(&self) -> BTreeSet<String> {
         self.outputs
             .values()
-            .filter_map(|o| o.content.clone())
+            .flat_map(|o| o.content.iter().chain(&o.standby).cloned())
             .chain(self.parked.as_ref().map(|p| p.id.clone()))
             .collect()
     }
@@ -778,6 +839,7 @@ mod tests {
             parked: None,
             remembered: &BTreeMap::new(),
             pending: &BTreeMap::new(),
+            standby: &BTreeMap::new(),
         })
     }
 
@@ -1106,6 +1168,7 @@ mod tests {
             }),
             remembered: &remembered,
             pending: &BTreeMap::new(),
+            standby: &BTreeMap::new(),
         });
         assert!(s.outputs.is_empty());
         assert_eq!(s.output_props["DP-1"]["layer"], json!("top"));
@@ -1113,6 +1176,46 @@ mod tests {
         assert_eq!(pk.connector.as_deref(), Some("DP-1"));
         assert!(!s.sources["pk"].paused, "saved with its resume state");
         assert_eq!(Snapshot::parse(&s.to_bytes()).unwrap(), s);
+    }
+
+    /// Until a switch's B shows, the wallpaper it replaces (skipped at a restore, so on no layer) is
+    /// saved beside it; with no switch left, as the output's content. A missing one is no snapshot.
+    #[test]
+    fn a_standby_is_saved_beside_the_b_replacing_it() {
+        let mut g = graph();
+        src(&mut g, "old", json!({"path": "/w/old.mp4", "position": 4.0}));
+        let stretched = Standby {
+            id: "old".into(),
+            layout: [PropValue::Null, PropValue::Str("stretch".into())],
+            waited: None,
+        };
+        let standby = BTreeMap::from([
+            ("DP-1".to_string(), stretched.clone()),
+            ("DP-2".to_string(), stretched),
+        ]);
+        g.set(&p("lay:DP-2:main.content"), PropValue::Str(String::new()))
+            .unwrap();
+        let s = capture(&Capture {
+            graph: &g,
+            anim: &Animator::new(),
+            setting_anim: &Animator::new(),
+            transitions: &[],
+            parked: None,
+            remembered: &BTreeMap::new(),
+            pending: &BTreeMap::new(),
+            standby: &standby,
+        });
+        assert_eq!(s.outputs["DP-1"].content.as_deref(), Some("a"));
+        assert_eq!(s.outputs["DP-1"].standby.as_deref(), Some("old"));
+        let own = json!({"fit": "stretch"});
+        assert_eq!(Value::Object(s.outputs["DP-1"].standby_layout.clone()), own, "its own fit");
+        assert_eq!(s.outputs["DP-2"].content.as_deref(), Some("old"));
+        assert_eq!(s.outputs["DP-2"].standby, None);
+        assert_eq!(s.sources["old"].position, 4.0);
+        assert_eq!(Snapshot::parse(&s.to_bytes()).unwrap(), s);
+        let mut gone = s.clone();
+        gone.outputs.get_mut("DP-1").unwrap().standby = Some("nowhere".into());
+        assert!(Snapshot::parse(&gone.to_bytes()).is_err(), "a standby in no source");
     }
 
     #[test]

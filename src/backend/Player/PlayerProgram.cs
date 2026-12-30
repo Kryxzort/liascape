@@ -251,7 +251,8 @@ public sealed class PlayerProgram
     {
         switching = false;
         var s = SettingsService.Load();
-        if (LiascapePlayerMedia.Ready(s) is not { } client)
+        // a resumed Play goes on, as a rule, with the very wallpaper the player restores: that one opens right away
+        if (LiascapePlayerMedia.Ready(s, from == "resume" ? null : Outputs) is not { } client)
         {
             LiascapePlayerClient.Log("program: no liascape-player to load the rotation into");
             lock (_lock) _exists = false;

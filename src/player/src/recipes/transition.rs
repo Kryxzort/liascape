@@ -388,6 +388,9 @@ struct Tr {
     method: Method,
     align: Align,
     effect_id: Option<String>,
+    /// The effect asked for, when there was no A to use it on (`effect_id` is a cut then): an A
+    /// that shows before B is ready brings it back ([`Transitions::adopt_a`]).
+    asked: Option<String>,
     params: Map<String, Value>,
     dur: Duration,
     outputs: Vec<String>,
@@ -965,7 +968,8 @@ impl Transitions {
         // From nothing there is nothing to transition from: whatever effect was asked for, B just
         // appears (a cut). `sides` is what's left after the supersede above, so a request that
         // replaced a still-opening first one is from nothing too; an A on any output keeps the effect.
-        let effect_id = if lead.is_some() { req.effect_id } else { None };
+        let asked = req.effect_id;
+        let effect_id = if lead.is_some() { asked.clone() } else { None };
         // An `align: end` request made in a pause waits for A's end, which the pause holds
         // back: it stays frozen with the player clock.
         let still = user_paused(g) && req.align == Align::Now;
@@ -976,6 +980,7 @@ impl Transitions {
             method: req.method,
             align: req.align,
             effect_id: effect_id.clone(),
+            asked,
             params: req.params.clone(),
             dur: Duration::from_millis(req.duration_ms as u64),
             outputs: outputs.clone(),
@@ -1266,6 +1271,82 @@ impl Transitions {
             json!({ "output": output, "like": like, "content": content }),
         );
         Some(corr)
+    }
+
+    /// May `output`'s empty layer show restored source `a` now, a switch on its way there or not?
+    /// Yes with none, with one that waits for `a` itself (`align: end`), or with one whose B isn't
+    /// ready; one with its B ready puts that there next, and `a` would only flash up before it.
+    pub fn may_show_a(&self, output: &str, a: &str, g: &Graph) -> bool {
+        let live = |t: &&Tr| t.phase != Phase::Done && t.outputs.iter().any(|o| o == output);
+        let Some(tr) = self.active.iter().rev().find(live) else {
+            return true;
+        };
+        let layer = main_layer(output);
+        tr.sides.iter().any(|s| s.a.as_deref() == Some(a) && s.layers.contains(&layer))
+            || (matches!(tr.phase, Phase::Scheduled | Phase::WaitingReady)
+                && !get_bool(g, &tr.b, "ready"))
+    }
+
+    /// What `at` (an output's `span`, a layer's `fit`) goes back to if the switch running there is
+    /// taken back, where that switch changed it.
+    pub fn replaced(&self, at: &PropPath) -> Option<&PropValue> {
+        let running = self.active.iter().rev().filter(|t| t.phase == Phase::Running);
+        running
+            .flat_map(|t| &t.layout.undo)
+            .find(|(changed, ..)| changed == at)
+            .map(|(_, before, _)| before)
+    }
+
+    /// `output`'s layer, empty when a switch there was asked for, shows `a` now: `a` is that
+    /// switch's A from here, as if it had shown all along (the effect asked for, `a` kept on a
+    /// cancel or a failure, taken away at the handoff). Nothing for a switch past waiting for its
+    /// B, or one that has an A there. Guard: `an_a_that_shows_while_b_loads_gets_the_effect`.
+    pub fn adopt_a(&mut self, output: &str, a: &str, g: &Graph) {
+        let layer = main_layer(output);
+        let Some(tr) = self.active.iter_mut().rev().find(|t| {
+            matches!(t.phase, Phase::Scheduled | Phase::WaitingReady)
+                && t.outputs.iter().any(|o| o == output)
+        }) else {
+            return;
+        };
+        let Some(empty) = tr
+            .sides
+            .iter_mut()
+            .find(|s| s.a.is_none() && s.layers.contains(&layer))
+        else {
+            return;
+        };
+        empty.layers.retain(|l| *l != layer);
+        let lead = tr.lead_a().map(str::to_string);
+        match tr.sides.iter_mut().find(|s| s.a.as_deref() == Some(a)) {
+            Some(s) => s.layers.push(layer),
+            None => tr.sides.push(Side {
+                a: Some(a.to_string()),
+                layers: vec![layer],
+                shared: false,
+                held: None,
+                fx: None,
+                orig: Orig::default(),
+            }),
+        }
+        tr.sides.retain(|s| !s.layers.is_empty());
+        let layers: Vec<String> = tr.sides.iter().flat_map(|s| s.layers.clone()).collect();
+        for s in &mut tr.sides {
+            s.shared = s.a.as_deref().is_some_and(|a| shown_outside(g, a, &layers));
+        }
+        if lead.is_none() {
+            tr.effect_id = tr.asked.clone();
+            tr.align = Align::Now; // from nothing it waited for no end; it doesn't begin to
+        }
+        let lead = lead.unwrap_or_else(|| a.to_string());
+        tr.lead = tr.sides.iter().position(|s| s.a.as_deref() == Some(lead.as_str()));
+        log::event(
+            "transition",
+            Level::Info,
+            "transition.a_adopted",
+            Some(tr.corr.clone()),
+            json!({ "output": output, "a": a, "effect_id": tr.effect_id }),
+        );
     }
 
     /// Output `output` leaves every transition it was the only output of while what it shows stays
@@ -4740,6 +4821,48 @@ mod tests {
         assert!(h.has(&t, "transition.done"), "done after the 30 ms ramp");
     }
 
+    /// A restored wallpaper that shows while B still loads is that switch's A: the effect asked for
+    /// runs from it and it goes at the handoff; a cancel before that leaves it as it was. One that
+    /// would only come once B is ready isn't shown.
+    #[test]
+    fn an_a_that_shows_while_b_loads_gets_the_effect() {
+        for cancelled in [false, true] {
+            let mut h = H::new(&["V1", "V2"]);
+            let t = h.start(req("/b.mkv", "full-live", "now", Some("fade")));
+            let b = h.b_of(&t);
+            h.tick(16, &[]);
+            assert!(h.tr.may_show_a("out:V1", "a", &h.g), "B loads");
+            let a = h.video(&["V1", "V2"], 10.0, 2.0);
+            for o in ["out:V1", "out:V2"] {
+                h.tr.adopt_a(o, &a, &h.g);
+            }
+            h.tick(16, &[]);
+            assert_eq!(get_str(&h.g, "lay:V1:main", "content"), a, "A shows while B loads");
+            if cancelled {
+                h.tr.cancel(&t, &mut h.g, &mut h.anim, h.now).unwrap();
+                assert_eq!(get_str(&h.g, "lay:V2:main", "content"), a, "A stays");
+                assert!(h.g.kind_of(&b).is_none() && !h.bool(&a, "paused"));
+                continue;
+            }
+            h.observe(&b, "ready", PropValue::Bool(true));
+            assert!(h.tr.may_show_a("out:V1", &a, &h.g), "it is the switch's A");
+            assert!(!h.tr.may_show_a("out:V1", "late", &h.g), "B is next");
+            h.tick(16, &[(b.clone(), SourceEvent::Ready)]);
+            let started = h.events.iter().find_map(|e| match &e.kind {
+                TransitionEventKind::Started { effect_id, .. } => Some(effect_id.clone()),
+                _ => None,
+            });
+            assert_eq!(started, Some(Some("fade".to_string())));
+            assert_eq!(h.g.ids_of(NodeKind::Effect).len(), 1, "one A, one effect");
+            h.tick(520, &[(b.clone(), SourceEvent::AudioFlowing)]);
+            for _ in 0..10 {
+                h.tick(16, &[]);
+            }
+            assert_eq!(get_str(&h.g, "lay:V1:main", "content"), b);
+            assert!(h.g.kind_of(&a).is_none(), "A is gone");
+        }
+    }
+
     /// The other side of that rule: an A on any requested output keeps the effect; after a
     /// stop-like empty the next one is from nothing again; a superseded first request leaves
     /// nothing, so its successor is from nothing too.
@@ -4947,6 +5070,7 @@ mod tests {
             parked: None,
             remembered: &BTreeMap::new(),
             pending: &BTreeMap::new(),
+            standby: &BTreeMap::new(),
         });
         for (o, src) in [("V1", &b), ("V2", &c), ("V3", &a)] {
             assert_eq!(s.outputs[o].content.as_ref(), Some(src), "{o}");

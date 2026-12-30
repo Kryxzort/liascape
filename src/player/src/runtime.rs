@@ -136,6 +136,21 @@ fn pending_timeout(loading: bool) -> Duration {
     })
 }
 
+/// How long after the restore a wallpaper `--switch-follows` left unopened stays so (`Skipped`): with
+/// nothing on its screen by then (no switch came, its file is slow, a scene loads) it opens and
+/// shows until the switch's does. Counted once, from the restore: no switch moves it.
+/// `LIASCAPE_PLAYER_TEST_SWITCH_WAIT_MS` replaces it (tests).
+fn switch_wait() -> Duration {
+    static TEST: std::sync::OnceLock<Option<Duration>> = std::sync::OnceLock::new();
+    TEST.get_or_init(|| {
+        std::env::var("LIASCAPE_PLAYER_TEST_SWITCH_WAIT_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .map(Duration::from_millis)
+    })
+    .unwrap_or(Duration::from_secs(1))
+}
+
 /// The corr of a restored source's pending fade-in (`Runtime::fade_in`).
 const RESTORE_FADE: &str = "restore-fade";
 
@@ -170,6 +185,10 @@ pub struct ServeOpts {
     /// restart — the supervisor gives it to its first child only): each restored program
     /// starts per its `start_mode` (`docs/player/modules/programs.md` § Playlist start and resume points) instead of where it was.
     pub session_start: bool,
+    /// `--switch-follows <outputs>` (with `--restore`; the supervisor gives it to its first child
+    /// only): the caller switches these outputs at once, so what they showed is restored but not
+    /// opened ([`Skipped`]).
+    pub switch_follows: Option<String>,
     /// Run by the supervisor (`--supervised`, `crate::supervise`): its pid, and why this is
     /// a restart (`--restarted`).
     pub supervised: Option<Supervised>,
@@ -377,6 +396,26 @@ pub(crate) struct ParkedReq {
 struct FadeWait {
     ready_at: Option<Duration>,
     flowed: bool,
+}
+
+/// A restored wallpaper that isn't opened because a switch is about to replace it
+/// (`--switch-follows`): its node, its layers' wait (`Runtime::pending_show`) and its program are
+/// restored as ever, only its file or scene isn't opened. A switch that takes its layers leaves it
+/// standing by until its own picture shows there: it opens when the switch fails, and at
+/// `opens_at` when the switch is slow, to show meanwhile as the switch's A.
+/// `docs/player/modules/persistence.md` § Snapshot.
+#[derive(Debug, Clone)]
+struct Skipped {
+    /// The connectors it was restored on (one drops out by showing something, or by going).
+    conns: BTreeSet<String>,
+    /// When it opens, if a layer it was on is still empty then ([`switch_wait`]).
+    opens_at: Instant,
+    opened: bool,
+    /// Connector → what lies there differently with the restored source its layer waits for: the
+    /// property (the output's `span`, the layer's `fit`), its value with this one, with that one.
+    /// Guards: `tests/supervise.rs` `a_crash_brings_the_old_wallpaper_back_in_its_own_place`,
+    /// `a_crash_shows_the_old_wallpaper_beside_a_slow_one`.
+    places: BTreeMap<String, Vec<(PropPath, PropValue, PropValue)>>,
 }
 
 /// When the snapshot is written (`docs/player/modules/persistence.md`): `due` = 250 ms after the first unsaved
@@ -856,6 +895,8 @@ pub struct Runtime {
     /// When each `pending_show` entry started waiting (moved on while a hold keeps sources
     /// from loading): past `pending_timeout` it is given up.
     pending_since: BTreeMap<String, Instant>,
+    /// The restored wallpapers a switch replaces, by source id ([`Skipped`]).
+    skipped: BTreeMap<String, Skipped>,
     /// The last `player.paused` [`Runtime::sync_sources`] saw — mirrors
     /// the graph's `player.paused` so [`Runtime::now`] and `SourceHost` don't have to
     /// read the graph on every call.
@@ -1324,6 +1365,7 @@ impl Runtime {
             "fade_in": self.fade_in.len(),
             "pending_show": self.pending_show.len(),
             "pending_since": self.pending_since.len(),
+            "skipped": self.skipped.len(),
             "dropout_windows": self.dropout_windows.len(),
             "dropout_due": self.dropout_due.len(),
             "pause_gates": self.pause_gates.len(),
@@ -2524,6 +2566,7 @@ impl Runtime {
         tr_events.extend(self.tr.drain_events());
         self.record_dropout_windows(&tr_events);
         self.tick_programs(&tr_events, &evs, self.rotation_now());
+        self.tick_skipped();
         self.refresh_srcs();
         // Resolve any `AwaitingFlow` gate against this tick's events —
         // the other half runs earlier, from `sync_sources` (see its doc).
@@ -2649,7 +2692,8 @@ impl Runtime {
                 SetState::Shown
             }
         };
-        let active: Vec<CorrId> = self.tr.status().into_iter().map(|s| s.corr).collect();
+        let active: Vec<(CorrId, Vec<String>)> =
+            self.tr.status().into_iter().map(|s| (s.corr, s.outputs)).collect();
         let held = self.player_paused() || self.held();
         // the aliases with an output whose rejoin waits (`rejoin_due`): what it shows is the
         // group it left, not another client's switch
@@ -2664,6 +2708,8 @@ impl Runtime {
                 })
             })
             .collect();
+        let unopened = self.unopened();
+        let skipped: BTreeSet<String> = self.skipped.keys().cloned().collect();
         let cat = &self.cat;
         let acts = self.programs.tick(
             &mut self.graph,
@@ -2674,6 +2720,8 @@ impl Runtime {
             &active,
             held,
             &rejoining,
+            &unopened,
+            &skipped,
             &|id| cat.defaults(id),
         );
         self.run_program_actions(acts);
@@ -3183,6 +3231,13 @@ impl Runtime {
         if self.fade_in.is_empty() {
             return;
         }
+        // one standing by behind a switch stays silent until it shows
+        let behind: BTreeSet<String> = self
+            .skipped
+            .keys()
+            .filter(|id| !self.shown_anywhere(id))
+            .cloned()
+            .collect();
         let mut start = Vec::new();
         let mut failed = Vec::new();
         for (id, w) in self.fade_in.iter_mut() {
@@ -3202,6 +3257,9 @@ impl Runtime {
             let Some(ready_at) = w.ready_at else {
                 continue;
             };
+            if behind.contains(id) {
+                continue;
+            }
             let no_audio = !onset::has_audio(&self.graph, id);
             if w.flowed || no_audio {
                 start.push((id.clone(), if no_audio { "no_audio" } else { "flowed" }));
@@ -4424,6 +4482,7 @@ impl Runtime {
             .iter()
             .find_map(|o| self.tr.adopt_output(&id, o, &mut self.graph))
         {
+            self.join_skipped(conn, &peers);
             let shown = self.str_prop(&format!("lay:{conn}:main"), "content");
             return (Some(corr), Some(shown));
         }
@@ -4708,18 +4767,22 @@ impl Runtime {
         m
     }
 
+    /// What says that `props` were saved for another monitor than output `id`'s now, if any.
+    fn other_monitor(&self, id: &str, props: &Map<String, Value>) -> Option<&'static str> {
+        IDENTITY.into_iter().find(|k| {
+            props
+                .get(*k)
+                .and_then(Value::as_str)
+                .is_some_and(|v| v != self.str_prop(id, k))
+        })
+    }
+
     /// Re-apply output `id`'s remembered props (`output_props`) — only on the monitor they
     /// were saved with: another monitor plugged into the connector starts at the defaults.
     /// Props saved without an identity apply as they are. Guard:
     /// `tests/api.rs::remembered_output_props_need_the_same_monitor`.
     fn apply_remembered(&mut self, id: &str, props: &Map<String, Value>) {
-        let other = IDENTITY.iter().find(|k| {
-            props
-                .get(**k)
-                .and_then(Value::as_str)
-                .is_some_and(|v| v != self.str_prop(id, k))
-        });
-        if let Some(k) = other {
+        if let Some(k) = self.other_monitor(id, props) {
             log::event(
                 "output",
                 Level::Info,
@@ -4935,6 +4998,14 @@ impl Runtime {
     fn show_when_ready(&mut self, conn: &str, id: &str) {
         let conns = BTreeSet::from([conn.to_string()]);
         let orphans = self.unpend(&conns);
+        // it is `id` that comes back here now, if `id` is a skipped one, and no other
+        for (other, s) in &mut self.skipped {
+            if other == id {
+                s.conns.insert(conn.to_string());
+            } else {
+                s.conns.remove(conn); // `tick_skipped` retires one left with none
+            }
+        }
         let layer = format!("lay:{conn}:main");
         let shown = self.str_prop(&layer, "content");
         self.pending_behind.remove(conn);
@@ -5011,7 +5082,9 @@ impl Runtime {
     /// source no layer waits for any more goes — it never pops in after the newer request.
     pub(crate) fn drop_pending(&mut self, conns: impl IntoIterator<Item = String>) {
         let conns: BTreeSet<String> = conns.into_iter().collect();
-        let orphans = self.unpend(&conns);
+        let mut orphans = self.unpend(&conns);
+        // nor does one standing by there come back over what the caller put on the layer
+        self.unskip(&conns, &mut orphans);
         self.retire_dropped(orphans, &conns);
     }
 
@@ -5057,15 +5130,336 @@ impl Runtime {
         }
         // The start times too: a wait put back must still time out from when it began.
         let saved = (self.pending_show.clone(), self.pending_since.clone());
+        // a restored source goes with the place it brought: the one standing by is the switch's A
+        let laid: Vec<String> =
+            conns.iter().filter(|c| self.lay_standby(c, true)).cloned().collect();
         let orphans = self.unpend(&conns);
         let res = start(self);
         if res.is_err() {
             (self.pending_show, self.pending_since) = saved;
+            for c in &laid {
+                self.lay_standby(c, false);
+            }
             self.mirror_pending();
         } else {
-            self.retire_dropped(orphans, &conns);
+            // one `--switch-follows` skipped stands by until the switch shows (`tick_skipped`)
+            let gone = orphans.into_iter().filter(|id| !self.skipped.contains_key(id)).collect();
+            self.retire_dropped(gone, &conns);
         }
         res
+    }
+
+    // ---- a wallpaper a switch is about to replace (`--switch-follows`) ----
+
+    /// Leave unopened every restored source only `alias`'s layers wait for: the switch that
+    /// follows replaces it there. One another output waits for too opens as ever.
+    fn skip_for_switch(&mut self, alias: &str) {
+        let conns: BTreeSet<String> = self.connectors_of(alias).into_iter().collect();
+        let opens_at = Instant::now() + switch_wait();
+        // One wallpaper stands by per output: the B of a switch the last player went with, not
+        // what that switch was replacing.
+        for s in self.skipped.values_mut() {
+            s.conns.retain(|c| !conns.contains(c)); // `tick_skipped` retires one left with none
+        }
+        for (id, cs) in &self.pending_show {
+            if cs.is_subset(&conns) {
+                // it may stand by elsewhere already, behind a switch the last player went with. Guard:
+                // `tests/supervise.rs` `a_start_for_a_switch_keeps_what_stands_by_on_another_screen`
+                let s = self.skipped.entry(id.clone()).or_insert_with(|| Skipped {
+                    conns: BTreeSet::new(),
+                    opens_at,
+                    opened: false,
+                    places: BTreeMap::new(),
+                });
+                s.conns.extend(cs.iter().cloned());
+                s.opened = false;
+            }
+        }
+        self.sync_unopened();
+        log::event(
+            "snapshot",
+            Level::Info,
+            "snapshot.skipped",
+            None,
+            json!({ "ids": self.skipped.keys().collect::<Vec<_>>(), "for": alias,
+                    "outputs": conns }),
+        );
+    }
+
+    /// Output `conn` joined its `peers`' switch: the skipped source standing by for them stands by
+    /// for it too, instead of whatever it waited for itself. Guard: `tests/supervise.rs`
+    /// `a_screen_plugged_in_during_the_wait_gets_the_skipped_wallpaper_too`.
+    fn join_skipped(&mut self, conn: &str, peers: &[String]) {
+        let mut joined = false;
+        for s in self.skipped.values_mut() {
+            let theirs = peers
+                .iter()
+                .filter_map(|o| o.strip_prefix("out:"))
+                .any(|c| s.conns.contains(c));
+            if theirs {
+                s.conns.insert(conn.to_string());
+                joined = true;
+            } else {
+                s.conns.remove(conn);
+            }
+        }
+        if joined {
+            for id in self.unpend(&BTreeSet::from([conn.to_string()])) {
+                self.retire_unused(&id);
+            }
+        }
+    }
+
+    /// `conns` need no skipped source any more; one no connector is left for joins `orphans`.
+    fn unskip(&mut self, conns: &BTreeSet<String>, orphans: &mut Vec<String>) {
+        self.skipped.retain(|id, s| {
+            s.conns.retain(|c| !conns.contains(c));
+            if s.conns.is_empty() && !orphans.contains(id) {
+                orphans.push(id.clone());
+            }
+            !s.conns.is_empty()
+        });
+        self.sync_unopened();
+    }
+
+    /// The skipped sources not opened yet.
+    fn unopened(&self) -> BTreeSet<String> {
+        self.skipped
+            .iter()
+            .filter(|(_, s)| !s.opened)
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    fn sync_unopened(&mut self) {
+        let ids = self.unopened();
+        self.host.set_unopened(ids);
+    }
+
+    /// Skipped source `id` opens now, its wait timed from here.
+    fn open_skipped(&mut self, id: &str, why: &str) {
+        let Some(s) = self.skipped.get_mut(id) else {
+            return;
+        };
+        if std::mem::replace(&mut s.opened, true) {
+            return;
+        }
+        if let Some(t) = self.pending_since.get_mut(id) {
+            *t = Instant::now();
+        }
+        self.sync_unopened();
+        log::event(
+            "snapshot",
+            Level::Info,
+            "snapshot.skipped_opened",
+            None,
+            json!({ "id": id, "why": why }),
+        );
+    }
+
+    /// A request that puts a wallpaper on screen was answered: a skipped one whose layers it left
+    /// waiting (a Play resumed where the restored playlist is, a refused request, a switch
+    /// elsewhere) is what shows, so it opens at once.
+    pub(crate) fn switch_answered(&mut self) {
+        let left: Vec<String> = self
+            .skipped
+            .keys()
+            .filter(|id| self.pending_show.contains_key(*id))
+            .cloned()
+            .collect();
+        for id in left {
+            self.open_skipped(&id, "kept");
+        }
+    }
+
+    /// The skipped source `conn` shows if the switch on its way there fails (`state`'s `standby`,
+    /// the snapshot's).
+    pub(crate) fn standby_on(&self, conn: &str) -> Option<&str> {
+        self.skipped
+            .iter()
+            .find(|(id, s)| s.conns.contains(conn) && !self.done_with(conn, id))
+            .map(|(id, _)| id.as_str())
+    }
+
+    /// `conn` lies as it does with the wallpaper standing by there (`old`), or as with the restored
+    /// source its layer waits for: only what the last such change left alone, a newer word on it
+    /// holds. → whether something moved.
+    fn lay_standby(&mut self, conn: &str, old: bool) -> bool {
+        let on = self.skipped.values().filter(|s| s.conns.contains(conn));
+        let places: Vec<_> = on.filter_map(|s| s.places.get(conn)).flatten().cloned().collect();
+        let mut moved = false;
+        for (at, a, b) in places {
+            let (from, to) = if old { (b, a) } else { (a, b) };
+            if self.graph.get(&at).is_ok_and(|v| v == from) {
+                moved |= self.graph.set(&at, to).is_ok();
+            }
+        }
+        moved
+    }
+
+    /// `conn`'s wallpaper standing by, for the snapshot.
+    fn standby_snap(&self, conn: &str) -> Option<snapshot::Standby> {
+        let id = self.standby_on(conn)?.to_string();
+        let ats = [p(&format!("out:{conn}.span")), p(&format!("lay:{conn}:main.fit"))];
+        let now = ats.clone().map(|at| self.graph.get(&at).unwrap_or(PropValue::Null));
+        let places = self.skipped.get(&id).and_then(|s| s.places.get(conn));
+        let place = |at: &PropPath| places.into_iter().flatten().find(|(x, ..)| x == at);
+        let (mut layout, mut waited) = (now.clone(), now);
+        for (i, at) in ats.iter().enumerate() {
+            if let Some(before) = self.tr.replaced(at) {
+                layout[i] = before.clone();
+            } else if let Some((_, a, b)) = place(at)
+                && (layout[i] == *a || layout[i] == *b)
+            {
+                (layout[i], waited[i]) = (a.clone(), b.clone());
+            }
+        }
+        let waits = self.pending_on(conn).is_some_and(|w| w != id);
+        Some(snapshot::Standby { id, layout, waited: waits.then_some(waited) })
+    }
+
+    /// `conn` needs skipped source `id` no more: it shows something else, or `id` with no switch
+    /// left to fail, or it is gone or out of use.
+    fn done_with(&self, conn: &str, id: &str) -> bool {
+        let out = format!("out:{conn}");
+        if self.graph.kind_of(&out).is_none() || !self.in_use(conn) {
+            return true;
+        }
+        let shown = self.str_prop(&format!("lay:{conn}:main"), "content");
+        if shown.is_empty() || self.pending_on(conn) == Some(id) {
+            return false;
+        }
+        let waiting = |t: &crate::recipes::transition::TransitionStatus| {
+            t.phase.pre_running() && t.outputs.contains(&out)
+        };
+        // a restored source it shows beside can still fail to come
+        shown != id || !(self.pending_on(conn).is_some() || self.tr.status().iter().any(waiting))
+    }
+
+    /// Resolve the skipped sources, once per tick, after the recipes. One goes when every layer it
+    /// was on shows the switch's picture; it comes back at once where a switch ended with nothing on
+    /// the layer (it failed, it was cancelled); at `opens_at` it opens for every layer still empty,
+    /// where it waits (`pending_show`) beside a switch still loading and shows as its A
+    /// (`show_pending`), or shows beside the restored source the layer waits for, which waits on
+    /// behind its picture (`pending_behind`).
+    /// Guards: `tests/supervise.rs` `a_start_for_a_switch_skips_only_the_wallpaper_it_replaces`,
+    /// `a_failed_switch_brings_the_skipped_wallpaper_back`,
+    /// `a_timed_out_switch_brings_the_skipped_wallpaper_back`,
+    /// `a_cancelled_switch_brings_the_skipped_wallpaper_back`,
+    /// `a_replaced_switch_leaves_the_skipped_wallpapers_time_alone`,
+    /// `a_skipped_wallpaper_opens_when_no_switch_comes`,
+    /// `a_slow_switch_shows_the_skipped_wallpaper_meanwhile`,
+    /// `a_fast_switch_never_opens_the_skipped_wallpaper`,
+    /// `a_switch_of_some_screens_brings_the_skipped_wallpaper_back_on_the_others`,
+    /// `a_screen_that_joins_during_the_wait_gets_the_skipped_wallpaper_too`.
+    fn tick_skipped(&mut self) {
+        if self.skipped.is_empty() {
+            return;
+        }
+        use crate::recipes::transition::Phase;
+        let now = Instant::now();
+        let status = self.tr.status();
+        let on = |phase: fn(Phase) -> bool| -> BTreeSet<String> {
+            status
+                .iter()
+                .filter(|t| phase(t.phase))
+                .flat_map(|t| &t.outputs)
+                .filter_map(|o| o.strip_prefix("out:").map(str::to_string))
+                .collect()
+        };
+        let switching = on(|p| p != Phase::Done);
+        // its effect is on the layer, but a cancel or a dying B still empties that again (an effect
+        // over outputs of which this one showed nothing). Guard: `tests/supervise.rs`
+        // `a_switch_cancelled_mid_effect_brings_the_skipped_wallpaper_back`
+        let running = on(|p| p == Phase::Running);
+        for (id, s) in self.skipped.clone() {
+            let gone = self.graph.kind_of(&id) != Some(NodeKind::Source)
+                || self.pending_destroy.iter().any(|(_, x, _)| *x == id)
+                || self.parked.as_ref().is_some_and(|pk| pk.id == id);
+            let due = now >= s.opens_at;
+            let mut wanted = false;
+            let mut back = Vec::new();
+            let mut meanwhile = Vec::new();
+            let mut beside = Vec::new();
+            for c in &s.conns {
+                let empty = self.str_prop(&format!("lay:{c}:main"), "content").is_empty();
+                if running.contains(c) {
+                    wanted = true;
+                } else if self.done_with(c, &id) {
+                    continue;
+                } else if let Some(waited) = self.pending_on(c) {
+                    wanted = true;
+                    if due && empty && waited != id {
+                        beside.push(c.clone());
+                    }
+                } else if switching.contains(c) {
+                    wanted = true;
+                    if due && empty && self.tr.may_show_a(&format!("out:{c}"), &id, &self.graph) {
+                        meanwhile.push(c.clone());
+                    }
+                } else {
+                    back.push(c.clone());
+                }
+            }
+            if gone || (!wanted && back.is_empty()) {
+                self.skipped.remove(&id);
+                self.sync_unopened();
+                self.retire_unused(&id);
+                continue;
+            }
+            if !back.is_empty() {
+                log::event(
+                    "snapshot",
+                    Level::Info,
+                    "snapshot.skipped_back",
+                    None,
+                    json!({ "id": id, "outputs": back }),
+                );
+                self.open_skipped(&id, "switch_ended");
+                for c in back {
+                    self.lay_standby(&c, true);
+                    self.show_when_ready(&c, &id);
+                }
+                self.snapshot_dirty();
+            } else if due && meanwhile.is_empty() && self.pending_show.contains_key(&id) {
+                self.open_skipped(&id, "no_switch");
+            }
+            if !beside.is_empty() {
+                self.open_skipped(&id, "slow_restore");
+                if self.has_picture(&id) {
+                    self.show_beside(&id, beside);
+                }
+            }
+            if !meanwhile.is_empty() {
+                self.open_skipped(&id, "slow_switch");
+                self.pending_show.entry(id.clone()).or_default().extend(meanwhile);
+                self.pending_since.entry(id.clone()).or_insert(now);
+                self.mirror_pending();
+            }
+        }
+    }
+
+    /// Skipped source `id` shows on `conns`, in its own place, until the restored source each still
+    /// waits for has its picture. Guard: `tests/supervise.rs`
+    /// `a_crash_shows_the_old_wallpaper_beside_a_slow_one`.
+    fn show_beside(&mut self, id: &str, conns: Vec<String>) {
+        for c in &conns {
+            self.lay_standby(c, true);
+            let _ = self.graph.set(
+                &p(&format!("lay:{c}:main.content")),
+                PropValue::Str(id.to_string()),
+            );
+            self.pending_behind.insert(c.clone(), id.to_string());
+        }
+        log::event(
+            "snapshot",
+            Level::Info,
+            "snapshot.pending_shown",
+            None,
+            json!({ "id": id, "outputs": conns, "ready": self.bool_prop(id, "ready"),
+                    "broken": self.bool_prop(id, "broken") }),
+        );
+        self.snapshot_dirty();
     }
 
     /// Waits that no longer apply: the source or the output is gone, or something else is on
@@ -5089,8 +5483,19 @@ impl Runtime {
             }
         }
         if !stale.is_empty() {
-            self.drop_pending(stale);
+            // a skipped one is `tick_skipped`'s: the effect on its layer can still be cancelled
+            let mut orphans = self.unpend(&stale);
+            orphans.retain(|id| !self.skipped.contains_key(id));
+            self.retire_dropped(orphans, &stale);
         }
+    }
+
+    /// `conn`'s layer, waiting for skipped source `id`, may show it now: it still shows what the
+    /// wait began with, and no switch is about to put its own picture there.
+    fn may_show_skipped(&self, conn: &str, id: &str) -> bool {
+        let shown = self.str_prop(&format!("lay:{conn}:main"), "content");
+        (shown.is_empty() || self.pending_behind.get(conn) == Some(&shown))
+            && self.tr.may_show_a(&format!("out:{conn}"), id, &self.graph)
     }
 
     /// Resolve the waits, once per tick:
@@ -5107,8 +5512,10 @@ impl Runtime {
             return;
         }
         let now = Instant::now();
-        if self.held() {
-            for t in self.pending_since.values_mut() {
+        let held = self.held();
+        for (id, t) in &mut self.pending_since {
+            // an unopened one's time counts from when it opens
+            if held || self.skipped.get(id).is_some_and(|s| !s.opened) {
                 *t = now;
             }
         }
@@ -5135,6 +5542,9 @@ impl Runtime {
         for (id, kind, waited, loading) in give_up {
             let conns = self.pending_show.remove(&id).unwrap_or_default();
             self.mirror_pending();
+            if self.skipped.remove(&id).is_some() {
+                self.sync_unopened();
+            }
             log::event(
                 "snapshot",
                 Level::Warn,
@@ -5144,19 +5554,45 @@ impl Runtime {
                         "waited_ms": waited.as_secs_f64() * 1000.0 }),
             );
             self.retire_unused(&id);
+            // one something else still uses goes on
+            let gone = self.graph.kind_of(&id) != Some(NodeKind::Source)
+                || self.pending_destroy.iter().any(|(_, x, _)| *x == id);
+            if gone && kind == "snapshot.pending_timeout" {
+                let now = self.rotation_now();
+                self.programs.on_source_given_up(&id, now);
+            }
         }
         if show.is_empty() {
             return;
         }
         let mut behind = Vec::new();
         for id in show {
-            let conns = self.pending_show.remove(&id).unwrap_or_default();
+            let mut conns = self.pending_show.remove(&id).unwrap_or_default();
+            if self.skipped.contains_key(&id) {
+                // not where the switch it waits beside shows its own next: that wait ends there
+                let (here, not): (BTreeSet<String>, BTreeSet<String>) = conns
+                    .into_iter()
+                    .partition(|c| self.may_show_skipped(c, &id));
+                conns = here;
+                if !not.is_empty() {
+                    self.pending_show.insert(id.clone(), not);
+                }
+                if conns.is_empty() {
+                    continue;
+                }
+            }
             for c in &conns {
+                if !self.skipped.contains_key(&id) {
+                    self.lay_standby(c, false); // the one shown beside it lay its own way
+                }
                 behind.extend(self.pending_behind.remove(c));
                 let _ = self.graph.set(
                     &p(&format!("lay:{c}:main.content")),
                     PropValue::Str(id.clone()),
                 );
+                if self.skipped.contains_key(&id) {
+                    self.tr.adopt_a(&format!("out:{c}"), &id, &self.graph);
+                }
             }
             log::event(
                 "snapshot",
@@ -5174,12 +5610,13 @@ impl Runtime {
         }
     }
 
-    /// Retire `id` unless something still uses it: a layer shows it, a layer waits for it,
-    /// it is parked, or a transition holds it.
+    /// Retire `id` unless something still uses it: a layer shows it, a layer waits for it, it
+    /// stands by behind a switch, it is parked, or a transition holds it.
     fn retire_unused(&mut self, id: &str) {
         if self.graph.kind_of(id) != Some(NodeKind::Source)
             || self.shown_anywhere(id)
             || self.pending_show.contains_key(id)
+            || self.skipped.contains_key(id)
             || self.parked.as_ref().is_some_and(|pk| pk.id == id)
         {
             return;
@@ -5662,6 +6099,8 @@ impl Runtime {
         self.graph.set_parked(None);
         self.pending_show.clear();
         self.mirror_pending();
+        self.skipped.clear();
+        self.sync_unopened();
         if instant {
             for id in &ids {
                 let path = p(&format!("{id}.gain.anticlick"));
@@ -5888,6 +6327,12 @@ impl Runtime {
     /// What `snapshot.json` would hold now (`crate::snapshot::capture`).
     pub(crate) fn capture_snapshot(&self) -> Snapshot {
         let status = self.tr.status();
+        let standby: BTreeMap<String, snapshot::Standby> = self
+            .skipped
+            .values()
+            .flat_map(|s| &s.conns)
+            .filter_map(|c| Some((c.clone(), self.standby_snap(c)?)))
+            .collect();
         let mut snap = snapshot::capture(&snapshot::Capture {
             graph: &self.graph,
             anim: &self.anim,
@@ -5900,6 +6345,7 @@ impl Runtime {
             }),
             remembered: &self.out_props,
             pending: &self.pending_show,
+            standby: &standby,
         });
         // what `restore_programs` will find on a program's outputs
         let saved = |outputs: &str| {
@@ -5951,9 +6397,12 @@ impl Runtime {
     /// `--restore`: load `<state>/snapshot.json` and recreate it; a corrupt or
     /// unknown-version file is moved aside (`snapshot.invalid.json`) and the player starts
     /// empty — never a crash loop over a bad file.
-    fn restore_from_disk(&mut self, dir: &std::path::Path, session_start: bool) {
+    fn restore_from_disk(&mut self, opts: &ServeOpts) {
+        let dir = &opts.state_dir;
         match snapshot::load(dir) {
-            Ok(Some(s)) => self.restore_snapshot(s, session_start),
+            Ok(Some(s)) => {
+                self.restore_snapshot(s, opts.session_start, opts.switch_follows.as_deref())
+            }
             Ok(None) => log::event(
                 "snapshot",
                 Level::Info,
@@ -5984,8 +6433,14 @@ impl Runtime {
     /// outputs that show nothing, else parked again; a present connector the snapshot
     /// didn't know shows the current wallpaper (as hotplug would); one in use whose group nothing
     /// shows gets the wallpaper parked for a missing connector of that group. Audible sources start
-    /// silent and ramp in over 30 ms once ready.
-    fn restore_snapshot(&mut self, mut snap: Snapshot, session_start: bool) {
+    /// silent and ramp in over 30 ms once ready. `switch_follows`: what these outputs show isn't
+    /// opened yet ([`Skipped`]).
+    fn restore_snapshot(
+        &mut self,
+        mut snap: Snapshot,
+        session_start: bool,
+        switch_follows: Option<&str>,
+    ) {
         // `docs/player/modules/programs.md` § Playlist start and resume points: a session start of a `start_over` program never shows the item
         // it was on — that item isn't restored at all (the program starts afresh below).
         let starting_over = if session_start {
@@ -6010,6 +6465,8 @@ impl Runtime {
                 && !rt.pending_show.values().any(|cs| cs.contains(c))
         };
         let mut made: BTreeMap<String, String> = BTreeMap::new();
+        let mut standby: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut places = BTreeMap::new();
         let mut outputs = Vec::new();
         let mut missing = Vec::new();
         for (conn, o) in &snap.outputs {
@@ -6056,8 +6513,28 @@ impl Runtime {
             {
                 self.show_when_ready(conn, &id);
             }
+            if let Some(k) = &o.standby
+                && self.in_use(conn)
+            {
+                standby.entry(k.clone()).or_default().insert(conn.clone());
+                places.insert(conn.clone(), self.standby_places(conn, &o.standby_layout));
+            }
             outputs.push(conn.clone());
         }
+        // The player went while a switch was still bringing its B: B comes back in its place, and
+        // what it was to replace stands by again. Guard: `tests/supervise.rs`
+        // `a_crash_while_the_switch_loads_keeps_the_skipped_wallpaper`,
+        // `a_crash_shows_the_old_wallpaper_on_the_one_screen_that_waits`.
+        for (k, conns) in standby {
+            let opened = made.contains_key(&k); // another output shows it
+            if let Some(id) = self.restored_source(&snap, &k, &mut made) {
+                let opens_at = Instant::now() + switch_wait();
+                let places =
+                    conns.iter().filter_map(|c| Some((c.clone(), places.remove(c)?))).collect();
+                self.skipped.insert(id, Skipped { conns, opens_at, opened, places });
+            }
+        }
+        self.sync_unopened();
         let mut dropped = Vec::new();
         for (conn, c) in missing {
             if made.contains_key(&c) {
@@ -6126,7 +6603,34 @@ impl Runtime {
             json!({ "sources": made.len(), "outputs": outputs, "age_ms": age_ms,
                     "parked": self.parked.as_ref().map(|pk| pk.id.clone()), "ids": made }),
         );
+        if let Some(alias) = switch_follows {
+            self.skip_for_switch(alias);
+        }
         self.restore_programs(&snap, &starting_over, session_start);
+    }
+
+    /// [`Skipped::places`] of `conn`, whose layout is that of the source its layer waits for:
+    /// `saved` = how the one standing by lay there (`OutputSnap::standby_layout`).
+    fn standby_places(
+        &self,
+        conn: &str,
+        saved: &Map<String, Value>,
+    ) -> Vec<(PropPath, PropValue, PropValue)> {
+        let out = format!("out:{conn}");
+        if self.other_monitor(&out, saved).is_some() {
+            return Vec::new();
+        }
+        let ats = [
+            (NodeKind::Output, "span", p(&format!("{out}.span"))),
+            (NodeKind::Layer, "fit", p(&format!("lay:{conn}:main.fit"))),
+        ];
+        ats.into_iter()
+            .filter_map(|(kind, prop, at)| {
+                let old = Graph::typed_for_set(kind, prop, saved.get(prop)?).ok()?;
+                let new = self.graph.get(&at).ok()?;
+                (old != new).then_some((at, old, new))
+            })
+            .collect()
     }
 
     /// `--session-start`: every `program.json` program whose `start_mode` is `start_over`
@@ -6212,17 +6716,23 @@ impl Runtime {
                 Ok(PropValue::Str(s)) => s,
                 _ => "out:*".to_string(),
             };
-            let shown = self
-                .graph
-                .resolve(&outputs)
-                .into_iter()
-                .next()
-                .and_then(|o| {
-                    let c = o.strip_prefix("out:")?.to_string();
-                    self.graph.resolve(&format!("cur:{c}")).into_iter().next()
-                })
+            let first = self.graph.resolve(&outputs).into_iter().next();
+            let conn = first.as_deref().and_then(|o| o.strip_prefix("out:"));
+            let shown = conn
+                .and_then(|c| self.graph.resolve(&format!("cur:{c}")).into_iter().next())
                 .or_else(|| self.parked.as_ref().map(|pk| pk.id.clone()));
             let saved = snap.programs.iter().find(|x| x.id == def.id);
+            // another client's switch was on its way: until its B shows the program is on its item,
+            // which stands by
+            let its = |id: &str| {
+                let path = saved.and_then(|s| s.current_path.as_deref());
+                path == Some(self.str_prop(id, "path").as_str())
+            };
+            let standby = conn.and_then(|c| self.standby_on(c)).filter(|id| its(id));
+            let shown = match (shown, standby) {
+                (Some(b), Some(a)) if !its(&b) => Some(a.to_string()),
+                (shown, _) => shown,
+            };
             self.programs.restore_rng(&def.id, saved.and_then(|s| s.rng));
             let now = self.rotation_now();
             if let Some(last) = starting_over.get(&def.id) {
@@ -6241,6 +6751,7 @@ impl Runtime {
             }
             self.programs
                 .restore(&def.id, def, saved, file.rev, shown, &mut self.graph);
+            self.programs.arm_ladder(&def.id, now);
             if session_start {
                 let cat = &self.cat;
                 let acts =
@@ -7182,6 +7693,7 @@ pub fn serve(opts: ServeOpts) -> Result<(), ServeError> {
         pending_behind: BTreeMap::new(),
         rejoin_due: BTreeMap::new(),
         pending_since: BTreeMap::new(),
+        skipped: BTreeMap::new(),
         player_paused: false,
         user_paused: false,
         play_clock: Excised::default(),
@@ -7235,7 +7747,7 @@ pub fn serve(opts: ServeOpts) -> Result<(), ServeError> {
     // § Playlist start and resume points)
     rt.programs.load_resume(&opts.state_dir);
     if opts.restore {
-        rt.restore_from_disk(&opts.state_dir, opts.session_start);
+        rt.restore_from_disk(&opts);
     }
     // Always save the starting state soon: a crash right after a fresh (non-restore) start
     // must not bring back an older session's snapshot.

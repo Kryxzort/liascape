@@ -330,6 +330,11 @@ pub struct SourceHost {
     resuming: BTreeMap<String, Resuming>,
     /// Where each reopened source starts (its `position` for the open only).
     resume_at: BTreeMap<String, f64>,
+    /// Nodes that aren't opened yet though they exist: the restored wallpapers a switch is about
+    /// to replace (`Runtime::skipped`).
+    unopened: BTreeSet<String>,
+    /// One left `unopened`: the next `sync` opens it, and nothing in the graph changed to ask for one.
+    open_due: bool,
     /// F6b: each scene's last [`demand_for`], valid while the graph's
     /// [`Graph::demand_rev`] is the key — `sync` runs after every dispatch (each worker
     /// frame is one), and recomputing `outputs_of` there for every scene cost the
@@ -394,6 +399,8 @@ impl SourceHost {
             suspend_new: false,
             resuming: BTreeMap::new(),
             resume_at: BTreeMap::new(),
+            unopened: BTreeSet::new(),
+            open_due: false,
             demand_cache: ((0, 0), BTreeMap::new()),
             canvases: BTreeMap::new(),
             demand_computes: 0,
@@ -641,6 +648,13 @@ impl SourceHost {
         ids
     }
 
+    /// Which nodes stay unopened (replaces the previous set); one no longer in it opens at the next
+    /// [`sync`](Self::sync). A source already open isn't touched.
+    pub fn set_unopened(&mut self, ids: BTreeSet<String>) {
+        self.open_due |= !self.unopened.is_subset(&ids);
+        self.unopened = ids;
+    }
+
     /// The low VRAM is over — every suspended source but those in `keep` reopens (next `sync`)
     /// at the position it had, its stand-in shown until its first frame; new media nodes open
     /// again. A kept one (a source being replaced, on its way out) stays a still of its last
@@ -766,6 +780,7 @@ impl SourceHost {
             || !self.suspended.is_empty()
             || !self.resuming.is_empty()
             || !self.resume_at.is_empty()
+            || self.open_due
     }
 
     pub fn opening(&self) -> usize {
@@ -882,6 +897,7 @@ impl SourceHost {
         changes: &[(PropPath, PropValue)],
         player_paused: bool,
     ) {
+        self.open_due = false;
         let gone: Vec<String> = self
             .sources
             .keys()
@@ -995,6 +1011,7 @@ impl SourceHost {
                 || self.failed.contains(&id)
                 || self.opening.contains_key(&id)
                 || self.suspended.contains_key(&id)
+                || self.unopened.contains(&id)
             {
                 continue;
             }

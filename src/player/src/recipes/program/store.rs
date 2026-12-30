@@ -105,6 +105,10 @@ pub struct ProgramSnap {
     pub last_effect: Option<String>,
     #[serde(default)]
     pub failures: u32,
+    /// Its outputs show the wallpaper that came back where the current item never showed
+    /// (`Prog::stand_in`): not the item, and no other client's switch either.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stand_in: bool,
     #[serde(default)]
     pub broken: Vec<String>,
     /// The program's RNG state ([`super::Rng::state`]); `None` in a snapshot from before it

@@ -176,6 +176,9 @@ transition it was the only output of (a regroup; the last output in use removed,
 running one commits as a newer request would (B unpaused into its onset), one before its effect is cancelled (A
 stays) — never `commit_unseen`, which leaves B paused and silent.
 
+`adopt_a(output, a)`: a restored wallpaper that shows on an output while a switch asked for over its empty layer still
+waits for B becomes that switch's A, with the effect asked for ([persistence.md](persistence.md) § Snapshot).
+
 ## Tests
 
 `tests/transition.rs` uses `tests/common/harness.rs` (graph, animator, stepped clock, `Gfx`, `SourceHost`,

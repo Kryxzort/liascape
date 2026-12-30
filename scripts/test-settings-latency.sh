@@ -157,7 +157,7 @@ med=$(echo "$ms" | median); echo "     press → transition.scheduled ms:$ms (th
   || bad "a $N-item Play reaches the player in ${med:-?} ms (median, want < 150)"
 echo "== a Play while the player isn't running (cold: the backend starts it again, $N items)"
 # A single wallpaper showing, the player quit, then the bar's Play: the backend starts the player with its own arguments +
-# --restore (the wallpaper comes back first), loads the program and switches to the playlist. Timed per mark from the
+# --restore --switch-follows (the wallpaper it replaces stays unopened), loads the program and switches to the playlist. Timed per mark from the
 # press: the new player's `player.started`, the switch's `transition.scheduled` (B created), B's first frame
 # (`source.ready`), its effect's `transition.started` (B on screen). Each player's event log starts with it.
 ev_at() { ctl logs "{\"kind_prefix\":\"$1\",\"limit\":10000}" 2>/dev/null | jq "[.events[]? | select($2) | $EV_MS][0] // empty" 2>/dev/null; }

@@ -38,7 +38,9 @@ one's task completes with its replacement, so `Drain` stays correct. At the cap 
 - **Start** (`EnsureRunning`, only from a switch): `setsid [systemd-run --scope] sh -c 'exec … serve'` with the
   session's environment, waiting ≤ 3 s for the socket. Once this client has talked to a player it restarts with that
   player's own arguments + `--restore` (`UserServeArgs`), so a player that went away comes back with its outputs,
-  socket and AO. `Restore` starts a first player with `serve --restore --session-start` and waits ≤ 30 s. A failed
+  socket and AO; when a switch follows (a Play, an apply), `--switch-follows <its outputs>` keeps the wallpaper it
+  replaces unopened ([persistence.md](modules/persistence.md) § Snapshot), but not for a Resume-mode Play, which as a
+  rule goes on with that very wallpaper. `Restore` starts a first player with `serve --restore --session-start` and waits ≤ 30 s. A failed
   start isn't retried for 10 s. Exit 5 here means the supervisor's compositor backoff outlasted our wait.
 - **Stale** (`StaleReason`): files compared, never path strings (one checkout can be reachable by two paths): size +
   mtime through open handles (`/proc/<pid>/exe` opens the running binary even after a rebuild replaced it), Nix by

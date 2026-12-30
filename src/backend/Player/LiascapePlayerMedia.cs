@@ -1354,11 +1354,12 @@ public static class LiascapePlayerMedia
 
     // Before anything that puts a wallpaper on screen (our switch, a program load — on the queue's worker): a running,
     // current player (an older build is upgraded in place first: A comes back as it was), its events subscribed, the
-    // layer fit and each screen's scene frame rate asserted. null = no player could be started.
-    internal static LiascapePlayerClient? Ready(AppSettings s)
+    // layer fit and each screen's scene frame rate asserted. null = no player could be started. `switchFollows`: the outputs
+    // this caller surely gives another wallpaper next (LiascapePlayerClient.EnsureRunning); null = it may not.
+    internal static LiascapePlayerClient? Ready(AppSettings s, string? switchFollows = null)
     {
         var client = C;
-        if (!client.EnsureRunning()) return null;
+        if (!client.EnsureRunning(restore: false, sessionStart: false, switchFollows)) return null;
         // A comes back as it was, then switches — never across a pending transition or an armed program switch (the
         // restart would cut it and drop its timing): the 10 s check upgrades once it's quiet.
         // Guard: scripts/test-liascape-player-adapter.sh § "a rebuilt player binary" ("…not mid-transition")
@@ -1381,7 +1382,7 @@ public static class LiascapePlayerMedia
 
     private static string? SwitchCore(string path, AppSettings s, TransitionService.Config? tcfg, string target)
     {
-        if (Ready(s) is not { } client)
+        if (Ready(s, OutputsOf(target)) is not { } client)
         {
             if (C.IsStalled) Lost(path, "not answering", target);
             return null;
@@ -1515,7 +1516,7 @@ public static class LiascapePlayerMedia
         Action? onStarted = null)
     {
         var client = C;
-        if (!await Task.Run(client.EnsureRunning).ConfigureAwait(false)) return "unreachable";
+        if (!await Task.Run(() => client.EnsureRunning(restore: false, sessionStart: false, OutputsOf("all"))).ConfigureAwait(false)) return "unreachable";
         client.StartEvents();
         client.WaitSubscribed(2000); // so the handoff event can't slip past before we listen (the poll covers it anyway)
         if (ct.IsCancellationRequested) return "caller-cancelled";
@@ -2451,7 +2452,11 @@ public static class LiascapePlayerMedia
                 foreach (var o in OutputsOfTransition(t)) live.On(Str(t, "to"), o);
         if (st.TryGetProperty("outputs", out var outs) && outs.ValueKind == JsonValueKind.Array)
             foreach (var o in outs.EnumerateArray())
+            {
                 if (o.TryGetProperty("pending", out var pd) && pd.ValueKind == JsonValueKind.String) live.On(pd.GetString()!, Str(o, "name"));
+                // the wallpaper that comes back there if the switch on its way fails: with its screen's values
+                if (o.TryGetProperty("standby", out var sb) && sb.ValueKind == JsonValueKind.String) live.On(sb.GetString()!, Str(o, "name"));
+            }
         lock (_srcLock)
             if (epoch == _srcEpoch && gen == client.Generation && client.EventsLive) { _live = live; _liveGen = gen; }
         return live;

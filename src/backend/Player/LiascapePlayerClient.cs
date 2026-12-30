@@ -921,8 +921,9 @@ public sealed class LiascapePlayerClient
         catch { return null; }
     }
 
-    // `argv` (after the binary) minus the restart plumbing — `--restore`, `--supervised`, `--restarted <spec>` and
-    // `--session-start`: a restart or an upgrade is recovery, never a session start. null = not a `serve`.
+    // `argv` (after the binary) minus the restart plumbing — `--restore`, `--supervised`, `--restarted <spec>`,
+    // `--session-start` and `--switch-follows <outputs>`: a restart or an upgrade is recovery, never a session start or a
+    // start for one switch. null = not a `serve`.
     internal static List<string>? UserServeArgs(IReadOnlyList<string> argv)
     {
         if (argv.Count == 0 || argv[0] != "serve") return null;
@@ -930,17 +931,18 @@ public sealed class LiascapePlayerClient
         for (int i = 0; i < argv.Count; i++)
         {
             if (argv[i] is "--restore" or "--supervised" or "--session-start") continue;
-            if (argv[i] == "--restarted") { i++; continue; }
+            if (argv[i] is "--restarted" or "--switch-follows") { i++; continue; }
             keep.Add(argv[i]);
         }
         return keep;
     }
 
     // What EnsureRunning starts: the last player's own arguments + `--restore` (it went away — recovery), else a first
-    // start's defaults (+ `--restore [--session-start]` for `liascape restore` / `play`).
-    internal static List<string> StartArgs(IReadOnlyList<string>? known, string socket, bool defaultSocket, bool restore, bool sessionStart)
+    // start's defaults (+ `--restore [--session-start]` for `liascape restore` / `play`). `switchFollows`: the outputs the
+    // caller switches right after (EnsureRunning): only a start with `--restore` has a wallpaper to leave unopened there.
+    internal static List<string> StartArgs(IReadOnlyList<string>? known, string socket, bool defaultSocket, bool restore, bool sessionStart, string? switchFollows = null)
     {
-        if (known != null) return [.. known, "--restore"];
+        if (known != null) return switchFollows == null ? [.. known, "--restore"] : [.. known, "--restore", "--switch-follows", switchFollows];
         List<string> args = defaultSocket ? ["serve"] : ["serve", "--socket", socket];
         if (restore) { args.Add("--restore"); if (sessionStart) args.Add("--session-start"); }
         return args;
@@ -981,8 +983,13 @@ public sealed class LiascapePlayerClient
     // `restore` — a FIRST start (no earlier player's arguments known: `liascape restore`, `play`) brings
     // back the player's snapshot (`--restore`), `sessionStart` marks it a session start (`--session-start`: each
     // restored program starts per its start mode, § Playlist start), and its first answer is waited for ≤ 30 s (a
-    // restore creates a source per output first). A player that went away always comes back with `--restore` alone.
-    public bool EnsureRunning(bool restore, bool sessionStart)
+    // restore creates a source per output first). A player that went away comes back with `--restore`, and never as a
+    // session start. `switchFollows` — the outputs alias (`out:*`, `outs:<id>`) of the switch the caller sends as soon as
+    // this returns: what they showed is restored but not opened beside the switch's own wallpaper, which then shows sooner.
+    // The player opens it after all, and shows it, when the screen is still empty a second after the start (no switch, a slow
+    // one: it goes on from there) and at once when the switch fails, is refused or resumes that very wallpaper
+    // (docs/player/modules/persistence.md § Snapshot), so a caller that ends up not switching loses only that second.
+    public bool EnsureRunning(bool restore, bool sessionStart, string? switchFollows = null)
     {
         if (Reachable()) { LastError = null; return true; }
         if (!AutoSpawn) return false;
@@ -1013,9 +1020,9 @@ public sealed class LiascapePlayerClient
             if (bin == null) { LastError = PlayerStatus.UnavailableReason; return false; }
             Process? p;
             // the last player's own arguments + --restore (it went away: a failed upgrade, its supervisor gave up
-            // or was killed) — the same outputs/socket/audio, showing what it showed until the switch lands; a
-            // first start: the defaults
-            var args = StartArgs(_serveArgs, SocketPath, SocketPath == DefaultSocketPath(), restore, sessionStart);
+            // or was killed) — the same outputs/socket/audio, showing what it showed until the switch lands (nothing, with
+            // `switchFollows`); a first start: the defaults
+            var args = StartArgs(_serveArgs, SocketPath, SocketPath == DefaultSocketPath(), restore, sessionStart, switchFollows);
             int waitMs = _serveArgs == null && restore ? StartWaitMs : 3000;
             // requests made meanwhile (another thread: the auto-mute monitor) wait for this player's socket and first
             // answer instead of failing — or tripping the stall breaker on a player that is only starting

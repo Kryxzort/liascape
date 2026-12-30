@@ -2633,3 +2633,1067 @@ fn a_crash_mid_switch_restores_a_picture_with_its_own_layout() {
         assert_eq!(c.get("lay:VIRTUAL-1:main.fit"), json!(fit), "{aligned}");
     }
 }
+
+// ---- `--switch-follows`: the wallpaper a switch is about to replace isn't opened
+
+/// When a skipped wallpaper opens over a screen still empty (`liascape_player::runtime`'s
+/// `switch_wait`), in ms after the restore.
+const OPENS_AFTER: &str = "LIASCAPE_PLAYER_TEST_SWITCH_WAIT_MS";
+/// Past any test: only another rule may open the skipped wallpaper.
+const NO_DEADLINE: (&str, &str) = (OPENS_AFTER, "600000");
+
+/// Quits `sup` and starts it again on the same state with `extra` and `env`, logging what it opens
+/// (`source.open` is a debug event); also what it saved.
+fn start_again(mut sup: Sup, c: Client, extra: &[&str], env: &[(&str, &str)]) -> (Sup, Value) {
+    quit(&mut sup, c);
+    let snap = sup.snapshot().expect("a snapshot");
+    let root = std::mem::take(&mut sup.root);
+    let serial = sup._serial.take();
+    sup.pid = 0;
+    let args = [&["--log-level", "debug"][..], extra].concat();
+    (Sup::spawn_in(root, &args, env, serial, true), snap)
+}
+
+/// `clip` looping on both screens past 1 s, then the player started again for a switch of both.
+/// → the player, the clip's restored source and its saved position.
+fn skipped_on_both(clip: &str, env: &[(&str, &str)]) -> Option<(Sup, String, f64)> {
+    let sup = sup_scenes(&[])?;
+    let mut c = sup.client();
+    let id = c.create(json!({"path": clip, "loop": true}));
+    c.show("lay:*:main", &id);
+    wait_state(&mut c, Duration::from_secs(10), |st| {
+        st["graph"][&id]["time_pos"].as_f64().unwrap_or(0.0) >= 1.0
+    });
+    let mut envs = vec![("LIASCAPE_PLAYER_ALLOW_SYNTHETIC_SCENES", "1")];
+    envs.extend_from_slice(env);
+    let (sup, snap) = start_again(sup, c, &["--restore", "--switch-follows", "out:*"], &envs);
+    let saved = snap["outputs"]["VIRTUAL-1"]["content"].as_str().unwrap();
+    let position = snap["sources"][saved]["position"].as_f64().unwrap();
+    assert!(position >= 1.0, "nothing to resume: {snap}");
+    let (id, _) = playing(&sup.client().state(), clip).expect("the wallpaper's node is restored");
+    Some((sup, id, position))
+}
+
+/// The source node of `path`, if any.
+fn playing(st: &Value, path: &str) -> Option<(String, Value)> {
+    sources(st).into_iter().find(|(_, n)| n["path"] == path)
+}
+
+/// How often this player process opened source `id`.
+fn opens(c: &mut Client, id: &str) -> usize {
+    c.logs("source.open").iter().filter(|e| e["id"] == id).count()
+}
+
+/// Source `id` was never opened, in a log that names what was: another source's opening is waited for.
+fn never_opened(c: &mut Client, id: &str) {
+    let t = Instant::now();
+    while c.logs("source.open").iter().all(|e| e["id"] == id) {
+        assert_eq!(opens(c, id), 0, "{id} was opened");
+        assert!(t.elapsed() < Duration::from_secs(5), "nothing was opened: proved nothing");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(opens(c, id), 0, "{id} was opened");
+}
+
+fn output(st: &Value, conn: &str) -> Value {
+    let all = st["outputs"].as_array().unwrap();
+    all.iter().find(|o| o["name"] == conn).cloned().unwrap_or(Value::Null)
+}
+
+/// Screens `outs` show source `id` (its grey frames, on screen too), playing on from `saved`, not from
+/// its start.
+fn wait_back_on(sup: &Sup, c: &mut Client, outs: &[&str], id: &str, saved: f64) {
+    let st = wait_state(c, Duration::from_secs(8), |st| {
+        outs.iter().all(|o| content(st, o) == id) && st["graph"][id]["ready"] == json!(true)
+    });
+    let at = st["graph"][id]["time_pos"].as_f64().unwrap();
+    assert!((saved - 0.2..saved + 5.0).contains(&at), "back at {at}, saved at {saved}");
+    for o in outs {
+        let shot = sup.root.join(format!("back-{o}.png"));
+        let (x, y) = if *o == "VIRTUAL-1" { (320, 180) } else { (160, 90) }; // each one's middle
+        let t = Instant::now();
+        loop {
+            c.ok("capture", json!({"target": format!("out:{o}"), "path": s(&shot)}));
+            let px = png_rgb(&shot, x, y);
+            if px.iter().all(|v| v.abs_diff(128) <= 4) {
+                break;
+            }
+            assert!(t.elapsed() < Duration::from_secs(5), "{o} shows {px:?}, not the old wallpaper");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    // and it can be heard again: not left behind the ramp it was restored with
+    wait_state(c, Duration::from_secs(5), |st| {
+        st["graph"][id]["gain_effective_db"].as_f64().unwrap_or(-96.0) > -90.0
+    });
+}
+
+fn wait_back(sup: &Sup, c: &mut Client, id: &str, saved: f64) {
+    wait_back_on(sup, c, &["VIRTUAL-1", "VIRTUAL-2"], id, saved);
+}
+
+/// The one switch that ended as `ended` had source `id` on screen again soon after: a file opened,
+/// not a further wait. → that event.
+fn soon_back(c: &mut Client, ended: &str, id: &str) -> Value {
+    let evs = c.logs(ended);
+    assert_eq!(evs.len(), 1, "{ended}: {evs:?}");
+    let shown = c.logs("snapshot.pending_shown");
+    let shown = shown.iter().find(|e| e["id"] == id).unwrap_or_else(|| panic!("{id} not shown: {shown:?}"));
+    let ms = shown["t_mono_ms"].as_f64().unwrap() - evs[0]["t_mono_ms"].as_f64().unwrap();
+    assert!((0.0..3000.0).contains(&ms), "back {ms} ms after {ended}");
+    evs[0].clone()
+}
+
+/// Both screens wait for a switch with source `id` standing by, not opened.
+fn standing_by(c: &mut Client, id: &str) {
+    let st = c.state();
+    for o in ["VIRTUAL-1", "VIRTUAL-2"] {
+        assert_eq!(output(&st, o)["standby"], json!(id), "{o}: {st}");
+        assert_eq!(content(&st, o), "", "{o} shows something: proved nothing");
+    }
+    never_opened(c, id);
+}
+
+/// A scene that takes `load_ms` to its first frame.
+fn slow_scene(name: &str, load_ms: u64) -> String {
+    let dir = common::synthetic_scene(name, &Default::default());
+    set_load_ms(s(&dir), load_ms);
+    s(&dir).to_string()
+}
+
+/// A cut of both screens to `to` → its corr.
+fn cut_both(c: &mut Client, to: Value) -> Value {
+    c.ok("transition", json!({"outputs": "out:*", "to": to, "effect_id": null, "align": "now"}))["corr"].clone()
+}
+
+/// Everything a restore brings back but the skipped screen's picture: each screen's wallpaper with
+/// its volume, speed and loop, the playlist's place, the pause.
+fn restored(c: &mut Client) -> Value {
+    let mut v = json!({"paused": c.get("player.paused")});
+    for o in ["VIRTUAL-1", "VIRTUAL-2"] {
+        for prop in ["path", "gain.user", "speed", "loop"] {
+            v[o][prop] = c.get(&format!("cur:{o}.{prop}"));
+        }
+        v[o]["group"] = c.get(&format!("out:{o}.group"));
+    }
+    let p = program(&c.state(), "prog:main");
+    for f in ["path", "index", "order", "history", "mode", "outputs", "key"] {
+        v["program"][f] = p[f].clone();
+    }
+    v
+}
+
+/// A start for one screen's switch brings back what a full restore does (the other screen's
+/// wallpaper, volumes, speeds, the playlist and its place, the pause), and only the wallpaper about
+/// to be replaced isn't opened, before the switch or after it.
+#[test]
+fn a_start_for_a_switch_skips_only_the_wallpaper_it_replaces() {
+    let Some(sup) = Sup::start(&[]) else {
+        return;
+    };
+    let items = [prog_clip("sk_a", 10.0), prog_clip("sk_b", 10.0)];
+    let (other, new) = (prog_clip("sk_other", 10.0), prog_clip("sk_new", 10.0));
+    let mut c = sup.client();
+    c.ok("set", json!({"path": "out:VIRTUAL-2.group", "value": "s2"}));
+    let id = c.create(json!({"path": other, "loop": true, "speed": 1.5}));
+    c.show("lay:VIRTUAL-2:main", &id);
+    c.ok("set", json!({"path": format!("{id}.gain.user"), "value": -7.0}));
+    let list: Vec<&str> = items.iter().map(String::as_str).collect();
+    create_program(
+        &mut c,
+        &list,
+        json!({"mode": "timer", "interval_ms": 3_600_000, "outputs": "outs:all", "key": "name:A"}),
+    );
+    c.ok("program.play", json!({"id": "prog:main", "index": 1}));
+    wait_state(&mut c, Duration::from_secs(10), |st| {
+        program(st, "prog:main")["phase"] == "playing"
+            && playing(st, &items[1]).is_some_and(|(_, n)| n["time_pos"].as_f64().unwrap_or(0.0) >= 1.0)
+    });
+    c.ok("set", json!({"path": "cur:VIRTUAL-1.gain.user", "value": -12.0}));
+    c.ok("set", json!({"path": "player.paused", "value": true}));
+
+    let (sup, _) = start_again(sup, c, &["--restore"], &[]);
+    let mut c = sup.client();
+    wait_state(&mut c, Duration::from_secs(10), |st| {
+        ["VIRTUAL-1", "VIRTUAL-2"].iter().all(|o| !content(st, o).is_empty())
+    });
+    let full = restored(&mut c);
+    assert_eq!(full["VIRTUAL-1"]["path"], json!(items[1]), "the full restore: {full}");
+    assert_eq!(full["VIRTUAL-1"]["gain.user"], json!(-12.0), "{full}");
+    assert_eq!((&full["paused"], &full["program"]["path"]), (&json!(true), &json!(items[1])), "{full}");
+
+    let follows = ["--restore", "--switch-follows", "outs:all"];
+    let (sup, _) = start_again(sup, c, &follows, &[NO_DEADLINE]);
+    let mut c = sup.client();
+    let st = wait_state(&mut c, Duration::from_secs(10), |st| !content(st, "VIRTUAL-2").is_empty());
+    let kept = content(&st, "VIRTUAL-2");
+    assert_eq!(restored(&mut c), full);
+    let (skipped, node) = playing(&st, &items[1]).expect("its node is restored");
+    assert_eq!(output(&st, "VIRTUAL-1")["pending"], json!(skipped), "{st}");
+    assert_eq!(node["ready"], json!(false), "{node}");
+    assert_eq!((opens(&mut c, &kept), opens(&mut c, &skipped)), (1, 0), "only the other screen's opens");
+
+    c.ok(
+        "transition",
+        json!({"outputs": "outs:all", "to": {"path": new, "loop": true}, "effect_id": null, "align": "now"}),
+    );
+    let st = wait_state(&mut c, Duration::from_secs(10), |st| {
+        let on = content(st, "VIRTUAL-1");
+        !on.is_empty() && playing(st, &items[1]).is_none()
+    });
+    assert_eq!(st["graph"][content(&st, "VIRTUAL-1")]["path"], json!(new), "{st}");
+    assert_eq!(content(&st, "VIRTUAL-2"), kept, "the other screen plays on");
+    assert_eq!(output(&st, "VIRTUAL-1")["standby"], Value::Null, "{st}");
+    never_opened(&mut c, &skipped);
+    assert_eq!(c.get("player.paused"), json!(true));
+}
+
+/// The switch a start was for goes wrong after the player took it (its file won't open): the
+/// wallpaper it was to replace is back on every screen where it was, never an empty desktop.
+#[test]
+fn a_failed_switch_brings_the_skipped_wallpaper_back() {
+    let Some((sup, id, saved)) = skipped_on_both(&prog_clip("sf_a", 10.0), &[NO_DEADLINE]) else {
+        return;
+    };
+    let mut c = sup.client();
+    c.ok(
+        "transition",
+        json!({"outputs": "out:*", "to": {"path": "/nonexistent/clip.mp4"}, "effect_id": null, "align": "now"}),
+    );
+    wait_back(&sup, &mut c, &id, saved);
+    soon_back(&mut c, "transition.failed", &id);
+    assert_eq!(c.logs("snapshot.skipped_back").len(), 1);
+    wait_state(&mut c, Duration::from_secs(5), |st| sources(st).len() == 1); // nothing left of the switch
+    // an ordinary wallpaper again: the next switch replaces it
+    let next = prog_clip("sf_b", 10.0);
+    c.ok("transition", json!({"outputs": "out:*", "to": {"path": next}, "effect_id": null, "align": "now"}));
+    wait_state(&mut c, Duration::from_secs(10), |st| {
+        playing(st, &next).is_some_and(|(b, _)| content(st, "VIRTUAL-1") == b)
+            && !st["graph"].as_object().unwrap().contains_key(&id)
+    });
+}
+
+/// `id` was put on screen once, by one opening: neither gone and back nor flashed up twice.
+fn shown_once(c: &mut Client, id: &str) {
+    assert_eq!(opens(c, id), 1);
+    let shown = c.logs("snapshot.pending_shown");
+    assert_eq!(shown.iter().filter(|e| e["id"] == id).count(), 1, "{shown:?}");
+}
+
+/// A switch to something slow: about a second after the start the old wallpaper is on screen where
+/// it was, and the switch goes on from it, once, with the effect asked for.
+#[test]
+fn a_slow_switch_shows_the_skipped_wallpaper_meanwhile() {
+    let Some((sup, id, saved)) = skipped_on_both(&prog_clip("sl_a", 10.0), &[]) else {
+        return;
+    };
+    let slow = slow_scene("sup-skipped-slow", 9_000);
+    let mut c = sup.client();
+    c.ok(
+        "transition",
+        json!({"outputs": "out:*", "to": {"kind": "scene", "path": slow}, "effect_id": "fade",
+               "duration_ms": 500, "align": "now"}),
+    );
+    wait_back(&sup, &mut c, &id, saved);
+    assert!(c.logs("transition.started").is_empty(), "the scene loaded already: proved nothing");
+    let opened = c.logs("snapshot.skipped_opened");
+    let after = opened[0]["t_mono_ms"].as_f64().unwrap()
+        - c.logs("snapshot.skipped")[0]["t_mono_ms"].as_f64().unwrap();
+    assert!((900.0..2000.0).contains(&after), "opened {after} ms after the restore");
+    let st = wait_state(&mut c, Duration::from_secs(20), |st| {
+        for o in ["VIRTUAL-1", "VIRTUAL-2"] {
+            assert_ne!(content(st, o), "", "{o} is empty: {st}");
+        }
+        !st["graph"].as_object().unwrap().contains_key(&id)
+    });
+    for o in ["VIRTUAL-1", "VIRTUAL-2"] {
+        assert_eq!(st["graph"][content(&st, o)]["path"], json!(slow), "{o}: {st}");
+    }
+    let started = c.logs("transition.started");
+    assert_eq!(started.len(), 1, "{started:?}");
+    assert_eq!(started[0]["effect_id"], json!("fade"), "{started:?}");
+    shown_once(&mut c, &id);
+}
+
+/// A switch that shows in time: the old wallpaper is never opened, not when its time comes either.
+#[test]
+fn a_fast_switch_never_opens_the_skipped_wallpaper() {
+    let Some((sup, id, _)) = skipped_on_both(&prog_clip("sq_a", 10.0), &[(OPENS_AFTER, "4000")]) else {
+        return;
+    };
+    let new = prog_clip("sq_b", 10.0);
+    let mut c = sup.client();
+    cut_both(&mut c, json!({"path": new, "loop": true}));
+    let st = wait_state(&mut c, Duration::from_secs(4), |st| !content(st, "VIRTUAL-1").is_empty());
+    assert_eq!(st["graph"][content(&st, "VIRTUAL-1")]["path"], json!(new), "{st}");
+    std::thread::sleep(Duration::from_millis(4500));
+    let st = c.state();
+    for o in ["VIRTUAL-1", "VIRTUAL-2"] {
+        assert_eq!(st["graph"][content(&st, o)]["path"], json!(new), "{o}: {st}");
+    }
+    assert!(!st["graph"].as_object().unwrap().contains_key(&id), "the old one is gone: {st}");
+    never_opened(&mut c, &id);
+    assert!(c.logs("snapshot.skipped_opened").is_empty());
+}
+
+/// The old wallpaper can't be opened either when its time comes (its file is gone): it is given up,
+/// and the slow switch goes on to its own picture.
+#[test]
+fn a_dead_skipped_wallpaper_leaves_a_slow_switch_alone() {
+    let clip = std::env::temp_dir().join(format!("liascape-sup-dead-{}.mp4", std::process::id()));
+    std::fs::copy(prog_clip("sd_a", 10.0), &clip).unwrap();
+    let Some((sup, id, _)) = skipped_on_both(s(&clip), &[(OPENS_AFTER, "3000")]) else {
+        let _ = std::fs::remove_file(&clip);
+        return;
+    };
+    std::fs::remove_file(&clip).unwrap();
+    let slow = slow_scene("sup-skipped-dead", 7_000);
+    let mut c = sup.client();
+    assert_eq!(opens(&mut c, &id), 0, "opened before its file went: proved nothing");
+    cut_both(&mut c, json!({"kind": "scene", "path": slow}));
+    let st = wait_state(&mut c, Duration::from_secs(20), |st| {
+        ["VIRTUAL-1", "VIRTUAL-2"].iter().all(|o| !content(st, o).is_empty())
+    });
+    assert_eq!(st["graph"][content(&st, "VIRTUAL-1")]["path"], json!(slow), "{st}");
+    let failed = c.logs("snapshot.pending_failed");
+    assert!(failed.iter().any(|e| e["id"] == json!(id)), "it was never tried: {failed:?}");
+    assert_eq!(c.logs("transition.started").len(), 1);
+}
+
+/// The same with a playlist's item as the old wallpaper: the playlist doesn't put its next item in
+/// the slow switch's place, now or once its wait after a failure is over.
+#[test]
+fn a_dead_playlist_item_leaves_a_slow_switch_alone() {
+    let Some(sup) = sup_scenes(&[]) else {
+        return;
+    };
+    let clip = sup.root.join("dead-item.mp4");
+    std::fs::copy(prog_clip("si_a", 10.0), &clip).unwrap();
+    let good = prog_clip("si_b", 10.0);
+    let mut c = sup.client();
+    create_program(
+        &mut c,
+        &[s(&clip), &good],
+        json!({"mode": "timer", "interval_ms": 3_600_000, "key": "name:A"}),
+    );
+    c.ok("program.play", json!({"id": "prog:main", "index": 0}));
+    wait_state(&mut c, Duration::from_secs(10), |st| program(st, "prog:main")["phase"] == "playing");
+    let env = [("LIASCAPE_PLAYER_ALLOW_SYNTHETIC_SCENES", "1"), (OPENS_AFTER, "3000")];
+    let (sup, _) = start_again(sup, c, &["--restore", "--switch-follows", "out:*"], &env);
+    std::fs::remove_file(&clip).unwrap();
+    let slow = slow_scene("sup-skipped-dead-item", 9_000);
+    let mut c = sup.client();
+    let st = c.state();
+    let (id, _) = playing(&st, s(&clip)).expect("the item's node is restored");
+    assert_eq!(program(&st, "prog:main")["path"], json!(s(&clip)), "the playlist isn't on it: {st}");
+    cut_both(&mut c, json!({"kind": "scene", "path": slow}));
+    let st = wait_state(&mut c, Duration::from_secs(20), |st| {
+        ["VIRTUAL-1", "VIRTUAL-2"].iter().all(|o| !content(st, o).is_empty())
+    });
+    assert_eq!(st["graph"][content(&st, "VIRTUAL-1")]["path"], json!(slow), "{st}");
+    let failed = c.logs("snapshot.pending_failed");
+    assert!(failed.iter().any(|e| e["id"] == json!(id)), "it was never tried: {failed:?}");
+    assert!(c.logs("program.requested").is_empty(), "the playlist switched");
+    wait_state(&mut c, Duration::from_secs(5), |st| program(st, "prog:main")["phase"] == "idle");
+}
+
+/// A switch whose wallpaper never comes and never fails (a file that gives nothing: a FIFO nobody
+/// writes to): the old wallpaper is on screen from about a second after the start, and stays there
+/// when the player gives the switch up after 10 s.
+#[test]
+fn a_timed_out_switch_brings_the_skipped_wallpaper_back() {
+    let Some((sup, id, saved)) = skipped_on_both(&prog_clip("st_a", 10.0), &[]) else {
+        return;
+    };
+    let stuck = sup.root.join("stuck.mp4");
+    let name = std::ffi::CString::new(s(&stuck)).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0, "mkfifo");
+    // both ends held: opening it never blocks, reading it always does
+    let _held = std::fs::OpenOptions::new().read(true).write(true).open(&stuck).unwrap();
+    let mut c = sup.client();
+    cut_both(&mut c, json!({"path": s(&stuck)}));
+    wait_back(&sup, &mut c, &id, saved);
+    assert!(c.logs("transition.failed").is_empty(), "back only at the timeout");
+    let on_screen = |c: &mut Client| {
+        let st = c.state();
+        for o in ["VIRTUAL-1", "VIRTUAL-2"] {
+            assert_eq!(content(&st, o), id, "{o}: {st}");
+        }
+    };
+    let t = Instant::now();
+    while c.logs("transition.failed").is_empty() {
+        on_screen(&mut c);
+        assert!(t.elapsed() < Duration::from_secs(20), "never given up: {}", c.state());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let reason = c.logs("transition.failed")[0]["reason"].as_str().unwrap_or("").to_string();
+    assert!(reason.contains("no first frame"), "no timeout: proved nothing: {reason}");
+    for _ in 0..25 {
+        on_screen(&mut c);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    shown_once(&mut c, &id);
+}
+
+/// A switch cancelled while its wallpaper loads: before the old one's time it is back at once,
+/// where it was; after it, it is on screen already and stays.
+#[test]
+fn a_cancelled_switch_brings_the_skipped_wallpaper_back() {
+    for late in [false, true] {
+        let env = if late { vec![] } else { vec![NO_DEADLINE] };
+        let Some((sup, id, saved)) = skipped_on_both(&prog_clip("sx_a", 10.0), &env) else {
+            return;
+        };
+        let slow = slow_scene("sup-skipped-cancel", 60_000);
+        let mut c = sup.client();
+        let corr = cut_both(&mut c, json!({"kind": "scene", "path": slow}));
+        if late {
+            wait_back(&sup, &mut c, &id, saved);
+            c.ok("cancel", json!({"corr": corr}));
+            std::thread::sleep(Duration::from_millis(500));
+            let st = c.state();
+            for o in ["VIRTUAL-1", "VIRTUAL-2"] {
+                assert_eq!(content(&st, o), id, "{o}: {st}");
+            }
+        } else {
+            std::thread::sleep(Duration::from_millis(300));
+            standing_by(&mut c, &id);
+            c.ok("cancel", json!({"corr": corr}));
+            wait_back(&sup, &mut c, &id, saved);
+            soon_back(&mut c, "transition.cancelled", &id);
+        }
+        shown_once(&mut c, &id);
+        assert!(playing(&c.state(), &slow).is_none(), "the cancelled wallpaper is gone");
+    }
+}
+
+/// A newer switch of the same screens takes over from one still loading: the old wallpaper stays
+/// skipped, its time doesn't move (it opens as long after the start as with one switch), and a third
+/// switch replaces it.
+#[test]
+fn a_replaced_switch_leaves_the_skipped_wallpapers_time_alone() {
+    let Some((sup, id, saved)) = skipped_on_both(&prog_clip("sw_a", 10.0), &[(OPENS_AFTER, "5000")]) else {
+        return;
+    };
+    let (first, second) = (slow_scene("sup-skipped-first", 60_000), slow_scene("sup-skipped-second", 60_000));
+    let new = prog_clip("sw_b", 10.0);
+    let mut c = sup.client();
+    cut_both(&mut c, json!({"kind": "scene", "path": first}));
+    std::thread::sleep(Duration::from_millis(1500));
+    cut_both(&mut c, json!({"kind": "scene", "path": second}));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(playing(&c.state(), &first).is_none(), "the first switch still runs: proved nothing");
+    standing_by(&mut c, &id);
+    wait_back(&sup, &mut c, &id, saved);
+    let opened = c.logs("snapshot.skipped_opened")[0]["t_mono_ms"].as_f64().unwrap();
+    let after = opened - c.logs("snapshot.skipped")[0]["t_mono_ms"].as_f64().unwrap();
+    assert!((4900.0..6000.0).contains(&after), "opened {after} ms after the restore");
+    cut_both(&mut c, json!({"path": new, "loop": true}));
+    let st = wait_state(&mut c, Duration::from_secs(10), |st| {
+        !st["graph"].as_object().unwrap().contains_key(&id)
+    });
+    for o in ["VIRTUAL-1", "VIRTUAL-2"] {
+        assert_eq!(st["graph"][content(&st, o)]["path"], json!(new), "{o}: {st}");
+    }
+    shown_once(&mut c, &id);
+}
+
+/// A newer switch of one of the two screens the first was for: that screen gets the newer one's
+/// wallpaper, the other its old one back at once, where it was.
+#[test]
+fn a_switch_of_some_screens_brings_the_skipped_wallpaper_back_on_the_others() {
+    let Some((sup, id, saved)) = skipped_on_both(&prog_clip("so_a", 10.0), &[NO_DEADLINE]) else {
+        return;
+    };
+    let slow = slow_scene("sup-skipped-some", 60_000);
+    let new = prog_clip("so_b", 10.0);
+    let mut c = sup.client();
+    cut_both(&mut c, json!({"kind": "scene", "path": slow}));
+    std::thread::sleep(Duration::from_millis(300));
+    standing_by(&mut c, &id);
+    c.ok(
+        "transition",
+        json!({"outputs": "out:VIRTUAL-1", "to": {"path": new, "loop": true}, "effect_id": null, "align": "now"}),
+    );
+    wait_back_on(&sup, &mut c, &["VIRTUAL-2"], &id, saved);
+    soon_back(&mut c, "transition.cancelled", &id);
+    let st = wait_state(&mut c, Duration::from_secs(10), |st| !content(st, "VIRTUAL-1").is_empty());
+    assert_eq!(st["graph"][content(&st, "VIRTUAL-1")]["path"], json!(new), "{st}");
+    let shown = c.logs("snapshot.pending_shown");
+    assert_eq!(shown[0]["outputs"], json!(["VIRTUAL-2"]), "the old one flashed on the other screen");
+    shown_once(&mut c, &id);
+    std::thread::sleep(Duration::from_millis(500));
+    let st = c.state();
+    assert_eq!(content(&st, "VIRTUAL-2"), id, "it stays: {st}");
+}
+
+/// A switch of every screen, one of which plays on: it brings its effect, and a cancel in the
+/// middle of that takes the new picture off the other screen again, whose skipped wallpaper is back.
+#[test]
+fn a_switch_cancelled_mid_effect_brings_the_skipped_wallpaper_back() {
+    let Some(sup) = Sup::start(&[]) else {
+        return;
+    };
+    let (old, other, new) = (prog_clip("se_a", 10.0), prog_clip("se_other", 10.0), prog_clip("se_new", 10.0));
+    let mut c = sup.client();
+    c.ok("set", json!({"path": "out:VIRTUAL-2.group", "value": "s2"}));
+    for (o, path) in [("VIRTUAL-1", &old), ("VIRTUAL-2", &other)] {
+        let id = c.create(json!({"path": path, "loop": true}));
+        c.show(&format!("lay:{o}:main"), &id);
+        wait_state(&mut c, Duration::from_secs(10), |st| {
+            st["graph"][&id]["time_pos"].as_f64().unwrap_or(0.0) >= 1.0
+        });
+    }
+    let follows = ["--restore", "--switch-follows", "outs:all"];
+    let (sup, snap) = start_again(sup, c, &follows, &[NO_DEADLINE]);
+    let on = snap["outputs"]["VIRTUAL-1"]["content"].as_str().unwrap();
+    let saved = snap["sources"][on]["position"].as_f64().unwrap();
+    let mut c = sup.client();
+    let st = wait_state(&mut c, Duration::from_secs(10), |st| !content(st, "VIRTUAL-2").is_empty());
+    let (kept, (id, _)) = (content(&st, "VIRTUAL-2"), playing(&st, &old).unwrap());
+    let corr = c.ok(
+        "transition",
+        json!({"outputs": "out:*", "to": {"path": new, "loop": true}, "effect_id": "fade",
+               "duration_ms": 8000, "align": "now"}),
+    )["corr"]
+        .clone();
+    wait_state(&mut c, Duration::from_secs(10), |st| st["transitions"][0]["phase"] == "running");
+    std::thread::sleep(Duration::from_millis(300)); // ticks with the effect on both layers
+    assert_ne!(content(&c.state(), "VIRTUAL-1"), "", "no effect there: proved nothing");
+    never_opened(&mut c, &id);
+    c.ok("cancel", json!({"corr": corr}));
+    wait_back_on(&sup, &mut c, &["VIRTUAL-1"], &id, saved);
+    soon_back(&mut c, "transition.cancelled", &id);
+    assert_eq!(content(&c.state(), "VIRTUAL-2"), kept, "the other screen plays on");
+}
+
+/// A switch the player refuses changes nothing, so the wallpaper it was to replace opens at once.
+#[test]
+fn a_refused_switch_opens_the_skipped_wallpaper() {
+    let Some((sup, id, saved)) = skipped_on_both(&prog_clip("sr_a", 10.0), &[NO_DEADLINE]) else {
+        return;
+    };
+    let mut c = sup.client();
+    assert_eq!(opens(&mut c, &id), 0, "open before the switch: proved nothing");
+    let r = c
+        .call("transition", json!({"outputs": "out:*", "to": {"kind": "snapshot", "path": "/nowhere"}, "effect_id": null}))
+        .unwrap();
+    assert_eq!(r["ok"], json!(false), "{r}");
+    wait_back(&sup, &mut c, &id, saved);
+    shown_once(&mut c, &id);
+}
+
+/// No switch ever comes (the backend that started the player died): the wallpaper opens by itself.
+#[test]
+fn a_skipped_wallpaper_opens_when_no_switch_comes() {
+    let wait = [(OPENS_AFTER, "1500")];
+    let Some((sup, id, saved)) = skipped_on_both(&prog_clip("sn_a", 10.0), &wait) else {
+        return;
+    };
+    let mut c = sup.client();
+    wait_back(&sup, &mut c, &id, saved);
+    let why: Vec<Value> = c.logs("snapshot.skipped_opened").iter().map(|e| e["why"].clone()).collect();
+    assert_eq!(why, [json!("no_switch")]);
+}
+
+/// A playlist whose first item won't open: the wallpaper stands in while the playlist waits to try
+/// its next one, which then replaces it.
+#[test]
+fn a_skipped_wallpaper_stands_in_for_a_playlists_broken_item() {
+    let Some((sup, id, saved)) = skipped_on_both(&prog_clip("sp_a", 10.0), &[NO_DEADLINE]) else {
+        return;
+    };
+    let good = prog_clip("sp_b", 10.0);
+    let mut c = sup.client();
+    create_program(
+        &mut c,
+        &["/nonexistent/clip.mp4", &good],
+        json!({"mode": "timer", "interval_ms": 3_600_000, "key": "name:B"}),
+    );
+    c.ok("program.play", json!({"id": "prog:main", "index": 0}));
+    wait_state(&mut c, Duration::from_secs(8), |st| content(st, "VIRTUAL-1") == id);
+    let at = c.get(&format!("{id}.time_pos")).as_f64().unwrap();
+    assert!(at >= saved - 0.2, "back at {at}, saved at {saved}");
+    wait_state(&mut c, Duration::from_secs(15), |st| {
+        playing(st, &good).is_some_and(|(b, _)| content(st, "VIRTUAL-1") == b)
+            && !st["graph"].as_object().unwrap().contains_key(&id)
+    });
+}
+
+/// Playlist `name:A` at its second item past 1.5 s, then the player started again for a switch.
+fn skipped_playlist(tag: &str) -> Option<(Sup, String, f64)> {
+    let sup = Sup::start(&[])?;
+    let items = [prog_clip(&format!("{tag}_a"), 10.0), prog_clip(&format!("{tag}_b"), 10.0)];
+    let list: Vec<&str> = items.iter().map(String::as_str).collect();
+    let mut c = sup.client();
+    create_program(&mut c, &list, json!({"mode": "timer", "interval_ms": 3_600_000, "key": "name:A"}));
+    c.ok("program.play", json!({"id": "prog:main", "index": 1}));
+    wait_state(&mut c, Duration::from_secs(10), |st| {
+        program(st, "prog:main")["phase"] == "playing"
+            && playing(st, &items[1]).is_some_and(|(_, n)| n["time_pos"].as_f64().unwrap_or(0.0) >= 1.5)
+    });
+    let (sup, snap) = start_again(sup, c, &["--restore", "--switch-follows", "out:*"], &[NO_DEADLINE]);
+    let saved = snap["outputs"]["VIRTUAL-1"]["content"].as_str().unwrap();
+    let position = snap["sources"][saved]["position"].as_f64().unwrap();
+    assert!(position >= 1.5, "{snap}");
+    Some((sup, items[1].clone(), position))
+}
+
+/// A Play that resumes the very playlist the restored wallpaper belongs to starts no switch: the
+/// wallpaper opens at once, where it was.
+#[test]
+fn a_resumed_play_opens_the_skipped_wallpaper_where_it_was() {
+    let Some((sup, item, saved)) = skipped_playlist("rp") else {
+        return;
+    };
+    let mut c = sup.client();
+    let (id, _) = playing(&c.state(), &item).unwrap();
+    assert_eq!(opens(&mut c, &id), 0, "open before the Play: proved nothing");
+    let r = c.ok("program.play", json!({"id": "prog:main", "from": "resume"}));
+    assert_eq!((&r["resumed"], &r["path"]), (&json!(true), &json!(item)), "{r}");
+    let st = wait_state(&mut c, Duration::from_secs(8), |st| {
+        content(st, "VIRTUAL-1") == id && st["graph"][&id]["ready"] == json!(true)
+    });
+    let at = st["graph"][&id]["time_pos"].as_f64().unwrap();
+    assert!((saved - 0.2..saved + 5.0).contains(&at), "at {at}, saved at {saved}");
+    assert!(c.logs("transition.").is_empty(), "no switch");
+    shown_once(&mut c, &id);
+}
+
+/// Another playlist's Play replaces a playlist whose wallpaper was never opened: that playlist's
+/// own place stays where it was saved, not at the start of its item.
+#[test]
+fn a_skipped_playlist_keeps_its_resume_point() {
+    let Some((mut sup, item, saved)) = skipped_playlist("kp") else {
+        return;
+    };
+    let mut c = sup.client();
+    let (id, _) = playing(&c.state(), &item).unwrap();
+    let new = prog_clip("kp_new", 10.0);
+    c.ok("set", json!({"path": "prog:main.key", "value": "name:B"}));
+    c.ok("set", json!({"path": "prog:main.items", "value": [prog_item(&new)]}));
+    c.ok("program.play", json!({"id": "prog:main", "from": "start"}));
+    wait_state(&mut c, Duration::from_secs(10), |st| {
+        playing(st, &new).is_some_and(|(b, _)| content(st, "VIRTUAL-1") == b)
+    });
+    never_opened(&mut c, &id);
+    quit(&mut sup, c);
+    let file = state_file(&sup, "resume.json");
+    let points = file["points"].as_array().cloned().unwrap_or_default();
+    let point = points.iter().find(|e| e[0] == "name:A").unwrap_or_else(|| panic!("no point: {file}"));
+    assert_eq!(point[1]["path"], json!(item), "{file}");
+    let at = point[1]["time_pos"].as_f64().unwrap();
+    assert!((at - saved).abs() < 0.2, "at {at}, saved at {saved}: {file}");
+}
+
+/// A crash while the switch still loads: the wallpaper it replaces is on disk beside it, the
+/// restarted player (started without `--switch-follows`: it opens what it restores) goes on with the
+/// switch's wallpaper, and brings the old one back when that one never comes.
+#[test]
+fn a_crash_while_the_switch_loads_keeps_the_skipped_wallpaper() {
+    let clip = prog_clip("sc_a", 10.0);
+    let env = [NO_DEADLINE, ("LIASCAPE_PLAYER_TEST_PENDING_TIMEOUT_MS", "2500")];
+    let Some((mut sup, _, saved)) = skipped_on_both(&clip, &env) else {
+        return;
+    };
+    let slow = common::synthetic_scene("sup-skipped-load", &Default::default());
+    set_load_ms(s(&slow), 60_000);
+    let mut c = sup.client();
+    c.ok(
+        "transition",
+        json!({"outputs": "out:*", "to": {"kind": "scene", "path": s(&slow)}, "effect_id": null, "align": "now"}),
+    );
+    let snap = sup.wait_snapshot(SNAPSHOT_WAIT, |sn| {
+        let src = sn["outputs"]["VIRTUAL-1"]["content"].as_str().unwrap_or("");
+        sn["sources"][src]["path"] == s_json(&slow)
+    });
+    let standby = snap["outputs"]["VIRTUAL-1"]["standby"].as_str().unwrap_or("");
+    assert_eq!(snap["sources"][standby]["path"], json!(clip), "the old wallpaper is lost: {snap}");
+    drop(c);
+    sup.crash(libc::SIGSEGV);
+    let args = std::fs::read_to_string(format!("/proc/{}/cmdline", sup.pid)).unwrap();
+    assert!(args.contains("--restore") && !args.contains("--switch-follows"), "{args}");
+    let mut c = sup.client();
+    let st = c.state();
+    let (a, _) = playing(&st, &clip).expect("the old wallpaper is restored too");
+    let (b, _) = playing(&st, s(&slow)).expect("the switch's wallpaper is restored");
+    let out = output(&st, "VIRTUAL-1");
+    assert_eq!((&out["pending"], &out["standby"]), (&json!(b), &json!(a)), "{out}");
+    wait_back(&sup, &mut c, &a, saved);
+}
+
+/// A screen that had its own wallpaper follows the others again after the restore and before the
+/// switch: it is one of the skipped wallpaper's screens from then on. The old wallpaper is back there
+/// too, on a cancel before its time and beside a slow switch, and in the snapshot meanwhile.
+#[test]
+fn a_screen_that_joins_during_the_wait_gets_the_skipped_wallpaper_too() {
+    for late in [false, true] {
+        let Some(sup) = sup_scenes(&[]) else {
+            return;
+        };
+        let clip = prog_clip("sj_a", 10.0);
+        let own = slow_scene("sup-skipped-own", 0);
+        let mut c = sup.client();
+        c.ok("set", json!({"path": "out:VIRTUAL-2.group", "value": "s2"}));
+        for (o, props) in [
+            ("VIRTUAL-1", json!({"path": clip, "loop": true})),
+            ("VIRTUAL-2", json!({"kind": "scene", "path": own})),
+        ] {
+            let id = c.create(props);
+            c.show(&format!("lay:{o}:main"), &id);
+            wait_state(&mut c, Duration::from_secs(10), |st| {
+                let n = &st["graph"][&id];
+                n["ready"] == json!(true)
+                    && (o == "VIRTUAL-2" || n["time_pos"].as_f64().unwrap_or(0.0) >= 1.0)
+            });
+        }
+        // its own wallpaper has no picture yet when it leaves it
+        set_load_ms(&own, 60_000);
+        let at = if late { "5000" } else { NO_DEADLINE.1 };
+        let env = [("LIASCAPE_PLAYER_ALLOW_SYNTHETIC_SCENES", "1"), (OPENS_AFTER, at)];
+        let (sup, snap) = start_again(sup, c, &["--restore", "--switch-follows", "outs:all"], &env);
+        let on = snap["outputs"]["VIRTUAL-1"]["content"].as_str().unwrap();
+        let saved = snap["sources"][on]["position"].as_f64().unwrap();
+        let mut c = sup.client();
+        let (id, _) = playing(&c.state(), &clip).unwrap();
+        c.ok("set", json!({"path": "out:VIRTUAL-2.group", "value": "all"}));
+        let slow = slow_scene("sup-skipped-join", 60_000);
+        let corr = c.ok(
+            "transition",
+            json!({"outputs": "outs:all", "to": {"kind": "scene", "path": slow}, "effect_id": null, "align": "now"}),
+        )["corr"]
+            .clone();
+        standing_by(&mut c, &id);
+        let snap = sup.wait_snapshot(SNAPSHOT_WAIT, |sn| {
+            let b = sn["outputs"]["VIRTUAL-2"]["content"].as_str().unwrap_or("");
+            sn["sources"][b]["path"] == slow
+        });
+        let kept = snap["outputs"]["VIRTUAL-2"]["standby"].as_str().unwrap_or("");
+        assert_eq!(snap["sources"][kept]["path"], json!(clip), "{snap}");
+        if late {
+            wait_back(&sup, &mut c, &id, saved);
+            assert!(c.logs("transition.cancelled").is_empty(), "the switch is over: proved nothing");
+        } else {
+            c.ok("cancel", json!({"corr": corr}));
+            wait_back(&sup, &mut c, &id, saved);
+            soon_back(&mut c, "transition.cancelled", &id);
+        }
+        shown_once(&mut c, &id);
+    }
+}
+
+/// A monitor plugged in while the switch loads joins it: the skipped wallpaper is back there too.
+#[test]
+fn a_screen_plugged_in_during_the_wait_gets_the_skipped_wallpaper_too() {
+    let Some((sup, id, saved)) = skipped_on_both(&prog_clip("sh_a", 10.0), &[NO_DEADLINE]) else {
+        return;
+    };
+    let slow = slow_scene("sup-skipped-plug", 60_000);
+    let mut c = sup.client();
+    let corr = cut_both(&mut c, json!({"kind": "scene", "path": slow}));
+    c.ok("headless.add_output", json!({"name": "VIRTUAL-3", "width": 320, "height": 180}));
+    standing_by(&mut c, &id);
+    assert_eq!(output(&c.state(), "VIRTUAL-3")["standby"], json!(id));
+    c.ok("cancel", json!({"corr": corr}));
+    wait_back_on(&sup, &mut c, &["VIRTUAL-1", "VIRTUAL-2", "VIRTUAL-3"], &id, saved);
+    shown_once(&mut c, &id);
+}
+
+/// The player crashes while a cold Play loads its first item, which then never shows: the old
+/// wallpaper stands in, the playlist isn't taken for replaced by it and goes on to its next item.
+/// With no other item it stays on that one, to try it again; another client's switch still ends it.
+#[test]
+fn a_playlist_goes_on_after_its_first_item_is_lost_in_a_crash() {
+    for alone in [false, true] {
+        let env = [NO_DEADLINE, ("LIASCAPE_PLAYER_TEST_PENDING_TIMEOUT_MS", "2500")];
+        let Some((mut sup, _, saved)) = skipped_on_both(&prog_clip("sg_a", 10.0), &env) else {
+            return;
+        };
+        let (slow, good) = (slow_scene("sup-skipped-lost", 60_000), prog_clip("sg_b", 10.0));
+        let items = if alone { vec![slow.as_str()] } else { vec![slow.as_str(), good.as_str()] };
+        let mut c = sup.client();
+        create_program(&mut c, &items, json!({"mode": "timer", "interval_ms": 3_600_000, "key": "name:B"}));
+        c.ok("program.play", json!({"id": "prog:main", "index": 0}));
+        sup.wait_snapshot(SNAPSHOT_WAIT, |sn| {
+            let b = sn["outputs"]["VIRTUAL-1"]["content"].as_str().unwrap_or("");
+            sn["sources"][b]["path"] == slow && sn["programs"][0]["current_path"] == slow
+        });
+        drop(c);
+        sup.crash(libc::SIGSEGV);
+        let mut c = sup.client();
+        let st = c.state();
+        assert_eq!(program(&st, "prog:main")["path"], json!(slow), "not restored on it: {st}");
+        let (a, _) = playing(&st, &prog_clip("sg_a", 10.0)).expect("the old wallpaper is restored too");
+        if alone {
+            wait_back(&sup, &mut c, &a, saved);
+            // well past the tick the old wallpaper stops being a skipped one
+            std::thread::sleep(Duration::from_millis(700));
+            assert!(c.logs("program.idle").is_empty(), "taken for another client's switch");
+            let other = prog_clip("sg_c", 10.0);
+            cut_both(&mut c, json!({"path": other, "loop": true}));
+            wait_state(&mut c, Duration::from_secs(10), |st| program(st, "prog:main")["phase"] == "idle");
+            let idle = c.logs("program.idle");
+            assert_eq!(idle[0]["shown"], json!(other), "{idle:?}");
+        } else {
+            wait_state(&mut c, Duration::from_secs(20), |st| {
+                let p = program(st, "prog:main");
+                p["path"] == good && p["phase"] == "playing" && st["graph"][content(st, "VIRTUAL-1")]["path"] == good
+            });
+            assert_eq!(c.logs("snapshot.skipped_back").len(), 1, "the old one never stood in: proved nothing");
+            assert!(c.logs("program.idle").is_empty());
+        }
+    }
+}
+
+/// `VIRTUAL-1` and `VIRTUAL-2` side by side on one canvas.
+fn side_by_side() -> [Value; 2] {
+    [json!([0.0, 0.0, 1.0, 1.0, 2.0, 1.0]), json!([1.0, 0.0, 1.0, 1.0, 2.0, 1.0])]
+}
+
+/// The skipped wallpaper lies as `a` (each screen's `span`, the `fit`), then a switch to the scene
+/// `slow` that brings `b` is on its way, on disk too.
+fn relaid_switch(sup: &Sup, slow: &str, a: &([Value; 2], &str), b: &([Value; 2], &str)) {
+    let mut c = sup.client();
+    let spans = |v: &[Value; 2]| json!({"VIRTUAL-1": v[0], "VIRTUAL-2": v[1]});
+    c.ok("outputs.span", json!({"spans": spans(&a.0)}));
+    c.ok("set", json!({"path": "lay:*:main.fit", "value": a.1}));
+    c.ok(
+        "transition",
+        json!({"outputs": "out:*", "to": {"kind": "scene", "path": slow}, "effect_id": null, "align": "now",
+               "spans": spans(&b.0), "fit": b.1}),
+    );
+    sup.wait_snapshot(SNAPSHOT_WAIT, |sn| {
+        let o = &sn["outputs"]["VIRTUAL-1"];
+        sn["sources"][o["content"].as_str().unwrap_or("")]["path"] == slow && o["standby"].is_string()
+    });
+}
+
+/// Both screens' `span` and `fit`.
+fn laid(c: &mut Client) -> ([Value; 2], String) {
+    let span = ["VIRTUAL-1", "VIRTUAL-2"].map(|o| c.get(&format!("out:{o}.span")));
+    let fit = ["VIRTUAL-1", "VIRTUAL-2"].map(|o| c.get(&format!("lay:{o}:main.fit")));
+    assert_eq!(fit[0], fit[1]);
+    (span, fit[0].as_str().unwrap().to_string())
+}
+
+/// The player crashes while a wallpaper with another layout loads, and that one never shows: the old
+/// one is back in the layout it had, across the screens or on each of them.
+#[test]
+fn a_crash_brings_the_old_wallpaper_back_in_its_own_place() {
+    let across = (side_by_side(), "fill");
+    let whole = ([Value::Null, Value::Null], "stretch");
+    for (a, b) in [(&across, &whole), (&whole, &across)] {
+        let env = [NO_DEADLINE, ("LIASCAPE_PLAYER_TEST_PENDING_TIMEOUT_MS", "2500")];
+        let Some((mut sup, _, saved)) = skipped_on_both(&prog_clip("sb_a", 10.0), &env) else {
+            return;
+        };
+        relaid_switch(&sup, &slow_scene("sup-skipped-relaid", 60_000), a, b);
+        sup.crash(libc::SIGSEGV);
+        let mut c = sup.client();
+        assert_eq!(laid(&mut c), (b.0.clone(), b.1.to_string()), "the switch's own layout");
+        let (id, _) = playing(&c.state(), &prog_clip("sb_a", 10.0)).expect("the old one is restored");
+        wait_back(&sup, &mut c, &id, saved);
+        assert_eq!(laid(&mut c), (a.0.clone(), a.1.to_string()), "back in the lost one's layout");
+    }
+}
+
+/// After such a crash the screens don't stay empty while the new wallpaper loads again: the old one
+/// shows in its own layout about a second after the restart, still saved beside the new one, which
+/// then takes its place.
+#[test]
+fn a_crash_shows_the_old_wallpaper_beside_a_slow_one() {
+    let clip = prog_clip("sw_a", 10.0);
+    let (a, b) = ((side_by_side(), "fill"), ([Value::Null, Value::Null], "stretch"));
+    let Some((mut sup, _, saved)) = skipped_on_both(&clip, &[]) else {
+        return;
+    };
+    let slow = slow_scene("sup-skipped-again", 60_000);
+    relaid_switch(&sup, &slow, &a, &b);
+    set_load_ms(&slow, 9_000);
+    sup.crash(libc::SIGSEGV);
+    let mut c = sup.client();
+    let st = c.state();
+    let (old, _) = playing(&st, &clip).expect("the old one is restored");
+    let (new, _) = playing(&st, &slow).expect("the new one is restored");
+    wait_back(&sup, &mut c, &old, saved);
+    assert_eq!(laid(&mut c), (a.0.clone(), a.1.to_string()));
+    let on = output(&c.state(), "VIRTUAL-1");
+    assert_eq!((&on["pending"], &on["standby"]), (&json!(new), &json!(old)), "the new one loaded: proved nothing");
+    let sn = sup.wait_snapshot(SNAPSHOT_WAIT, |sn| sn["sources"][&old]["path"] == clip);
+    let on = &sn["outputs"]["VIRTUAL-1"];
+    assert_eq!((&on["content"], &on["standby"]), (&json!(new), &json!(old)), "{sn}");
+    assert_eq!((&on["props"]["span"], &on["layer"]["fit"]), (&Value::Null, &json!("stretch")), "{sn}");
+    assert_eq!((&on["standby_layout"]["span"], &on["standby_layout"]["fit"]), (&a.0[0], &json!("fill")), "{sn}");
+    wait_state(&mut c, Duration::from_secs(20), |st| {
+        for o in ["VIRTUAL-1", "VIRTUAL-2"] {
+            assert_ne!(content(st, o), "", "{o} is empty: {st}");
+        }
+        content(st, "VIRTUAL-1") == new && !st["graph"].as_object().unwrap().contains_key(&old)
+    });
+    assert_eq!(laid(&mut c), (b.0.clone(), b.1.to_string()), "in the old one's layout");
+}
+
+/// Both screens' skipped `clip` on VIRTUAL-2 again and standing by on VIRTUAL-1, whose own switch to
+/// the scene `slow` is on its way, on disk too. → the clip's saved position.
+fn waits_on_one_screen(sup: &Sup, clip: &str, slow: &str) -> f64 {
+    let mut c = sup.client();
+    let to = json!({"kind": "scene", "path": slow});
+    c.ok("transition", json!({"outputs": "out:VIRTUAL-1", "to": to, "effect_id": null, "align": "now"}));
+    let sn = sup.wait_snapshot(SNAPSHOT_WAIT, |sn| {
+        let on = |o: &str| sn["outputs"][o]["content"].as_str().unwrap_or("").to_string();
+        let path = |o: &str| sn["sources"][on(o)]["path"].clone();
+        path("VIRTUAL-1") == slow && path("VIRTUAL-2") == clip
+            && sn["outputs"]["VIRTUAL-1"]["standby"] == json!(on("VIRTUAL-2"))
+    });
+    sn["sources"][sn["outputs"]["VIRTUAL-2"]["content"].as_str().unwrap()]["position"].as_f64().unwrap()
+}
+
+/// The player crashes while a wallpaper loads for one screen and the other shows the old one: the old
+/// one is back on both about a second later, not only where it showed.
+#[test]
+fn a_crash_shows_the_old_wallpaper_on_the_one_screen_that_waits() {
+    let clip = prog_clip("sx_a", 10.0);
+    let Some((mut sup, _, _)) = skipped_on_both(&clip, &[]) else {
+        return;
+    };
+    let slow = slow_scene("sup-skipped-one", 60_000);
+    let saved = waits_on_one_screen(&sup, &clip, &slow);
+    set_load_ms(&slow, 9_000);
+    sup.crash(libc::SIGSEGV);
+    let mut c = sup.client();
+    let (old, _) = playing(&c.state(), &clip).expect("the old one is restored");
+    wait_back(&sup, &mut c, &old, saved);
+    let on = output(&c.state(), "VIRTUAL-1");
+    assert_eq!(on["standby"], json!(old), "the new one loaded: proved nothing");
+    wait_state(&mut c, Duration::from_secs(20), |st| {
+        assert_eq!(content(st, "VIRTUAL-2"), old, "{st}");
+        assert_ne!(content(st, "VIRTUAL-1"), "", "{st}");
+        st["graph"][content(st, "VIRTUAL-1")]["path"] == slow
+    });
+}
+
+/// A start for a switch of the screen that shows the old wallpaper, while it stands by on the other
+/// one: the other screen still gets it meanwhile.
+#[test]
+fn a_start_for_a_switch_keeps_what_stands_by_on_another_screen() {
+    let clip = prog_clip("sy_a", 10.0);
+    let Some((sup, _, _)) = skipped_on_both(&clip, &[]) else {
+        return;
+    };
+    let slow = slow_scene("sup-skipped-two", 60_000);
+    waits_on_one_screen(&sup, &clip, &slow);
+    set_load_ms(&slow, 9_000);
+    let c = sup.client();
+    let env = [("LIASCAPE_PLAYER_ALLOW_SYNTHETIC_SCENES", "1")];
+    let (sup, _) = start_again(sup, c, &["--restore", "--switch-follows", "out:VIRTUAL-2"], &env);
+    let mut c = sup.client();
+    let (old, _) = playing(&c.state(), &clip).expect("the old one is restored");
+    let new = prog_clip("sy_b", 10.0);
+    c.ok(
+        "transition",
+        json!({"outputs": "out:VIRTUAL-2", "to": {"path": new, "loop": true}, "effect_id": null, "align": "now"}),
+    );
+    wait_state(&mut c, Duration::from_secs(8), |st| {
+        let on = content(st, "VIRTUAL-1");
+        assert_ne!(st["graph"][&on]["path"], json!(slow), "empty until the slow one came");
+        on == old && st["graph"][content(st, "VIRTUAL-2")]["path"] == new
+    });
+}
+
+/// The old wallpaper stands in for a playlist's lost item when the player restarts again, in a pause:
+/// the playlist is still on that item, and tries again once the pause ends.
+#[test]
+fn a_restart_while_the_old_wallpaper_stands_in_keeps_the_playlist() {
+    let clip = prog_clip("sz_a", 10.0);
+    let env = [NO_DEADLINE, ("LIASCAPE_PLAYER_TEST_PENDING_TIMEOUT_MS", "2500")];
+    let Some((mut sup, _, _)) = skipped_on_both(&clip, &env) else {
+        return;
+    };
+    let slow = slow_scene("sup-skipped-only", 60_000);
+    let mut c = sup.client();
+    create_program(&mut c, &[&slow], json!({"mode": "timer", "interval_ms": 3_600_000, "key": "name:B"}));
+    c.ok("program.play", json!({"id": "prog:main", "index": 0}));
+    sup.wait_snapshot(SNAPSHOT_WAIT, |sn| {
+        let b = sn["outputs"]["VIRTUAL-1"]["content"].as_str().unwrap_or("");
+        sn["sources"][b]["path"] == slow && sn["programs"][0]["current_path"] == slow
+    });
+    drop(c);
+    sup.crash(libc::SIGSEGV);
+    let mut c = sup.client();
+    let (a, _) = playing(&c.state(), &clip).expect("the old wallpaper is restored");
+    wait_state(&mut c, Duration::from_secs(10), |st| content(st, "VIRTUAL-1") == a);
+    c.ok("set", json!({"path": "player.paused", "value": true}));
+    sup.wait_snapshot(SNAPSHOT_WAIT, |sn| {
+        let on = sn["outputs"]["VIRTUAL-1"]["content"].as_str().unwrap_or("");
+        sn["player"]["paused"] == json!(true) && sn["sources"][on]["path"] == clip
+    });
+    drop(c);
+    sup.crash(libc::SIGSEGV);
+    let mut c = sup.client();
+    std::thread::sleep(Duration::from_millis(2500));
+    let p = program(&c.state(), "prog:main");
+    assert_eq!(p["path"], json!(slow), "the playlist stopped: {p}");
+    assert!(c.logs("program.restore_mismatch").is_empty());
+    assert!(c.logs("program.requested").is_empty(), "it switched in the pause");
+    c.ok("set", json!({"path": "player.paused", "value": false}));
+    let t = Instant::now();
+    while c.logs("program.requested").is_empty() {
+        assert!(t.elapsed() < Duration::from_secs(10), "it never tries again: {}", c.state());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(c.logs("program.idle").is_empty());
+}
+
+/// The player crashes while another client's wallpaper loads over a playlist's: the playlist goes on
+/// if that one never comes, and ends as without the crash once it shows.
+#[test]
+fn a_crash_while_another_clients_switch_loads_keeps_the_playlist() {
+    for comes in [false, true] {
+        let Some(sup) = sup_scenes(&[]) else {
+            return;
+        };
+        let items = [prog_clip("sv_a", 10.0), prog_clip("sv_b", 10.0)];
+        let mut c = sup.client();
+        create_program(
+            &mut c,
+            &[&items[0], &items[1]],
+            json!({"mode": "timer", "interval_ms": 3_600_000, "key": "name:A"}),
+        );
+        c.ok("program.play", json!({"id": "prog:main", "index": 0}));
+        wait_state(&mut c, Duration::from_secs(10), |st| program(st, "prog:main")["phase"] == "playing");
+        let mut env = vec![("LIASCAPE_PLAYER_ALLOW_SYNTHETIC_SCENES", "1"), NO_DEADLINE];
+        if !comes {
+            env.push(("LIASCAPE_PLAYER_TEST_PENDING_TIMEOUT_MS", "2500"));
+        }
+        let (mut sup, _) = start_again(sup, c, &["--restore", "--switch-follows", "out:*"], &env);
+        let slow = slow_scene("sup-skipped-other", 60_000);
+        let mut c = sup.client();
+        cut_both(&mut c, json!({"kind": "scene", "path": slow}));
+        sup.wait_snapshot(SNAPSHOT_WAIT, |sn| {
+            let o = &sn["outputs"]["VIRTUAL-1"];
+            sn["sources"][o["content"].as_str().unwrap_or("")]["path"] == slow && o["standby"].is_string()
+        });
+        drop(c);
+        if comes {
+            set_load_ms(&slow, 3_000);
+        }
+        sup.crash(libc::SIGSEGV);
+        let mut c = sup.client();
+        std::thread::sleep(Duration::from_millis(500));
+        let st = c.state();
+        assert_eq!(content(&st, "VIRTUAL-1"), "", "it shows already: proved nothing");
+        assert_eq!(program(&st, "prog:main")["path"], json!(items[0]), "the playlist stopped: {st}");
+        if comes {
+            wait_state(&mut c, Duration::from_secs(20), |st| {
+                st["graph"][content(st, "VIRTUAL-1")]["path"] == slow && program(st, "prog:main")["phase"] == "idle"
+            });
+            continue;
+        }
+        wait_state(&mut c, Duration::from_secs(10), |st| st["graph"][content(st, "VIRTUAL-1")]["path"] == items[0]);
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(c.logs("program.idle").is_empty(), "taken for the other client's");
+        assert_eq!(program(&c.state(), "prog:main")["phase"], "playing");
+        c.ok("program.next", json!({"id": "prog:main"}));
+        wait_state(&mut c, Duration::from_secs(10), |st| st["graph"][content(st, "VIRTUAL-1")]["path"] == items[1]);
+    }
+}

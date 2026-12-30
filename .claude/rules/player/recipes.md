@@ -20,7 +20,8 @@ scene specifics in [scenes.md](scenes.md); the backend's rotation contract in
   pre-Running → abort (A's loop restored without a rewind); Running → commit; Handoff → left to settle.
   Only then capture A.
 - With no A on any requested output, run the request as a cut (`effect_id: null`); an A on any one output
-  keeps the effect. Guards: `effect_from_nothing_is_a_cut`, `effect_stays_with_any_a_and_superseding_from_nothing_stays_a_cut`.
+  keeps the effect, and a restored one that shows before B is ready brings it back (`adopt_a`, unit
+  `an_a_that_shows_while_b_loads_gets_the_effect`). Guards: `effect_from_nothing_is_a_cut`, `effect_stays_with_any_a_and_superseding_from_nothing_stays_a_cut`.
 - A cut ramps out (and swaps at t0 + 30 ms) only an A that `onset::audible` says can be heard; an ended, paused,
   soundless or −96 dB A gets its anticlick set and B shows at t0 (`a_audible`). An A whose audio isn't
   known yet counts as audible. Guards: `cut_from_a_soundless_a_swaps_at_once` (unit and `tests/transition.rs`).
@@ -94,7 +95,17 @@ scene specifics in [scenes.md](scenes.md); the backend's rotation contract in
 - Arm an `on_end` switch only after the current effect's handoff and never while parked: a request during a
   Running effect would commit it early.
 - Failures never spin: back off on `BACKOFF_MS`, mark the path failed, move on; when every item failed,
-  retry at the ladder's pace.
+  retry at the ladder's pace. A restored item given up without a picture is such a failure (`on_source_given_up`), and
+  the old wallpaper that comes back in its place (`Prog::stand_in`) is no other client's switch. Guard:
+  `tests/supervise.rs::a_playlist_goes_on_after_its_first_item_is_lost_in_a_crash`.
+- Neither the ladder nor a broken item's move-on cuts off another client's switch on its way to any of the program's
+  outputs, and a break held for one waits for the program's own `align: now` switch too. Guards:
+  `tests/supervise.rs::a_dead_playlist_item_leaves_a_slow_switch_alone`,
+  `tests/program.rs::a_break_waits_for_a_switch_of_another_output`, `a_held_break_leaves_the_users_own_switch_alone`.
+- A restored program is on its item with a stand-in shown (`ProgramSnap::stand_in`) or with the item standing by behind
+  another client's restored B; only that B's picture idles it. Guards: `tests/supervise.rs`
+  `a_restart_while_the_old_wallpaper_stands_in_keeps_the_playlist`,
+  `a_crash_while_another_clients_switch_loads_keeps_the_playlist`.
 - Parked under `while_parked: rotate`, switch no sooner than `PARKED_MIN_PLAY_MS` after the last commit; only the
   parked wallpaper's own program does, every other one holds. Guard:
   `tests/program.rs::parked_with_two_programs_only_the_parked_owner_rotates`.

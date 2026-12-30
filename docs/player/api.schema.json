@@ -1700,6 +1700,13 @@
             "null"
           ]
         },
+        "standby": {
+          "description": "The restored source it shows if the switch on its way fails (`serve --switch-follows`),\nelse null.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "width": {
           "format": "uint32",
           "minimum": 0,
@@ -1722,6 +1729,7 @@
         "hz",
         "refresh_mhz",
         "pending",
+        "standby",
         "make",
         "model",
         "description",

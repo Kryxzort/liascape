@@ -2346,7 +2346,7 @@ post /apply "{\"path\":\"$C\"}" >/dev/null
 waitfor 20000 shows "$C" && ok "the next switch started the player again: c on screen" || bad "after the player was gone: cur $(basename "$(cur path)"), /player-engine $(curl -sf -m 5 "$U/player-engine" | jq -c '{reason}')"
 SP=$(sup_pid); CP=$(comp_pid)
 sa=$([ -n "$SP" ] && tr '\0' ' ' < "/proc/$SP/cmdline" 2>/dev/null)
-case "$sa" in *"serve --headless --outputs 640x360@60,320x180@60 --clock real --ao null --restore"*) ok "started with the gone supervisor's arguments + --restore" ;; *) bad "the new supervisor ($SP) runs: $sa" ;; esac
+case "$sa" in *"serve --headless --outputs 640x360@60,320x180@60 --clock real --ao null --restore --switch-follows out:*"*) ok "started with the gone supervisor's arguments + --restore, for this switch" ;; *) bad "the new supervisor ($SP) runs: $sa" ;; esac
 stop_now
 
 echo "== Phase 3 Task 10: pause when covered / when the playlist starts again / while no monitor shows it — live on the player, re-applied onto a fresh one"

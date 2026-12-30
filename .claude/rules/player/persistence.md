@@ -43,6 +43,31 @@ restart: `.claude/rules/backend/player-adapter.md`.
   `restore_broken_scene_shows_its_preview`, `restore_pending_dropped_on_error`, `restore_pending_times_out`,
   `restore_pending_outlives_a_refused_switch`, `restore_preview_shows_while_the_worker_restarts`,
   `src/player/tests/supervise.rs` `restore_wait_survives_a_low_vram_hold`.
+- `--switch-follows` skips only the opening of a restored source (`Runtime::skipped`): keep its node, wait and program, so
+  everything else restores as ever. Never retire it before the switch's picture is on its layers, and never leave a layer
+  empty with one standing by: whatever ends the switch opens it at once, and `switch_wait` after the restore it opens beside a
+  switch still loading, as its A. That deadline is the only one, and no switch moves it. Save it as the output's `standby`
+  beside the switch's B. A screen that joins the wait or the switch joins its `conns` (`show_when_ready`, `join_skipped`).
+  Guards: `src/player/tests/supervise.rs` `a_start_for_a_switch_skips_only_the_wallpaper_it_replaces`,
+  `a_failed_switch_brings_the_skipped_wallpaper_back`, `a_timed_out_switch_brings_the_skipped_wallpaper_back`,
+  `a_cancelled_switch_brings_the_skipped_wallpaper_back`, `a_switch_cancelled_mid_effect_brings_the_skipped_wallpaper_back`,
+  `a_replaced_switch_leaves_the_skipped_wallpapers_time_alone`, `a_slow_switch_shows_the_skipped_wallpaper_meanwhile`,
+  `a_fast_switch_never_opens_the_skipped_wallpaper`, `a_dead_skipped_wallpaper_leaves_a_slow_switch_alone`,
+  `a_switch_of_some_screens_brings_the_skipped_wallpaper_back_on_the_others`, `a_refused_switch_opens_the_skipped_wallpaper`,
+  `a_skipped_wallpaper_opens_when_no_switch_comes`, `a_skipped_wallpaper_stands_in_for_a_playlists_broken_item`,
+  `a_resumed_play_opens_the_skipped_wallpaper_where_it_was`, `a_skipped_playlist_keeps_its_resume_point`,
+  `a_crash_while_the_switch_loads_keeps_the_skipped_wallpaper`,
+  `a_screen_that_joins_during_the_wait_gets_the_skipped_wallpaper_too`,
+  `a_screen_plugged_in_during_the_wait_gets_the_skipped_wallpaper_too`.
+- After a crash B's layout is the one set, the standby's is in `Skipped::places`: swap them (`lay_standby`) wherever the one
+  gives way to the other, and capture both (`standby_snap`). Guards: `tests/supervise.rs`
+  `a_crash_brings_the_old_wallpaper_back_in_its_own_place`, `a_crash_shows_the_old_wallpaper_beside_a_slow_one`.
+- One restored wallpaper can show on one screen and stand by on another: register it as skipped (already opened) for the
+  screens that wait, and add to its `conns`, never replace them. Guards: `tests/supervise.rs`
+  `a_crash_shows_the_old_wallpaper_on_the_one_screen_that_waits`,
+  `a_start_for_a_switch_keeps_what_stands_by_on_another_screen`.
+- A test that says a source was never opened needs `--log-level debug` (`source.open`) and another source's opening in the
+  same log (`never_opened`): an empty log proves nothing.
 - Slow every write deterministically in a test with `LIASCAPE_PLAYER_TEST_SNAPSHOT_WRITE_MS`.
 
 ## Outbox (`src/player/src/outbox.rs`)
@@ -59,7 +84,8 @@ restart: `.claude/rules/backend/player-adapter.md`.
 ## Supervisor (`src/player/src/supervise.rs`)
 - `serve` without `--no-supervise` fork+execs `/proc/self/exe serve --supervised …` before any thread, GL context or
   PipeWire connection exists; the supervisor never binds the socket, takes the lock or touches EGL/PipeWire, and logs
-  with `log::append_detached` (one `O_APPEND` write, never rotates). `--session-start` goes to the first child only.
+  with `log::append_detached` (one `O_APPEND` write, never rotates). `--session-start` and `--switch-follows` go to the first
+  child only (`split_first_only`).
 - The child sets `PR_SET_PDEATHSIG(SIGTERM)` then re-checks `getppid()`. Guard
   `src/player/tests/supervise.rs` `supervisor_sigkill_reaps_child_fast`.
 - Keep the two startup failures apart: `ServeError::Startup` (exit 1: lock held, bad socket/state dir) is never

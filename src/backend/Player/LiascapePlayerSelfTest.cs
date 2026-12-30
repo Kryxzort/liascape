@@ -1265,10 +1265,13 @@ public static class LiascapePlayerSelfTest
         // a player that went away comes back with its own arguments + --restore, never as a session start
         var known = new List<string> { "serve", "--headless", "--ao", "null" };
         Want("known args", LiascapePlayerClient.StartArgs(known, sock, true, false, false), "serve --headless --ao null --restore");
+        Want("known args, a switch follows", LiascapePlayerClient.StartArgs(known, sock, true, false, false, "outs:all"), "serve --headless --ao null --restore --switch-follows outs:all");
+        Want("first start, a switch follows", LiascapePlayerClient.StartArgs(null, sock, true, false, false, "outs:all"), "serve");
         Want("known args × restore", LiascapePlayerClient.StartArgs(known, sock, true, true, true), "serve --headless --ao null --restore");
         // the restart plumbing (and a boot's --session-start) never survives into an upgrade's / a restart's arguments
         Want("supervisor argv", LiascapePlayerClient.UserServeArgs(["serve", "--headless", "--restore", "--session-start"]), "serve --headless");
         Want("child argv", LiascapePlayerClient.UserServeArgs(["serve", "--supervised", "--restarted", "3:1", "--ao", "null", "--session-start"]), "serve --ao null");
+        Want("argv of a start for a switch", LiascapePlayerClient.UserServeArgs(["serve", "--headless", "--restore", "--switch-follows", "outs:all", "--ao", "null"]), "serve --headless --ao null");
         Want("not serve", LiascapePlayerClient.UserServeArgs(["ctl", "state"]), "null");
     }
 

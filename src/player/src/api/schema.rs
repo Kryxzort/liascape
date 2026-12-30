@@ -222,6 +222,9 @@ pub struct OutputState {
     pub refresh_mhz: u32,
     /// The restored source its layer shows at its `Ready`, else null.
     pub pending: Option<String>,
+    /// The restored source it shows if the switch on its way fails (`serve --switch-follows`),
+    /// else null.
+    pub standby: Option<String>,
     /// The compositor's identity of the screen (wl_output geometry / name / description).
     pub make: String,
     pub model: String,
@@ -996,10 +999,10 @@ mod tests {
             ("get", &["get"], &[]),
             ("animate", &["animate"], &[]),
             ("cancel", &["cancel"], &[]),
-            ("program.play", &["program_verb", "play_layout"], &[]),
-            ("program.next", &["program_verb"], &["from"]),
-            ("program.prev", &["program_verb"], &["from"]),
-            ("program.random", &["program_verb"], &["from"]),
+            ("program.play", &["run_program_verb", "play_layout"], &[]),
+            ("program.next", &["run_program_verb"], &["from"]),
+            ("program.prev", &["run_program_verb"], &["from"]),
+            ("program.random", &["run_program_verb"], &["from"]),
             ("program.rekey", &["program_rekey"], &[]),
             ("scene.prewarm", &["scene_prewarm"], &[]),
             ("automute.release", &["automute_release"], &[]),

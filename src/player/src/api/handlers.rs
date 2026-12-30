@@ -326,6 +326,10 @@ fn state(rt: &mut Runtime, _: u64, _: &Value) -> Result<Value, ApiError> {
         .map(|o| OutputState {
             // `pending`: the restored source its layer shows at its `Ready` (else null).
             pending: rt.pending_on(&o.name).map(str::to_string),
+            standby: rt
+                .standby_on(&o.name)
+                .filter(|id| rt.pending_on(&o.name) != Some(*id))
+                .map(str::to_string),
             group: rt
                 .graph
                 .get(&PropPath(format!("out:{}.group", o.name)))
@@ -783,6 +787,12 @@ fn animate(rt: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiError> {
 // ---------------------------------------------------------------- recipes
 
 fn transition(rt: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiError> {
+    let res = start_transition(rt, args);
+    rt.switch_answered();
+    res
+}
+
+fn start_transition(rt: &mut Runtime, args: &Value) -> Result<Value, ApiError> {
     let mut req: TransitionReq = serde_json::from_value(args.clone()).map_err(|e| {
         bad_request(format!(
             "transition args: {e} (fields: outputs, to, effect_id?, params?, duration_ms?, \
@@ -841,6 +851,12 @@ fn cancel(rt: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiError> {
 /// `program.<verb> {id, index?}` — a thin recipe over `transition`: the program picks the
 /// item and the effect, the transition recipe switches.
 fn program_verb(rt: &mut Runtime, verb: &str, args: &Value) -> Result<Value, ApiError> {
+    let res = run_program_verb(rt, verb, args);
+    rt.switch_answered();
+    res
+}
+
+fn run_program_verb(rt: &mut Runtime, verb: &str, args: &Value) -> Result<Value, ApiError> {
     let id = arg_str(args, "id")?.to_string();
     let index = match opt_f64(args, "index")? {
         Some(i) if i < 0.0 || i.fract() != 0.0 => {

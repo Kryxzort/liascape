@@ -1523,6 +1523,78 @@ fn wait_real(
     }
 }
 
+/// Real clock: `prog:main` on both screens plays a scene that breaks (item 0; 1 and 2 are pictures)
+/// while another client's switch of `outputs` loads for long. → the player, its client, the items
+/// and that switch's corr, once the scene is broken.
+fn broken_behind_another_switch(tag: &str, outputs: &str) -> Option<(Serve, Client, [String; 3], Value)> {
+    let srv = Serve::start_clock(&[("LIASCAPE_PLAYER_ALLOW_SYNTHETIC_SCENES", "1")], "real")?;
+    let mut c = srv.client();
+    let scene = |name: &str, spec: SyntheticSpec| {
+        s(&common::synthetic_scene(&format!("prog-{tag}-{name}"), &spec)).to_string()
+    };
+    let bad = scene("bad", SyntheticSpec { crash_after_ms: Some(300), ..Default::default() });
+    let slow = scene("slow", SyntheticSpec { load_ms: 60_000, load_busy: true, ..Default::default() });
+    let items = [bad, png(&format!("{tag}_a"), [0, 255, 0]), png(&format!("{tag}_b"), [0, 0, 255])];
+    scene_program(
+        &mut c,
+        &[(&items[0], true), (&items[1], false), (&items[2], false)],
+        json!({"mode": "timer", "interval_ms": 3_600_000}),
+    );
+    verb(&mut c, "play", json!({"index": 0}));
+    wait_real(&mut c, Duration::from_secs(10), "the scene", |c| !currents(c).is_empty());
+    let to = json!({"kind": "scene", "path": slow});
+    let r = c.ok("transition", json!({"outputs": outputs, "to": to, "effect_id": null, "align": "now"}));
+    assert_eq!(prog(&mut c)["broken"], json!([]), "broken before the other switch: proved nothing");
+    wait_real(&mut c, Duration::from_secs(30), "the scene breaks", |c| {
+        prog(c)["broken"] == json!([items[0]])
+    });
+    Some((srv, c, items, r["corr"].clone()))
+}
+
+/// The playing scene broke while another client's switch was loading, so the program waits; what the
+/// user then asks it for is what comes, not the item after the broken one.
+#[test]
+fn a_held_break_leaves_the_users_own_switch_alone() {
+    let Some((_srv, mut c, items, _)) = broken_behind_another_switch("held", "out:*") else { return };
+    let spec = SyntheticSpec { load_ms: 1500, load_busy: true, ..Default::default() };
+    let asked = s(&common::synthetic_scene("prog-held-asked", &spec)).to_string();
+    let mut all: Vec<Value> = items.iter().map(|i| json!({"path": i})).collect();
+    all[0]["props"] = json!({"kind": "scene"});
+    all.push(json!({"path": asked, "props": {"kind": "scene"}}));
+    c.ok("set", json!({"path": "prog:main.items", "value": all}));
+    assert_eq!(currents(&c).len(), 1, "it moved on already: {:?}", currents(&c));
+    verb(&mut c, "play", json!({"index": 3}));
+    wait_real(&mut c, Duration::from_secs(10), "a switch", |c| currents(c).len() > 1);
+    assert_eq!(currents(&c)[1]["path"], json!(asked), "{:?}", currents(&c));
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_millis(500) {
+        c.ok("state", json!({}));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(currents(&c).len(), 2, "the break came after it: {:?}", currents(&c));
+}
+
+/// The same on a program of two screens with the other client's switch on the second only: the
+/// program's next item would go onto both, so it waits for that switch too, and moves on after it.
+#[test]
+fn a_break_waits_for_a_switch_of_another_output() {
+    let Some((_srv, mut c, items, corr)) = broken_behind_another_switch("second", "out:VIRTUAL-2") else {
+        return;
+    };
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_secs(1) {
+        c.ok("state", json!({}));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let cancelled = c.named("transition.cancelled");
+    assert!(cancelled.iter().all(|e| e["corr"] != corr), "cut off: {cancelled:?}");
+    assert_eq!(currents(&c).len(), 1, "{:?}", currents(&c));
+    c.ok("cancel", json!({"corr": corr}));
+    wait_real(&mut c, Duration::from_secs(5), "the program moves on", |c| currents(c).len() > 1);
+    let next = &currents(&c)[1];
+    assert_eq!((&next["path"], &next["reason"]), (&json!(items[1]), &json!("broken")));
+}
+
 #[test]
 fn vram_stopped_scene_advances_without_broken_flag() {
     let file =

@@ -624,6 +624,11 @@ impl Graph {
         self.pending_show = by_connector;
     }
 
+    /// The source `connector`'s main layer waits for ([`Graph::set_pending_show`]).
+    pub fn waited_for(&self, connector: &str) -> Option<&str> {
+        self.pending_show.get(connector).map(String::as_str)
+    }
+
     /// Writes an **observed** value (what a live source reports: `ready`, `duration`,
     /// `time_pos`, `width`, `height`, and `paused` as mpv reports it — mirrored by
     /// `sources::SourceHost::update`). Same resolution and type/range validation as

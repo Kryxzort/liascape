@@ -51,6 +51,33 @@ What the player shows, so a restarted player comes back with the same wallpaper 
   retires the source, as does a wait past `READY_TIMEOUT` (`LOADING_READY_TIMEOUT` while the scene reports its
   load). A hold (low VRAM, covered) keeps sources from loading, so its time doesn't count. Logged as
   `snapshot.pending_shown` / `_dropped` / `_failed` / `_timeout`.
+- **A start for a switch** (`serve --restore --switch-follows <outputs>`, the backend's cold Play). Opening the restored
+  wallpaper beside the switch's own costs that one's first frame over 100 ms, for a picture nobody sees. So the
+  sources only the named outputs wait for are restored whole (node, wait, program, volume, pause) but not opened
+  (`Runtime::skipped`, `SourceHost::set_unopened`); one that another output waits for too opens as ever. A switch that
+  takes the layer leaves the source standing by (`state`'s `outputs[].standby`) until the switch's picture is on every
+  layer it was on; then it goes. A screen that joins the wait or the switch meanwhile (regrouped, plugged in) gets it too.
+  Until then:
+  - **1 s after the restore** (`switch_wait`, counted once: no request, no newer switch moves it) it opens for every layer
+    still empty, whatever the reason: no switch came (the backend died), a scene loads, a disk is slow. Beside a switch
+    it waits for its picture like any restored source, then shows as that switch's A (`Transitions::adopt_a`): the switch
+    goes on from it with the effect asked for, though its `transition.scheduled` said a cut. If the switch's B is ready
+    first the source never shows (`may_show_a`). One that can't open is given up; the switch doesn't notice.
+  - **At once** (`tick_skipped`) where a switch ends with nothing on the layer (its file won't open, it is cancelled, a
+    newer one covers only other outputs), and where a request leaves the layer waiting (`switch_answered`: a refused
+    one, a Play that resumes the restored playlist, an `align: end` switch). A program's failed item leaves it on screen
+    until the next one.
+
+  While the switch is on its way the snapshot holds its B as `content` and the skipped source as `standby`, so a crash then
+  restores both, each in its own `span` and `fit` (`standby_layout`, `Skipped::places`): B, and the old wallpaper where B
+  never shows or, after the same second, until it does (`show_beside`; B waits on behind its picture). A playlist whose
+  item B was doesn't take the old one for another client's switch: it goes on to its next item, after another restart too
+  (`ProgramSnap::stand_in`). If B was another client's, the playlist is on its own item, the one standing by, until B
+  shows. Its position is the saved one until it opens, in the snapshot
+  and in its playlist's resume point. Logged as `snapshot.skipped` / `_opened {why}` / `_back`. Ruled out: starting
+  without `--restore`, or leaving the wallpaper out of the restore. The other screens, volumes, playlist and pause would
+  go with it, and a Play whose file won't open would leave an empty desktop. A Resume-mode Play starts without the flag:
+  its item is as a rule the restored wallpaper itself, which then opens at once.
 - **Audio on restore.** A restored playing video starts at `gain.anticlick` −96 with a not-yet-started ramp to
   0 dB (corr `restore-fade`), re-added from now once it is `Ready` and its audio flows. Until then `target_of`
   reports 0 dB, so a transition starting meanwhile records where it is heading; a recipe's own anticlick ramp
@@ -97,7 +124,8 @@ sets its comm back to `liascape-player`.
 - **Crashes** — a signal, a panic (101), `EXIT_RUNTIME` (3) or any other code — restart at once with `--restore`.
   Budget: 5 restarts per sliding 60 s; the 6th gives up with exit 4. From the 4th restart in the window the child
   starts without `--restore`, so a snapshot that crashes the player at startup can't take supervision down.
-  `--session-start` goes to the first child only: a restart is a recovery, never a playlist start.
+  `--session-start` and `--switch-follows` go to the first child only (`split_first_only`): a restart is a recovery,
+  never a playlist start, and no switch is about to replace what it restores.
 - **The restarted child logs `supervisor.restart {signal|code, count, total, since_ms, prev_pid, restore}` first**
   and repeats it in `hello.restart`: a reconnecting client can't receive an event logged before it subscribed.
 - **Stop.** SIGTERM/SIGINT are forwarded; after `STOP_WAIT` (10 s) the child is SIGKILLed; the supervisor exits

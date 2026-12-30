@@ -357,6 +357,27 @@ pub fn child_args(
     a
 }
 
+/// The `serve` options `args` split into every child's (without `--restore`, which the supervisor
+/// decides per child) and the first child's only: `--session-start` and `--switch-follows <outputs>`
+/// say what the caller does right after this start, and a restart is a recovery (no playlist starts
+/// over, no switch is about to replace what it restores).
+pub fn split_first_only(args: &[String]) -> (Vec<String>, Vec<String>) {
+    let (mut every, mut first) = (Vec::new(), Vec::new());
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--restore" => {}
+            "--session-start" => first.push(a.clone()),
+            "--switch-follows" => {
+                first.push(a.clone());
+                first.extend(it.next().cloned());
+            }
+            _ => every.push(a.clone()),
+        }
+    }
+    (every, first)
+}
+
 struct Sup {
     started: Instant,
     state_dir: PathBuf,
@@ -482,13 +503,12 @@ fn status_code(st: ExitStatus) -> u8 {
 }
 
 /// Run the supervisor (module doc) until supervision ends; returns the process exit code.
-/// `user_args`: the `serve` options without `--restore`/`--session-start`; `restore`: pass
-/// `--restore` to the first child too; `session_start`: pass `--session-start` to the first
-/// child only (a restart is a recovery, never a playlist start — `docs/player/modules/programs.md`).
+/// `user_args` and `first_only`: the `serve` options as [`split_first_only`] parts them; `restore`:
+/// pass `--restore` to the first child too.
 pub fn run(
     user_args: Vec<String>,
     restore: bool,
-    session_start: bool,
+    first_only: Vec<String>,
     state_dir: &Path,
 ) -> ExitCode {
     let set = block_signals();
@@ -507,8 +527,8 @@ pub fn run(
     let mut compositor_delay = COMPOSITOR_WAIT_INITIAL_DELAY;
     loop {
         let mut args = child_args(&user_args, restore, restart.as_ref());
-        if session_start && restart.is_none() {
-            args.push("--session-start".into());
+        if restart.is_none() {
+            args.extend(first_only.iter().cloned());
         }
         let started = Instant::now();
         let mut child = match sup.spawn(&args) {
@@ -733,6 +753,16 @@ mod tests {
         assert_eq!(f["signal"], 11);
         assert_eq!(f["count"], 2);
         assert!((f["since_ms"].as_f64().unwrap() - 40.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn what_a_start_is_for_goes_to_the_first_child_only() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let (every, first) = split_first_only(&v(&[
+            "--headless", "--restore", "--switch-follows", "outs:all", "--ao", "null", "--session-start",
+        ]));
+        assert_eq!(every, v(&["--headless", "--ao", "null"]));
+        assert_eq!(first, v(&["--switch-follows", "outs:all", "--session-start"]));
     }
 
     #[test]

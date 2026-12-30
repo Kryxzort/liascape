@@ -3,7 +3,8 @@
 //! ```text
 //! liascape-player --version
 //! liascape-player serve [--clock real|stepped] [--ao <mpv ao>] [--socket <path>]
-//!                 [--log-level error|warn|info|debug|trace] [--restore [--session-start]] [--debug]
+//!                 [--log-level error|warn|info|debug|trace] [--restore [--session-start]
+//!                 [--switch-follows <outputs>]] [--debug]
 //!                 [--no-supervise] [--render-worker on|off]          (Wayland outputs)
 //! liascape-player serve --headless [--outputs 1920x1080@60[,…]] [--redraw-policy content|every_tick]
 //!                 [same options]
@@ -21,8 +22,9 @@
 //! restores `<state>/snapshot.json` (`docs/player/modules/persistence.md`); `--session-start` with it marks a session
 //! start (boot / `liascape restore`): each restored program starts per its `start_mode`
 //! (`docs/player/modules/programs.md` § Playlist start and resume points) — the supervisor gives it to its first child only, never
-//! to a restart. Exit codes: 0 clean, 1 refused at
-//! startup (never retried — e.g. already running), 2 usage, 3 compositor connection lost
+//! to a restart. `--switch-follows <outputs>` (`out:*`, `outs:<group>`) says the caller switches those outputs at
+//! once: what they showed is restored but not opened, unless that switch fails or shows nothing within a second;
+//! the first child's too. Exit codes: 0 clean, 1 refused at startup (never retried — e.g. already running), 2 usage, 3 compositor connection lost
 //! mid-run (restarted when supervised), 4 the supervisor gave up (5 real crashes in 60 s,
 //! or the compositor/EGL never became available), 5 compositor/EGL not available *yet*
 //! (retried with backoff when supervised, `docs/player/modules/persistence.md` § Supervisor).
@@ -37,7 +39,8 @@ use liascape_player::supervise::{self, RestartInfo};
 const SERVE_USAGE: &str = "usage: liascape-player serve [--headless [--outputs WxH@HZ[,…]] \
                            [--redraw-policy content|every_tick]] [--clock real|stepped] \
                            [--ao <mpv ao>] [--socket <path>] \
-                           [--log-level error|warn|info|debug|trace] [--restore [--session-start]] \
+                           [--log-level error|warn|info|debug|trace] [--restore [--session-start] \
+                           [--switch-follows <outputs>]] \
                            [--no-supervise] [--debug] [--render-worker on|off]";
 
 fn serve_main(args: &[String]) -> ExitCode {
@@ -50,6 +53,7 @@ fn serve_main(args: &[String]) -> ExitCode {
     let mut level = Level::Info;
     let mut restore = false;
     let mut session_start = false;
+    let mut switch_follows = None;
     let mut no_supervise = false;
     let mut supervised = false;
     let mut restarted = None;
@@ -80,6 +84,7 @@ fn serve_main(args: &[String]) -> ExitCode {
                 "--ao" => ao = Some(val("--ao")?),
                 "--restore" => restore = true,
                 "--session-start" => session_start = true,
+                "--switch-follows" => switch_follows = Some(val("--switch-follows")?),
                 "--no-supervise" => no_supervise = true,
                 "--supervised" => supervised = true,
                 "--restarted" => restarted = Some(RestartInfo::parse(&val("--restarted")?)?),
@@ -148,15 +153,11 @@ fn serve_main(args: &[String]) -> ExitCode {
     if !no_supervise && !supervised {
         // The supervisor: nothing but fork + exec + wait from here on (no thread, no EGL,
         // no PipeWire, no socket).
-        let child: Vec<String> = args
-            .iter()
-            .filter(|a| *a != "--restore" && *a != "--session-start")
-            .cloned()
-            .collect();
+        let (child, first) = supervise::split_first_only(args);
         return supervise::run(
             child,
             restore,
-            session_start,
+            first,
             &liascape_player::paths::state_dir(),
         );
     }
@@ -179,6 +180,7 @@ fn serve_main(args: &[String]) -> ExitCode {
         wayland: !headless,
         restore,
         session_start,
+        switch_follows,
         supervised: supervised.then(|| Supervised {
             pid: unsafe { libc::getppid() } as u32,
             restart: restarted,

@@ -33,14 +33,13 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        --from single|playlist|cold`, `scripts/test-settings-latency.sh`): the bar rings the new item ~310 ms after the press
        from a single wallpaper, ~455–620 ms from a playing playlist and ~740 ms from a stopped player. Left:
        - The owner's own window, playlist and monitors: how it feels.
-       - The cold Play's two costs, each a design call. The player's start takes ~235–290 ms from the spawn to its first
-         answer: two execs of the binary (~55 ms), EGL (~100 ms) and the render worker's three lanes one after another
-         (~107 ms). The wallpaper it restores opens beside the Play's item and is thrown away at the switch: that item's
-         first frame comes 135 ms after the switch with nothing restored, 250 ms with it. Options: a `serve` flag that
-         restores the state but not the shown wallpaper, passed when a switch follows (a Resume-mode Play of the same
-         Decided (owner, 2026-12-20): the player's render lanes stay as they are, neither started in the background nor
-         after the first wallpaper shows.
-         the background.
+       - A cold Play opens the wallpaper it replaces only when its own item isn't on screen 1 s after the player's start
+         (`serve --switch-follows`). Measure it again as above: the item's first frame came 250 ms after the switch with
+         that wallpaper opening beside it, 135 ms with nothing restored. And what a slow scene's load loses to the old
+         wallpaper opening beside it at that second.
+       - The rest of a cold Play is the player's start, ~235–290 ms from the spawn to its first answer: two execs of the
+         binary (~55 ms), EGL (~100 ms) and the render worker's three lanes one after another (~107 ms). Decided (owner,
+         2026-12-20): the lanes stay as they are, neither started in the background nor after the first wallpaper shows.
        - A real scene's load is item 1.
 56. [ ] probe-intro's logo timing cells `look:theme`, `look:waitToggles` and `intro:reduced` fail together in a whole
        run of probe-intro on 2 jobs with a hot SSD: the UI shows through 986 ms after the logo starts (want <= 600),
