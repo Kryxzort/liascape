@@ -31,10 +31,11 @@ pub mod cursor_session;
 pub mod hypr;
 pub mod mpris;
 pub mod sway;
+pub mod wait;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -44,6 +45,7 @@ use crate::graph::{NodeKind, PropValue};
 use crate::log::{self, Level};
 use crate::runtime::Runtime;
 use covered::{CoverHold, CoverMap, CoverState, HoldEdge};
+use wait::Stop;
 
 /// How many hold decisions the `cover` probe keeps.
 const DECISIONS: usize = 16;
@@ -189,7 +191,7 @@ pub struct CoverRt {
     /// `hyprland` | `sway` | `wlr-foreign-toplevel` | `headless` | `unavailable`.
     pub source: &'static str,
     feed: Option<Feed>,
-    stop: Option<Arc<AtomicBool>>,
+    stop: Option<Arc<Stop>>,
     seen_version: u64,
     /// The source's status as last logged: `None` = no reading yet.
     pub ok: Option<bool>,
@@ -210,7 +212,7 @@ pub struct CoverRt {
 impl Drop for CoverRt {
     fn drop(&mut self) {
         if let Some(s) = &self.stop {
-            s.store(true, Ordering::Relaxed);
+            s.stop();
         }
     }
 }
@@ -242,11 +244,12 @@ impl CoverRt {
         let thread =
             |c: &mut CoverRt,
              name: &'static str,
-             spawn: &dyn Fn(Feed, Arc<AtomicBool>) -> std::io::Result<()>| {
+             spawn: &dyn Fn(Feed, Arc<Stop>) -> std::io::Result<()>| {
                 let feed = Feed::default();
-                let stop = Arc::new(AtomicBool::new(false));
-                match spawn(feed.clone(), stop.clone()) {
-                    Ok(()) => {
+                let started =
+                    Stop::new().and_then(|stop| spawn(feed.clone(), stop.clone()).map(|()| stop));
+                match started {
+                    Ok(stop) => {
                         c.source = name;
                         c.feed = Some(feed);
                         c.stop = Some(stop);
@@ -698,6 +701,18 @@ mod tests {
             c.health(),
             json!({"ok": true, "reason": null, "source": "headless"})
         );
+    }
+
+    /// Dropping the runtime's side ends the source's thread, which then lets go of the feed.
+    #[test]
+    fn dropping_the_cover_ends_its_thread() {
+        let c = CoverRt::start(Choice::Sway("/nonexistent/sway.sock".into()), Err("".into()));
+        let feed = c.feed.as_ref().expect("the thread started");
+        wait::tests::wait_for("the failure", || feed.status().0 == Some(false));
+        let feed = Arc::downgrade(&feed.0);
+        assert!(feed.strong_count() > 1, "the thread holds it too");
+        drop(c);
+        wait::tests::wait_for("the thread's end", || feed.strong_count() == 0);
     }
 
     #[test]

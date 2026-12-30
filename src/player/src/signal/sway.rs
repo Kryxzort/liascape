@@ -2,22 +2,24 @@
 //! (`lia-cover`) subscribes to `window`/`workspace`/`output` events on one connection and, on
 //! each (coalesced), reads `GET_TREE` on a second one and publishes [`covered::sway_cover`] of
 //! it. Sway's `visible` is a real on-screen flag (unlike Hyprland's). Read-only. Not running on
-//! the owner's machine: tested against a fake socket only.
+//! the owner's machine: tested against a fake socket only. Idle, the thread sleeps until an event, a
+//! due query or the stop ([`Stop::wait`]; guard: `a_window_event_rereads_the_tree`).
 //!
 //! Wire format: `"i3-ipc"`, payload length (u32, native endian), type (u32), payload. Events
 //! carry the high bit in their type.
 
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
+use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
 use super::Feed;
 use super::covered::{self, CoverMap};
+use super::wait::Stop;
 
 const MAGIC: &[u8; 6] = b"i3-ipc";
 pub const SUBSCRIBE: u32 = 2;
@@ -26,7 +28,6 @@ pub const GET_TREE: u32 = 4;
 pub const EVENT_SHUTDOWN: u32 = 0x8000_0006;
 const COALESCE: Duration = Duration::from_millis(30);
 const RETRY: Duration = Duration::from_secs(2);
-const POLL: Duration = Duration::from_millis(100);
 const QUERY_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub fn frame(ty: u32, payload: &[u8]) -> Vec<u8> {
@@ -86,24 +87,23 @@ pub fn query(s: &mut UnixStream) -> Result<CoverMap, String> {
     Ok(covered::sway_cover(&tree))
 }
 
-pub fn spawn(sock: PathBuf, feed: Feed, stop: Arc<AtomicBool>) -> std::io::Result<()> {
+pub fn spawn(sock: PathBuf, feed: Feed, stop: Arc<Stop>) -> std::io::Result<()> {
     std::thread::Builder::new()
         .name("lia-cover".into())
-        .spawn(move || {
-            while !stop.load(Ordering::Relaxed) {
-                if let Err(e) = session(&sock, &feed, &stop) {
-                    feed.fail(e);
-                    let end = Instant::now() + RETRY;
-                    while !stop.load(Ordering::Relaxed) && Instant::now() < end {
-                        std::thread::sleep(POLL);
-                    }
-                }
-            }
-        })
+        .spawn(move || run(&sock, &feed, &stop))
         .map(|_| ())
 }
 
-fn session(sock: &Path, feed: &Feed, stop: &AtomicBool) -> Result<(), String> {
+fn run(sock: &Path, feed: &Feed, stop: &Stop) {
+    while !stop.stopped() {
+        if let Err(e) = session(sock, feed, stop) {
+            feed.fail(e);
+            stop.pause(RETRY);
+        }
+    }
+}
+
+fn session(sock: &Path, feed: &Feed, stop: &Stop) -> Result<(), String> {
     let conn = || UnixStream::connect(sock).map_err(|e| format!("{}: {e}", sock.display()));
     let mut req = conn()?;
     let mut ev = conn()?;
@@ -118,17 +118,20 @@ fn session(sock: &Path, feed: &Feed, stop: &AtomicBool) -> Result<(), String> {
             String::from_utf8_lossy(&ok)
         ));
     }
-    ev.set_read_timeout(Some(POLL)).ok();
     let mut due = Some(Instant::now());
     let mut buf = Vec::new();
     let mut chunk = [0u8; 65536];
     loop {
-        if stop.load(Ordering::Relaxed) {
+        if stop.stopped() {
             return Ok(());
         }
         if due.is_some_and(|d| Instant::now() >= d) {
             due = None;
             feed.publish(query(&mut req)?);
+        }
+        let ready = stop.wait(Some(ev.as_fd()), due);
+        if !ready.map_err(|e| format!("$SWAYSOCK: {e}"))? {
+            continue;
         }
         match ev.read(&mut chunk) {
             Ok(0) => return Err("sway closed the IPC socket".into()),
@@ -144,11 +147,7 @@ fn session(sock: &Path, feed: &Feed, stop: &AtomicBool) -> Result<(), String> {
                     }
                 }
             }
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) => {}
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
             Err(e) => return Err(format!("$SWAYSOCK: {e}")),
         }
     }
@@ -156,6 +155,7 @@ fn session(sock: &Path, feed: &Feed, stop: &AtomicBool) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::wait::tests::{Watched, wait_for as wait};
     use super::*;
     use std::os::unix::net::UnixListener;
     use std::sync::Mutex;
@@ -227,27 +227,44 @@ mod tests {
             }
         });
         let feed = Feed::default();
-        let stop = Arc::new(AtomicBool::new(false));
-        spawn(sock, feed.clone(), stop.clone()).unwrap();
-        let wait = |what: &str, f: &dyn Fn() -> bool| {
-            let t = Instant::now();
-            while !f() {
-                assert!(t.elapsed() < Duration::from_secs(5), "timed out: {what}");
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        };
-        wait("the first tree", &|| feed.status().0 == Some(true));
+        let stop = Stop::new().unwrap();
+        let (f, s) = (feed.clone(), stop.clone());
+        let thread = Watched::spawn(move || run(&sock, &f, &s));
+        wait("the first tree", || feed.status().0 == Some(true));
         assert_eq!(feed.peek()["DP-1"].state, covered::CoverState::None);
-        wait("subscribed", &|| !subs.lock().unwrap().is_empty());
+        wait("subscribed", || !subs.lock().unwrap().is_empty());
+        thread.assert_idle();
         *state.lock().unwrap() = tree(1);
         for s in subs.lock().unwrap().iter_mut() {
             s.write_all(&frame(0x8000_0003, br#"{"change":"fullscreen_mode"}"#))
                 .unwrap();
         }
-        wait("the cover", &|| {
+        wait("the cover", || {
             feed.peek()["DP-1"].state == covered::CoverState::Fullscreen
         });
         assert_eq!(feed.peek()["DP-1"].pid, Some(77));
-        stop.store(true, Ordering::Relaxed);
+        let window = |change: &str| {
+            let event = format!(r#"{{"change":"{change}","container":{{"name":"new"}}}}"#);
+            for s in subs.lock().unwrap().iter_mut() {
+                s.write_all(&frame(0x8000_0003, event.as_bytes())).unwrap();
+            }
+        };
+        let seen = feed.counts().0;
+        window("title");
+        wait("the title event", || feed.counts().0 > seen);
+        wait("the reading after it", || feed.counts().1 == 3);
+        window("new");
+        wait("the reading after it", || feed.counts().1 == 4);
+        thread.assert_idle();
+
+        // Sway goes and is back
+        for s in subs.lock().unwrap().drain(..) {
+            s.shutdown(std::net::Shutdown::Both).unwrap();
+        }
+        wait("the failure", || feed.status().0 == Some(false));
+        wait("the new subscription", || !subs.lock().unwrap().is_empty());
+        wait("a reading", || feed.status().0 == Some(true));
+        stop.stop();
+        thread.assert_ends();
     }
 }

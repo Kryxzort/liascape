@@ -15,25 +15,27 @@
 //! - **The socket dir:** `$XDG_RUNTIME_DIR/hypr/<sig>/`, else `/run/user/<uid>/hypr/<sig>/`
 //!   (a player run with a private `XDG_RUNTIME_DIR` still finds the session's), else
 //!   `/tmp/hypr/<sig>/` (Hyprland < 0.40). Re-resolved on every reconnect.
+//! - **Idle:** the thread sleeps until an event, a due query or the stop ([`Stop::wait`]). Guards:
+//!   `an_idle_connection_never_wakes_the_thread`, `tests/api.rs::cover_from_a_fake_hyprland`.
 //! - **Failure:** no socket / a dead connection → the feed reports `ok: false` with the reason
 //!   and no cover (never a false pause); it retries every [`RETRY`].
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{ErrorKind, Read, Write};
+use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
 use super::Feed;
 use super::covered::{self, CoverMap};
+use super::wait::Stop;
 
 const COALESCE: Duration = Duration::from_millis(30);
 const CONFIRM: Duration = Duration::from_millis(300);
 const RETRY: Duration = Duration::from_secs(2);
-const POLL: Duration = Duration::from_millis(100);
 const QUERY_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// socket2 events that can change which window is on screen, or how.
@@ -151,28 +153,21 @@ pub fn query(dir: &Path) -> Result<CoverMap, String> {
     Ok(covered::hypr_cover(&m, &c))
 }
 
-/// Start the source on its own thread. `stop` ends it (checked every [`POLL`]).
-pub fn spawn(dirs: Vec<PathBuf>, feed: Feed, stop: Arc<AtomicBool>) -> std::io::Result<()> {
+/// Start the source on its own thread. `stop` ends it.
+pub fn spawn(dirs: Vec<PathBuf>, feed: Feed, stop: Arc<Stop>) -> std::io::Result<()> {
     std::thread::Builder::new()
         .name("lia-cover".into())
         .spawn(move || run(&dirs, &feed, &stop))
         .map(|_| ())
 }
 
-fn sleep_unless(stop: &AtomicBool, d: Duration) {
-    let end = Instant::now() + d;
-    while !stop.load(Ordering::Relaxed) && Instant::now() < end {
-        std::thread::sleep(POLL.min(end.saturating_duration_since(Instant::now())));
-    }
-}
-
-fn run(dirs: &[PathBuf], feed: &Feed, stop: &AtomicBool) {
-    while !stop.load(Ordering::Relaxed) {
+fn run(dirs: &[PathBuf], feed: &Feed, stop: &Stop) {
+    while !stop.stopped() {
         let dir = match pick(dirs) {
             Ok(d) => d.to_path_buf(),
             Err(e) => {
                 feed.fail(e);
-                sleep_unless(stop, RETRY);
+                stop.pause(RETRY);
                 continue;
             }
         };
@@ -181,28 +176,41 @@ fn run(dirs: &[PathBuf], feed: &Feed, stop: &AtomicBool) {
             Ok(s) => s,
             Err(e) => {
                 feed.fail(format!("{}: {e}", sock.display()));
-                sleep_unless(stop, RETRY);
+                stop.pause(RETRY);
                 continue;
             }
         };
-        let _ = s.set_read_timeout(Some(POLL));
         if let Err(e) = listen(&dir, s, feed, stop) {
             feed.fail(e);
-            sleep_unless(stop, RETRY);
+            stop.pause(RETRY);
         }
     }
 }
 
+/// Take every complete line off the front of `buf`. Lossy: a title need not be UTF-8.
+fn take_lines(buf: &mut Vec<u8>) -> Vec<String> {
+    let Some(end) = buf.iter().rposition(|b| *b == b'\n') else {
+        return Vec::new();
+    };
+    let rest = buf.split_off(end + 1);
+    let whole = std::mem::replace(buf, rest);
+    String::from_utf8_lossy(&whole)
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
 /// One socket2 connection: query at once, then on each relevant event (coalesced + confirmed).
 /// Returns why the connection ended.
-fn listen(dir: &Path, s: UnixStream, feed: &Feed, stop: &AtomicBool) -> Result<(), String> {
-    let mut rd = BufReader::new(s);
+fn listen(dir: &Path, mut s: UnixStream, feed: &Feed, stop: &Stop) -> Result<(), String> {
+    let gone = |e: std::io::Error| format!(".socket2.sock: {e}");
     let mut due: Option<Instant> = Some(Instant::now());
     let mut confirm: Option<Instant> = None;
-    let mut line = String::new();
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
     let mut rel = Relevance::default();
     loop {
-        if stop.load(Ordering::Relaxed) {
+        if stop.stopped() {
             return Ok(());
         }
         let now = Instant::now();
@@ -218,28 +226,29 @@ fn listen(dir: &Path, s: UnixStream, feed: &Feed, stop: &AtomicBool) -> Result<(
                 Err(e) => feed.fail(e),
             }
         }
-        match rd.read_line(&mut line) {
+        let next = [due, confirm].into_iter().flatten().min();
+        if !stop.wait(Some(s.as_fd()), next).map_err(gone)? {
+            continue;
+        }
+        match s.read(&mut chunk) {
             Ok(0) => return Err("Hyprland closed .socket2.sock".into()),
-            Ok(_) if line.ends_with('\n') => {
-                feed.count_event();
-                if rel.check(line.trim_end()) && due.is_none() {
-                    due = Some(Instant::now() + COALESCE);
-                }
-                line.clear();
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => return Err(gone(e)),
+        }
+        // Every complete line now: the socket won't be readable again for one left in `buf`
+        for line in take_lines(&mut buf) {
+            feed.count_event();
+            if rel.check(&line) && due.is_none() {
+                due = Some(Instant::now() + COALESCE);
             }
-            Ok(_) => {}
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) => {}
-            Err(e) => return Err(format!(".socket2.sock: {e}")),
         }
     }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use super::super::wait::tests::{Watched, wait_for as wait};
     use super::*;
     use std::os::unix::net::UnixListener;
     use std::sync::Mutex;
@@ -300,9 +309,21 @@ pub(crate) mod tests {
         }
 
         pub(crate) fn emit(&self, line: &str) {
+            self.send(format!("{line}\n").as_bytes());
+        }
+
+        fn send(&self, bytes: &[u8]) {
             for c in self.clients2.lock().unwrap().iter_mut() {
-                let _ = c.write_all(format!("{line}\n").as_bytes());
+                let _ = c.write_all(bytes);
             }
+        }
+
+        fn hang_up(&self) {
+            self.clients2.lock().unwrap().clear();
+        }
+
+        fn queries(&self) -> usize {
+            self.requests.lock().unwrap().len()
         }
 
         pub(crate) fn connected(&self) -> usize {
@@ -314,17 +335,6 @@ pub(crate) mod tests {
         let d = std::env::temp_dir().join(format!("lia-hypr-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
-    }
-
-    fn wait(what: &str, f: impl Fn() -> bool) {
-        let t = Instant::now();
-        while !f() {
-            assert!(
-                t.elapsed() < Duration::from_secs(5),
-                "timed out waiting for {what}"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
     }
 
     #[test]
@@ -355,7 +365,7 @@ pub(crate) mod tests {
     fn an_event_requeries_and_the_map_follows() {
         let fake = FakeHypr::new(tmp("follow"));
         let feed = Feed::default();
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = Stop::new().unwrap();
         spawn(vec![fake.dir.clone()], feed.clone(), stop.clone()).unwrap();
         wait("the first query", || feed.status().0 == Some(true));
         let (m, _) = feed.take_map().unwrap();
@@ -387,18 +397,71 @@ pub(crate) mod tests {
                 .all(|r| r == "[[BATCH]]j/monitors;j/clients"),
             "read-only requests only"
         );
-        stop.store(true, Ordering::Relaxed);
+        stop.stop();
     }
 
     #[test]
     fn no_socket_reports_why_and_covers_nothing() {
         let feed = Feed::default();
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = Stop::new().unwrap();
         spawn(vec![tmp("none")], feed.clone(), stop.clone()).unwrap();
         wait("the failure", || feed.status().0 == Some(false));
         let reason = feed.status().1.unwrap();
         assert!(reason.contains(".socket2.sock"), "{reason}");
         assert!(feed.peek().is_empty());
-        stop.store(true, Ordering::Relaxed);
+        stop.stop();
+    }
+
+    /// The source on a watched thread, past its first query and the one that confirms it.
+    fn settled(fake: &FakeHypr) -> (Feed, Arc<Stop>, Watched) {
+        let (feed, stop) = (Feed::default(), Stop::new().unwrap());
+        let (dirs, f, s) = (vec![fake.dir.clone()], feed.clone(), stop.clone());
+        let thread = Watched::spawn(move || run(&dirs, &f, &s));
+        wait("socket2 connected", || fake.connected() == 1);
+        wait("the first query confirmed", || feed.counts().1 == 2);
+        (feed, stop, thread)
+    }
+
+    /// Idle, the thread sleeps for good; an event, its two queries and the stop still get through.
+    #[test]
+    fn an_idle_connection_never_wakes_the_thread() {
+        let fake = FakeHypr::new(tmp("idle"));
+        let (feed, stop, thread) = settled(&fake);
+        thread.assert_idle();
+        fake.emit("fullscreen>>1");
+        wait("the query and its confirmation", || feed.counts().1 == 4);
+        thread.assert_idle();
+        assert_eq!(fake.queries(), 4, "no query without an event");
+        stop.stop();
+        thread.assert_ends();
+    }
+
+    /// Lines that arrive together are all taken, and one that arrives in parts, or isn't UTF-8,
+    /// is still a line.
+    #[test]
+    fn events_are_read_however_they_arrive() {
+        let fake = FakeHypr::new(tmp("lines"));
+        let (feed, stop, _thread) = settled(&fake);
+        fake.send(b"windowtitlev2>>55d0,\xff\nfullscreen>>1\nopenwindow>>77a0,1,a,A Game\nfull");
+        wait("three events", || feed.counts().0 == 3);
+        wait("the query and its confirmation", || feed.counts().1 == 4);
+        fake.send(b"screen>>0\n");
+        wait("the split event's queries", || feed.counts().1 == 6);
+        assert_eq!(feed.counts().0, 4);
+        assert_eq!(feed.status(), (Some(true), None));
+        stop.stop();
+    }
+
+    /// Hyprland going away is noticed at once and it is found again when it is back.
+    #[test]
+    fn a_hang_up_is_noticed_and_the_source_reconnects() {
+        let fake = FakeHypr::new(tmp("back"));
+        let (feed, stop, thread) = settled(&fake);
+        fake.hang_up();
+        wait("the failure", || feed.status().0 == Some(false));
+        wait("the new connection", || fake.connected() == 1);
+        wait("a reading", || feed.status().0 == Some(true));
+        stop.stop();
+        thread.assert_ends();
     }
 }

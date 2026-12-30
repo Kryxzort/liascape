@@ -14593,6 +14593,21 @@ fn cover_signal_is_observable() {
     c.err("headless.cover", json!({"output": "VIRTUAL-9", "state": "none"}));
 }
 
+/// How often `pid`'s thread `name` has gone to sleep so far (its voluntary context switches).
+fn thread_sleeps(pid: u32, name: &str) -> u64 {
+    let read = |p: PathBuf| std::fs::read_to_string(p).unwrap_or_default();
+    std::fs::read_dir(format!("/proc/{pid}/task"))
+        .unwrap()
+        .flatten()
+        .find(|t| read(t.path().join("comm")).trim_end() == name)
+        .and_then(|t| {
+            read(t.path().join("status"))
+                .lines()
+                .find_map(|l| l.strip_prefix("voluntary_ctxt_switches:")?.trim().parse().ok())
+        })
+        .unwrap_or_else(|| panic!("no thread {name}"))
+}
+
 /// The Hyprland source end to end against a fake instance (`$XDG_RUNTIME_DIR/hypr/<sig>/`):
 /// a socket2 event → one batched `j/monitors;j/clients` → `out:<c>.covered`. Only read-only
 /// requests are ever sent.
@@ -14673,6 +14688,19 @@ fn cover_from_a_fake_hyprland() {
     let p = c.ok("probe", json!({"name": "cover"}));
     assert_eq!(p["source"], json!("hyprland"), "{p}");
     assert_eq!(p["ok"], json!(true));
+    // Once the last query is confirmed the thread sleeps: a second without a wake-up comes, which a
+    // timeout never leaves (two are the kernel's, `signal/wait.rs` `assert_idle`).
+    let pid = srv.child.as_ref().unwrap().id();
+    let t = Instant::now();
+    loop {
+        let before = thread_sleeps(pid, "lia-cover");
+        std::thread::sleep(Duration::from_secs(1));
+        let woke = thread_sleeps(pid, "lia-cover") - before;
+        if woke <= 2 {
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(8), "{woke} wake-ups a second with no event");
+    }
     assert!(
         requests
             .lock()
