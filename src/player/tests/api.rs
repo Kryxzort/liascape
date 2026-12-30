@@ -2823,6 +2823,199 @@ fn the_sound_list_picks_who_is_heard() {
     assert_eq!(get(&mut c, "player.sound_by")["result"]["value"], "");
 }
 
+/// An effect on one screen that moves the sound to or from another takes the other's sound out or in over
+/// the whole effect, as its own two sides: a 30 ms step would leave a dip (or both at once). The wallpaper
+/// it takes away keeps its `gain.heard`: raised, an unheard one would burst in for the effect's length.
+#[test]
+fn a_fade_hands_the_sound_to_another_screen() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    c.ok("subscribe", json!({"topics": ["transition."]}));
+    let clip = |name: &str, spec| s(&ensure_clip(name, spec)).to_string();
+    let (red, blue) = (clip("tr_red_10s", RED_10S), clip("tr_blue_10s", BLUE_10S));
+    let video = |path: &str, db: f64| json!({"path": path, "loop": true, "gain.user": db});
+    c.ok("set", json!({"path": "out:VIRTUAL-2.group", "value": "s2"}));
+    let list = |o: [&str; 2]| json!({"path": "player.sound_from", "value": {"order": o, "screens": ["VIRTUAL-1", "VIRTUAL-2"]}});
+    c.ok("set", list(["VIRTUAL-1", "VIRTUAL-2"]));
+    let heard = |c: &mut Client, id: &str| {
+        c.ok("state", json!({}))["graph"][id]["gain"]["heard"]
+            .as_f64()
+            .unwrap_or(0.0)
+    };
+    // Switches `group` with a 1 s fade. → B, and `watch`'s `gain.heard` early, half-way and after it
+    let fade = |c: &mut Client, group: &str, to: Value, watch: &str| -> (String, [f64; 3]) {
+        let r = c.ok(
+            "transition",
+            json!({"outputs": format!("outs:{group}"), "to": to, "effect_id": "fade", "duration_ms": 1000}),
+        );
+        let corr = r["corr"].as_str().unwrap().to_string();
+        c.step_until_event(16, 400, "transition.started", &corr);
+        let mut at = [0.0; 3];
+        for (v, n) in at.iter_mut().zip([5, 26]) {
+            for _ in 0..n {
+                c.step(16);
+            }
+            *v = heard(c, watch);
+        }
+        c.step_until_event(16, 400, "transition.done", &corr);
+        c.step(40);
+        at[2] = heard(c, watch);
+        (r["to"].as_str().unwrap().to_string(), at)
+    };
+    let green = json!({"kind": "color", "color": [0, 255, 0]});
+    fade(&mut c, "all", green.clone(), "");
+    let (b, _) = fade(&mut c, "s2", video(&blue, 0.0), "");
+    assert_eq!(heard(&mut c, &b), 0.0, "VIRTUAL-1 shows no sound: VIRTUAL-2's");
+
+    // equal power half-way is -3 dB; the steps land a little off it
+    let (a, [early, mid, end]) = fade(&mut c, "all", video(&red, 0.0), &b);
+    assert!(early > -1.0 && early < 0.0, "VIRTUAL-2's leaves with the fade: {early}");
+    assert!(mid > -6.0 && mid < -1.5, "half-way: {mid}");
+    assert_eq!((end, heard(&mut c, &a)), (-96.0, 0.0), "the fade is over");
+
+    let (_, [early, mid, end]) = fade(&mut c, "all", green, &b);
+    assert!(early < -12.0 && early > -96.0, "VIRTUAL-2's comes back with the fade: {early}");
+    assert!(mid > -6.0 && mid < -1.5, "half-way: {mid}");
+    assert_eq!(end, 0.0);
+
+    // the unheard one leaves, a louder one comes: it stays unheard to its end
+    c.ok("set", list(["loudest", "VIRTUAL-1"]));
+    let (quiet, _) = fade(&mut c, "all", video(&red, -30.0), &b);
+    assert_eq!((heard(&mut c, &quiet), heard(&mut c, &b)), (-96.0, 0.0), "VIRTUAL-2 is louder");
+    let (_, [early, mid, _]) = fade(&mut c, "all", video(&red, 10.0), &quiet);
+    assert_eq!((early, mid), (-96.0, -96.0), "the leaving one is never heard");
+}
+
+/// VIRTUAL-1 (group `all`) plays red and is heard, VIRTUAL-2 (`s2`) plays blue, silenced. → (red, blue)
+fn two_sounding_screens(c: &mut Client) -> (String, String) {
+    c.ok("subscribe", json!({"topics": ["transition."]}));
+    c.ok("set", json!({"path": "out:VIRTUAL-2.group", "value": "s2"}));
+    c.ok("set", sound_from(["VIRTUAL-1", "VIRTUAL-2"]));
+    let (red, blue) = (
+        ensure_clip("tr_red_10s", RED_10S),
+        ensure_clip("tr_blue_10s", BLUE_10S),
+    );
+    let mut show = |group: &str, path: &Path| {
+        let r = c.ok(
+            "transition",
+            json!({"outputs": format!("outs:{group}"), "to": {"path": s(path), "loop": true}}),
+        );
+        c.step_until_event(16, 400, "transition.done", r["corr"].as_str().unwrap());
+        c.step(40);
+        r["to"].as_str().unwrap().to_string()
+    };
+    let ids = (show("all", &red), show("s2", &blue));
+    assert_eq!((heard_db(c, &ids.0), heard_db(c, &ids.1)), (0.0, -96.0));
+    ids
+}
+
+fn sound_from(order: [&str; 2]) -> Value {
+    json!({"path": "player.sound_from",
+           "value": {"order": order, "screens": ["VIRTUAL-1", "VIRTUAL-2", "VIRTUAL-3"]}})
+}
+
+fn heard_db(c: &mut Client, id: &str) -> f64 {
+    let v = c.ok("get", json!({"path": format!("{id}.gain.heard")}));
+    v["value"].as_f64().unwrap()
+}
+
+/// Start `group`'s switch to a silent colour and step until its effect runs. → its corr
+fn start_silent(c: &mut Client, group: &str, method: &str, duration_ms: u64) -> String {
+    let r = c.ok(
+        "transition",
+        json!({"outputs": format!("outs:{group}"), "to": {"kind": "color", "color": [0, 255, 0]},
+               "effect_id": "fade", "duration_ms": duration_ms, "method": method}),
+    );
+    let corr = r["corr"].as_str().unwrap().to_string();
+    c.step_until_event(16, 400, "transition.started", &corr);
+    corr
+}
+
+/// Reveal and frozen take the old wallpaper's sound out in 30 ms: the screen heard next comes as
+/// fast, or the sound has a hole for most of the effect.
+#[test]
+fn a_reveal_hands_the_sound_over_at_once() {
+    for method in ["reveal", "frozen"] {
+        let Some(srv) = Serve::start() else { return };
+        let mut c = srv.client();
+        let (_, blue) = two_sounding_screens(&mut c);
+        start_silent(&mut c, "all", method, 4000);
+        for _ in 0..5 {
+            c.step(16);
+        }
+        assert_eq!(heard_db(&mut c, &blue), 0.0, "{method}: VIRTUAL-2's is there at once");
+    }
+}
+
+/// A full-live handover goes with the effect that causes it: its length whatever another screen
+/// runs, held by a pause, over when the effect is cut short. A new "Sound from" order doesn't wait
+/// for it.
+#[test]
+fn a_handover_keeps_to_its_own_effect() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    c.ok(
+        "headless.add_output",
+        json!({"name": "VIRTUAL-3", "width": 320, "height": 180, "hz": 60}),
+    );
+    c.ok("set", json!({"path": "out:VIRTUAL-3.group", "value": "s3"}));
+    let (_, blue) = two_sounding_screens(&mut c);
+    let red = json!({"path": s(&ensure_clip("tr_red_10s", RED_10S)), "loop": true});
+    let steps = |c: &mut Client, n: usize| (0..n).for_each(|_| c.step(16));
+    // red back on VIRTUAL-1, by a cut
+    let back = |c: &mut Client| {
+        let r = c.ok("transition", json!({"outputs": "outs:all", "to": red}));
+        c.step_until_event(16, 400, "transition.done", r["corr"].as_str().unwrap());
+        c.step(40);
+        assert_eq!(heard_db(c, &blue), -96.0);
+        r["to"].as_str().unwrap().to_string()
+    };
+
+    // another screen's long effect (its first wallpaper comes by a cut: nothing to fade from)
+    let first = start_silent(&mut c, "s3", "full-live", 100);
+    c.step_until_event(16, 400, "transition.done", &first);
+    start_silent(&mut c, "s3", "full-live", 8000);
+    let short = start_silent(&mut c, "all", "full-live", 1000);
+    steps(&mut c, 31);
+    let mid = heard_db(&mut c, &blue);
+    assert!(mid > -6.0 && mid < -1.5, "half-way in its own effect: {mid}");
+
+    // a pause
+    c.ok("set", json!({"path": "player.paused", "value": true}));
+    c.step(16);
+    let held = heard_db(&mut c, &blue);
+    steps(&mut c, 60);
+    assert_eq!(heard_db(&mut c, &blue), held, "a pause holds it with the effect");
+    c.ok("set", json!({"path": "player.paused", "value": false}));
+    steps(&mut c, 8);
+    let on = heard_db(&mut c, &blue);
+    assert!(on > held && on < 0.0, "it goes on from there: {held} -> {on}");
+    c.step_until_event(16, 400, "transition.done", &short);
+    assert_eq!(heard_db(&mut c, &blue), 0.0);
+
+    // cut short: a cut to another silent colour replaces it a little way in
+    back(&mut c);
+    start_silent(&mut c, "all", "full-live", 8000);
+    steps(&mut c, 10);
+    let early = heard_db(&mut c, &blue);
+    assert!(early < -12.0, "only begun: {early}");
+    c.ok(
+        "transition",
+        json!({"outputs": "outs:all", "to": {"kind": "color", "color": [0, 0, 255]}}),
+    );
+    steps(&mut c, 6);
+    assert_eq!(heard_db(&mut c, &blue), 0.0, "not the 8 s of the effect that is gone");
+
+    // the order changes mid-effect: the outgoing wallpaper isn't heard under the new one
+    let red = back(&mut c);
+    start_silent(&mut c, "all", "full-live", 8000);
+    steps(&mut c, 10);
+    assert_eq!(heard_db(&mut c, &red), 0.0, "the transition alone fades it out");
+    c.ok("set", sound_from(["VIRTUAL-2", "VIRTUAL-1"]));
+    steps(&mut c, 6);
+    assert_eq!((heard_db(&mut c, &red), heard_db(&mut c, &blue)), (-96.0, 0.0));
+}
+
 /// At least one output stays in use: disabling the last one is refused and changes nothing.
 #[test]
 fn the_last_output_in_use_cannot_be_disabled() {

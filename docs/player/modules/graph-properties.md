@@ -67,9 +67,19 @@ the list and each source's `loudness_lufs` (`.claude/rules/backend/player-adapte
 The choice is worked out with every `sync_sources` and written to `gain.heard` (0 or −96) as a 30 ms ramp; every source
 keeps playing. A switch's B, or a restored source waiting for its picture, gets before it shows the value it will have
 then, so the transition fades it in as audible or not at all. An effect counts as showing its incoming side, so who is
-heard changes as a switch's effect starts; a source two groups show is heard if either group is.
+heard changes as a switch's effect starts. Under a full-live effect another screen's source then comes or goes over the
+rest of that effect, in equal power and on the play clock, so a pause holds both; an effect cut short ends it in 30 ms.
+Only effects on the groups heard before and after set that length. Under reveal and frozen it takes 30 ms, as the
+effect's own outgoing side does. That outgoing side keeps its value (the transition takes it out) unless a new
+`sound_from` wouldn't have heard it. A source two groups show is heard if either group is. While an output that shows
+nothing yet waits for the wallpaper that will be heard (a restart), the others stay silent if they were, so none plays
+in its place; one already heard plays on. An empty output a switch is on its way to goes by the switch's wallpaper, also
+while the old one opens to stand in for it; that one counts once it is on the layer.
 Reported by `player.sound_by` (the entry), `out:<c>.heard` and the event `sound.heard`. Guards: `heard.rs` unit tests,
-`src/player/tests/api.rs` `the_sound_list_picks_who_is_heard`, adapter IT § "screens: who is heard".
+`src/player/tests/api.rs` `the_sound_list_picks_who_is_heard`, `a_fade_hands_the_sound_to_another_screen`,
+`a_handover_keeps_to_its_own_effect`, `a_reveal_hands_the_sound_over_at_once`,
+`tests/supervise.rs` `a_restart_keeps_the_same_screen_heard`, `a_slow_switch_and_its_stand_in_are_heard_as_they_show`,
+adapter IT § "screens: who is heard".
 
 ## Player-level pause
 

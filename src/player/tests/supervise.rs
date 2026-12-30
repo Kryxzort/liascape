@@ -1341,6 +1341,70 @@ fn scene_snapshot_restores_at_position() {
     );
 }
 
+/// After a crash the screen that was heard is heard again and no other: its scene takes seconds to load
+/// while the other screen's video is back at once, which stays silent meanwhile.
+#[test]
+fn a_restart_keeps_the_same_screen_heard() {
+    use liascape_player::scene::synthetic::SyntheticSpec;
+    let Some(mut sup) = sup_scenes(&[]) else {
+        return;
+    };
+    let spec = |load_ms| SyntheticSpec {
+        has_audio: true,
+        load_ms,
+        load_busy: true,
+        ..Default::default()
+    };
+    let dir = common::synthetic_scene("sup-heard", &spec(0));
+    let clip = ensure_clip(
+        "sup_heard_10s",
+        ClipSpec::Solid {
+            rgb: [0, 0, 255],
+            secs: 10.0,
+            tone_hz: 440.0,
+            tone_dbfs: -20.0,
+        },
+    );
+    let mut c = sup.client();
+    c.ok("set", json!({"path": "out:VIRTUAL-2.group", "value": "s2"}));
+    c.ok(
+        "set",
+        json!({"path": "player.sound_from", "value":
+            {"order": ["VIRTUAL-1", "VIRTUAL-2"], "screens": ["VIRTUAL-1", "VIRTUAL-2"]}}),
+    );
+    let a = c.create(json!({"kind": "scene", "path": s(&dir)}));
+    let b = c.create(json!({"path": s(&clip), "loop": true}));
+    c.show("lay:VIRTUAL-1:main", &a);
+    c.show("lay:VIRTUAL-2:main", &b);
+    let gain = |st: &Value, id: &str| st["graph"][id]["gain"]["heard"].as_f64().unwrap_or(0.0);
+    wait_state(&mut c, Duration::from_secs(20), |st| {
+        [&a, &b].iter().all(|id| st["graph"][*id]["ready"] == json!(true))
+            && (gain(st, &a), gain(st, &b)) == (0.0, -96.0)
+    });
+    sup.wait_snapshot(SNAPSHOT_WAIT, |sn| snap_has_path(sn, s(&dir)) && snap_has_path(sn, s(&clip)));
+    drop(c);
+    common::synthetic_scene("sup-heard", &spec(3000));
+    sup.crash(libc::SIGSEGV);
+    let mut c = sup.client();
+    let on2 = |st: &Value| content(st, "VIRTUAL-2");
+    let st = wait_state(&mut c, Duration::from_secs(10), |st| {
+        !on2(st).is_empty() && st["graph"][on2(st)]["ready"] == json!(true)
+    });
+    assert_eq!(content(&st, "VIRTUAL-1"), "", "the scene still loads, else this proves nothing: {st}");
+    let st = wait_state(&mut c, Duration::from_secs(20), |st| {
+        assert_eq!(gain(st, &on2(st)), -96.0, "VIRTUAL-2 is heard: {st}");
+        !content(st, "VIRTUAL-1").is_empty()
+    });
+    for _ in 0..10 {
+        let st = c.state();
+        assert_eq!(gain(&st, &on2(&st)), -96.0, "VIRTUAL-2 is heard after it: {st}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(gain(&st, &content(&st, "VIRTUAL-1")), 0.0, "{st}");
+    assert_eq!(c.get("out:VIRTUAL-1.heard"), json!(true));
+    assert_eq!(c.get("out:VIRTUAL-2.heard"), json!(false));
+}
+
 /// A preset's scene source (`path` = the preset's folder, `scene_dir` = its base scene) is
 /// saved with both and restored after a supervised restart under the same `path`, still loading
 /// the base scene: its picture on every output. Failure it catches: `scene_dir` left out of the
@@ -2913,6 +2977,77 @@ fn a_slow_switch_shows_the_skipped_wallpaper_meanwhile() {
     assert_eq!(started.len(), 1, "{started:?}");
     assert_eq!(started[0]["effect_id"], json!("fade"), "{started:?}");
     shown_once(&mut c, &id);
+}
+
+/// While a slow switch loads for an empty screen, "Sound from" goes by the switch's wallpaper, also
+/// once the old, soundless one opens to stand in: another screen isn't raised for it before it shows.
+/// On screen it counts, and the switch's own takes the sound when it comes.
+#[test]
+fn a_slow_switch_and_its_stand_in_are_heard_as_they_show() {
+    use liascape_player::scene::synthetic::SyntheticSpec;
+    let Some(sup) = sup_scenes(&[]) else { return };
+    let scene = |name: &str, has_audio, load_ms| {
+        let spec = SyntheticSpec { has_audio, load_ms, load_busy: true, ..Default::default() };
+        s(&common::synthetic_scene(name, &spec)).to_string()
+    };
+    let (old, other) = (scene("sup-stand-old", false, 0), scene("sup-stand-other", true, 0));
+    let mut c = sup.client();
+    c.ok("set", json!({"path": "out:VIRTUAL-2.group", "value": "s2"}));
+    c.ok(
+        "set",
+        json!({"path": "player.sound_from", "value":
+            {"order": ["VIRTUAL-1", "VIRTUAL-2"], "screens": ["VIRTUAL-1", "VIRTUAL-2"]}}),
+    );
+    let a = c.create(json!({"kind": "scene", "path": old}));
+    let x = c.create(json!({"kind": "scene", "path": other}));
+    c.show("lay:VIRTUAL-1:main", &a);
+    c.show("lay:VIRTUAL-2:main", &x);
+    wait_state(&mut c, Duration::from_secs(20), |st| {
+        [&a, &x].iter().all(|id| st["graph"][*id]["ready"] == json!(true))
+    });
+    scene("sup-stand-old", false, 4000);
+    scene("sup-stand-other", true, 2000);
+    let new = scene("sup-stand-new", true, 9000);
+    let (sup, _) = start_again(
+        sup,
+        c,
+        &["--restore", "--switch-follows", "outs:all"],
+        &[("LIASCAPE_PLAYER_ALLOW_SYNTHETIC_SCENES", "1")],
+    );
+    let mut c = sup.client();
+    let (a, _) = playing(&c.state(), &old).expect("the old one is restored");
+    c.ok("set", json!({"path": format!("{a}.loudness_lufs"), "value": -96.0}));
+    c.ok(
+        "transition",
+        json!({"outputs": "outs:all", "to": {"kind": "scene", "path": new}, "effect_id": null}),
+    );
+    let heard = |st: &Value| st["graph"][content(st, "VIRTUAL-2")]["gain"]["heard"].as_f64();
+    let opened = std::cell::Cell::new(0);
+    wait_state(&mut c, Duration::from_secs(15), |st| {
+        if !content(st, "VIRTUAL-1").is_empty() {
+            return true;
+        }
+        if !content(st, "VIRTUAL-2").is_empty() {
+            assert_eq!(heard(st), Some(-96.0), "VIRTUAL-2 is raised for a stand-in not there yet: {st}");
+            opened.set(opened.get() + 1);
+        }
+        false
+    });
+    assert!(opened.get() > 5, "VIRTUAL-2 never showed beside the empty screen: proved nothing");
+    assert_eq!(c.logs("snapshot.skipped_opened").len(), 1);
+    let on = content(&c.state(), "VIRTUAL-1");
+    if on != a {
+        let why = ["snapshot.", "worker.", "scene."].map(|k| c.logs(k));
+        panic!("{on} came before the stand-in {a}: {why:?}");
+    }
+    wait_state(&mut c, Duration::from_secs(3), |st| heard(st) == Some(0.0));
+    let st = wait_state(&mut c, Duration::from_secs(20), |st| {
+        let on = content(st, "VIRTUAL-1");
+        st["graph"][on]["path"] == json!(new) && heard(st) == Some(-96.0)
+    });
+    // the state leaves a gain at 0 out
+    let own = st["graph"][content(&st, "VIRTUAL-1")]["gain"]["heard"].as_f64();
+    assert_eq!(own.unwrap_or(0.0), 0.0, "{st}");
 }
 
 /// A switch that shows in time: the old wallpaper is never opened, not when its time comes either.

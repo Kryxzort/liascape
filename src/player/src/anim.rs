@@ -406,6 +406,14 @@ impl Animator {
             .map(|e| e.anim.emitted_value(e.anim.end()))
     }
 
+    /// When the live animation on `path` ends.
+    pub fn end_of(&self, path: &PropPath) -> Option<Duration> {
+        self.entries
+            .iter()
+            .find(|e| &e.anim.target == path && !e.done)
+            .map(|e| e.anim.end())
+    }
+
     /// The correlation id of the animation on `path` (started or not), if any — lets a
     /// caller tell whether an animation it added is still the one on `path` (not
     /// superseded by a later `add`).

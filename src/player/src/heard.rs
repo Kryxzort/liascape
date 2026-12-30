@@ -9,14 +9,18 @@
 //!   sound; `all` = every one; `loudest` = the one with the highest level (what is set and measured,
 //!   never a meter: it can't change during a song), ties to the first screen. No entry applying, or
 //!   fewer than two groups showing anything: every one is heard.
-//! - **On the sources** ([`Runtime::update_heard`]): `gain.heard` 0 or −96, a 30 ms ramp. A switch's B
-//!   gets, before its effect starts, what it will have once it shows, so the recipe sees it as audible
-//!   (`onset::audible`) and it doesn't fade in late.
+//! - **On the sources** ([`Runtime::update_heard`]): `gain.heard` 0 or −96, a 30 ms ramp, or the rest of
+//!   the full-live effect that changes who is heard (reveal and frozen take their own old wallpaper
+//!   out in 30 ms, so the other screen's sound changes as fast). A switch's B gets, before its effect
+//!   starts, what it will have once it shows, so the recipe sees it as audible (`onset::audible`) and
+//!   it doesn't fade in late; its A keeps what it has. A silent source stays silent while the one to
+//!   be heard loads for an output that shows nothing yet (a restart).
 //! - **Reported**: `player.sound_by` (the entry, "" = no rule), `out:<c>.heard`, `sound.heard`.
 //!
 //! See `docs/player/modules/graph-properties.md` § Which screens are heard.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -25,7 +29,7 @@ use crate::anim::{AnimUnit, Animation, Curve, PropPath};
 use crate::graph::{NodeKind, PropValue};
 use crate::log::{self, Level};
 use crate::onset;
-use crate::recipes::transition::ANTICLICK;
+use crate::recipes::transition::{ANTICLICK, Method, Phase};
 use crate::runtime::Runtime;
 use crate::units::{SILENT_DB, db_to_lin};
 
@@ -169,53 +173,115 @@ impl Runtime {
         if rule.order.is_empty() && !self.heard.ruled && self.heard.outs.is_empty() {
             return;
         }
-        // what each output in use shows, and both sides of its effect
+        // what each output in use shows (an effect's incoming side), and what it showed before
+        let trs = if self.tr.bounds().0 > 0 {
+            self.tr.status()
+        } else {
+            Vec::new()
+        };
         let mut shown = Vec::new();
+        let mut before = Vec::new();
+        // group → what is left of its crossfade
+        let mut fades: BTreeMap<String, Duration> = BTreeMap::new();
         let mut on: BTreeMap<String, BTreeSet<String>> = BTreeMap::new(); // source → the groups showing it
+        let mut was_on = on.clone();
         for out in self.graph.ids_of(NodeKind::Output) {
             if !self.bool_prop(&out, "enabled") {
                 continue;
             }
             let conn = out.strip_prefix("out:").unwrap_or(&out).to_string();
             let group = self.str_prop(&out, "group");
-            let layer = format!("lay:{conn}:main");
-            let content = self.str_prop(&layer, "content");
-            for s in self.shown_by(&layer) {
-                on.entry(s).or_default().insert(group.clone());
-            }
-            let src = match self.graph.kind_of(&content) {
-                Some(NodeKind::Effect) => Some(self.str_prop(&content, "to")),
-                Some(NodeKind::Source) => Some(content),
-                _ => None,
+            let content = self.str_prop(&format!("lay:{conn}:main"), "content");
+            let (from, to) = match self.graph.kind_of(&content) {
+                Some(NodeKind::Effect) => {
+                    // only full-live crossfades the sound: the others' old side is gone in 30 ms, and
+                    // a longer handover would leave a hole
+                    let crossfades = trs.iter().any(|t| {
+                        t.phase == Phase::Running
+                            && t.method == Method::FullLive
+                            && t.outputs.contains(&out)
+                    });
+                    if crossfades
+                        && let Some(end) = self.anim.end_of(&PropPath(format!("{content}.progress")))
+                    {
+                        let left = fades.entry(group.clone()).or_default();
+                        *left = (*left).max(end.saturating_sub(self.now()));
+                    }
+                    let mut from = self.str_prop(&content, "from");
+                    if self.str_prop(&from, "kind") == "snapshot" {
+                        // the still of a reveal or frozen effect: its A is what was heard
+                        from = self.str_prop(&from, "of");
+                    }
+                    let from = (self.graph.kind_of(&from) == Some(NodeKind::Source)).then_some(from);
+                    (from, Some(self.str_prop(&content, "to")))
+                }
+                Some(NodeKind::Source) => (Some(content.clone()), Some(content)),
+                _ => (None, None),
             };
+            for (map, s) in [(&mut was_on, &from), (&mut on, &to)] {
+                if let Some(s) = s {
+                    map.entry(s.clone()).or_default().insert(group.clone());
+                }
+            }
+            before.push(Shown {
+                out: conn.clone(),
+                group: group.clone(),
+                src: from,
+            });
             shown.push(Shown {
                 out: conn,
                 group,
-                src,
+                src: to,
             });
         }
         let now = choose(&rule, &shown, &|s| self.sound_level(s));
-        let mut want: BTreeMap<String, bool> = on
-            .into_iter()
-            .map(|(s, groups)| (s, groups.iter().any(|g| now.hears(g))))
-            .collect();
-        // what is still to show: heard as it will be once it does
-        let mut coming: Vec<(String, Vec<String>)> = self
-            .pending_show
-            .iter()
-            .map(|(id, cs)| (id.clone(), cs.iter().cloned().collect()))
-            .collect();
-        if self.tr.bounds().0 > 0 {
-            for t in self.tr.status() {
-                if t.phase.pre_running() {
-                    let outs = t.outputs.iter();
-                    coming.push((
-                        t.to,
-                        outs.map(|o| o.strip_prefix("out:").unwrap_or(o).to_string())
-                            .collect(),
-                    ));
-                }
+        let was = choose(&rule, &before, &|s| self.sound_level(s));
+        // the crossfades between who was heard and who is; another screen's says nothing about it
+        let fade = (fades.iter())
+            .filter(|(g, _)| was.hears(g) || now.hears(g))
+            .map(|(_, left)| *left)
+            .max()
+            .unwrap_or_default();
+        // What is still to show, a switch's B first: an old wallpaper that opens to stand in for a slow
+        // switch (`Runtime::skipped`) counts only once it is on the layer, or another screen would be
+        // raised for it and silenced again.
+        let mut coming: Vec<(String, Vec<String>)> = Vec::new();
+        for t in trs.into_iter().filter(|t| t.phase.pre_running()) {
+            let outs = t.outputs.iter();
+            coming.push((
+                t.to,
+                outs.map(|o| o.strip_prefix("out:").unwrap_or(o).to_string())
+                    .collect(),
+            ));
+        }
+        let pending = self.pending_show.iter();
+        coming.extend(pending.map(|(id, cs)| (id.clone(), cs.iter().cloned().collect())));
+        // …on the outputs that show nothing yet
+        let mut filled = shown.clone();
+        for s in filled.iter_mut().filter(|s| s.src.is_none()) {
+            let c = coming.iter().find(|(_, outs)| outs.contains(&s.out));
+            s.src = c.map(|(id, _)| id.clone());
+        }
+        let next = if coming.is_empty() {
+            now.clone()
+        } else {
+            choose(&rule, &filled, &|s| self.sound_level(s))
+        };
+        // Who is heard, and whether a fade on screen is what changed that. One still silent stays so
+        // while the wallpaper that will be heard loads: after a restart another screen's, ready
+        // first, would play until then. One already heard plays on (no gap).
+        let mut waiting = false;
+        let mut want: BTreeMap<String, (bool, bool)> = BTreeMap::new();
+        for (s, groups) in on {
+            let mut heard = groups.iter().any(|g| now.hears(g));
+            if heard && !groups.iter().any(|g| next.hears(g)) && self.heard_target(&s) < 0.0 {
+                heard = false;
+                waiting = true;
             }
+            let faded = was_on
+                .get(&s)
+                .is_some_and(|gs| gs.iter().any(|g| was.hears(g)) != heard);
+            want.insert(s, (heard, faded));
         }
         for (id, outs) in coming {
             let groups: BTreeSet<String> = shown
@@ -223,37 +289,55 @@ impl Runtime {
                 .filter(|s| outs.contains(&s.out))
                 .map(|s| s.group.clone())
                 .collect();
-            let then: Vec<Shown> = shown
-                .iter()
-                .map(|s| Shown {
-                    src: if groups.contains(&s.group) {
-                        Some(id.clone())
-                    } else {
-                        s.src.clone()
-                    },
-                    ..s.clone()
-                })
-                .collect();
+            let mut then = filled.clone();
+            for s in then.iter_mut().filter(|s| groups.contains(&s.group)) {
+                s.src = Some(id.clone());
+            }
             let c = choose(&rule, &then, &|s| self.sound_level(s));
-            // shown already on another screen: what it is now holds
+            // heard as it will be once it shows; shown already on another screen: what it is now holds
             want.entry(id)
-                .or_insert_with(|| groups.iter().any(|g| c.hears(g)));
+                .or_insert_with(|| (groups.iter().any(|g| c.hears(g)), false));
         }
+        // Was `id` heard until its own group's effect began, other screens' switches being done?
+        let left_heard = |group: &str, id: &str| {
+            let mut then = shown.clone();
+            for s in then.iter_mut().filter(|s| s.group == group) {
+                s.src = Some(id.to_string());
+            }
+            choose(&rule, &then, &|s| self.sound_level(s)).hears(group)
+        };
+        let outgoing: BTreeSet<String> = (was_on.iter())
+            .filter(|(id, gs)| gs.iter().any(|g| was.hears(g) || left_heard(g, id)))
+            .map(|(id, _)| id.clone())
+            .collect();
         let unruled = now.group.is_none();
         let mut silenced = false;
         for id in self.graph.ids_of(NodeKind::Source) {
-            // one no output shows or waits for keeps what it has, until no rule silences anything
-            let heard = match want.get(&id) {
-                Some(h) => *h,
-                None if unruled => true,
+            let (heard, faded) = match want.get(&id) {
+                Some(w) => *w,
+                // An effect's outgoing side: the transition fades it out, never this too. Only a list
+                // under which it wasn't heard ("Sound from" changed meanwhile) silences it; it is
+                // never raised.
+                None if was_on.contains_key(&id) => {
+                    let heard = self.heard_target(&id) >= 0.0;
+                    if !heard || outgoing.contains(&id) {
+                        silenced |= !heard;
+                        continue;
+                    }
+                    (false, false)
+                }
+                None if unruled => (true, false),
+                // one no output shows or waits for keeps what it has, until no rule silences anything
                 None => continue,
             };
             silenced |= !heard;
-            self.bring_heard(&id, if heard { 0.0 } else { SILENT_DB });
+            let over = if faded { fade.max(ANTICLICK) } else { ANTICLICK };
+            self.bring_heard(&id, if heard { 0.0 } else { SILENT_DB }, over);
         }
         self.heard.ruled = silenced;
         self.arm_gain_timer_if_needed();
 
+        let now = if waiting { next } else { now };
         let outs: Vec<(String, bool)> = shown
             .iter()
             .map(|s| (s.out.clone(), now.hears(&s.group)))
@@ -311,14 +395,28 @@ impl Runtime {
         Some(own + gain("user") + gain("override") + gain("screen"))
     }
 
-    fn bring_heard(&mut self, id: &str, db: f64) {
+    /// Where `id`'s `gain.heard` is, or is on its way to.
+    fn heard_target(&self, id: &str) -> f64 {
+        let path = PropPath(format!("{id}.gain.heard"));
+        (self.anim.live_target_of(&path))
+            .or_else(|| self.setting_anim.live_target_of(&path))
+            .unwrap_or_else(|| match self.graph.get(&path) {
+                Ok(PropValue::F64(v)) => v,
+                _ => 0.0,
+            })
+    }
+
+    /// `over` longer than [`ANTICLICK`]: another screen's full-live effect hands the sound over, so it
+    /// goes in equal power like that effect's own gains and on their clock, which a pause stops. Called
+    /// again with less to go (the effect was cut short), the ramp ends then, from where it is.
+    fn bring_heard(&mut self, id: &str, db: f64, over: Duration) {
         let path = PropPath(format!("{id}.gain.heard"));
         let cur = match self.graph.get(&path) {
             Ok(PropValue::F64(v)) => v,
             _ => return,
         };
-        let going = self.setting_anim.live_target_of(&path);
-        if (going.unwrap_or(cur) - db).abs() < 0.01 {
+        let late = (self.anim.end_of(&path)).is_some_and(|end| end > self.now() + over + ANTICLICK);
+        if (self.heard_target(id) - db).abs() < 0.01 && !late {
             return;
         }
         self.anim.cancel_target(&path);
@@ -328,13 +426,27 @@ impl Runtime {
             let _ = self.graph.set(&path, PropValue::F64(db));
             return;
         }
-        self.setting_anim.add(Animation {
+        let cur = db_to_lin(cur);
+        let handover = over > ANTICLICK;
+        let (from, to, curve) = match (handover, db < 0.0) {
+            // the curve falls from 1 to 0: `to` is where it starts
+            (true, true) => (0.0, cur, Curve::EqualPowerOut),
+            (true, false) => (cur, 1.0, Curve::EqualPowerIn),
+            (false, true) => (cur, 0.0, Curve::Linear),
+            (false, false) => (cur, 1.0, Curve::Linear),
+        };
+        let (start, anim) = if handover {
+            (self.now(), &mut self.anim)
+        } else {
+            (self.base_now(), &mut self.setting_anim)
+        };
+        anim.add(Animation {
             target: path,
-            from: db_to_lin(cur),
-            to: if db < 0.0 { 0.0 } else { 1.0 },
-            start: self.base_now(),
-            duration: ANTICLICK,
-            curve: Curve::Linear,
+            from,
+            to,
+            start,
+            duration: over,
+            curve,
             unit: AnimUnit::GainLinear,
             corr: None,
         });
