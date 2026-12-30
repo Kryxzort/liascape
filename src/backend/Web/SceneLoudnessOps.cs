@@ -107,9 +107,9 @@ public static class SceneLoudnessOps
         int done, total; string? cur;
         lock (_lock) { done = _done; total = _total; cur = _current; }
         if (finished)
-            EventBus.Broadcast("scene-loudness-progress", new { done, total, currentId = "", finished = true, cancelled });
+            EventBus.Broadcast("scene-loudness-progress", new Events.SceneLoudnessProgress(done, total, "", true, cancelled));
         else
-            EventBus.Broadcast("scene-loudness-progress", new { done, total, currentId = cur == null ? "" : IdOf(cur) });
+            EventBus.Broadcast("scene-loudness-progress", new Events.SceneLoudnessProgress(done, total, cur == null ? "" : IdOf(cur)));
         // the top bar's progress line too: a startup or import pass runs with no Settings page open to show its count
         bool running;
         lock (_lock) running = _running;
@@ -190,11 +190,9 @@ public static class SceneLoudnessOps
     public static void BroadcastItem(string path)
     {
         var i = LibraryService.SceneLoudnessInfoOf(LibraryStore.GetMeta(path));
-        EventBus.Broadcast("library-item-changed", new
-        {
-            path,
-            loudnessLufs = i.Lufs, loudnessEstimated = i.Estimated, loudnessSeconds = i.Seconds,
-            loudnessConfidence = i.Confidence, loudnessNote = i.Note,
-        });
+        EventBus.ItemChanged(path,
+            (nameof(LibraryItem.LoudnessLufs), i.Lufs), (nameof(LibraryItem.LoudnessEstimated), i.Estimated),
+            (nameof(LibraryItem.LoudnessSeconds), i.Seconds), (nameof(LibraryItem.LoudnessConfidence), i.Confidence),
+            (nameof(LibraryItem.LoudnessNote), i.Note));
     }
 }

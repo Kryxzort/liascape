@@ -90,7 +90,7 @@ public static class PresetDownloads
             {
                 LibraryStore.SetMeta(dir, m => m.BaseKind = kind);
                 Console.WriteLine($"workshop: {who}: its base {baseId} is a {kind} wallpaper — not fetched");
-                EventBus.Broadcast("library-item-changed", new { path = dir, presetReason = Presets.StatusOf(dir).Reason, baseTitle = facts.Title });
+                EventBus.ItemChanged(dir, (nameof(LibraryItem.PresetReason), Presets.StatusOf(dir).Reason), (nameof(LibraryItem.BaseTitle), facts.Title));
                 return;
             }
             Task fetch;
@@ -156,7 +156,7 @@ public static class PresetDownloads
                 if (ProjectString(baseDir, "workshopid") == baseId)
                 {
                     LibraryStore.SetMeta(dir, m => { m.BaseKind = kind; m.BaseTitle ??= ProjectString(baseDir, "title"); });
-                    EventBus.Broadcast("library-item-changed", new { path = dir, presetReason = Presets.StatusOf(dir).Reason });
+                    EventBus.ItemChanged(dir, (nameof(LibraryItem.PresetReason), Presets.StatusOf(dir).Reason));
                 }
                 return;
             }
@@ -213,7 +213,7 @@ public static class PresetDownloads
             // the preset's own route: the user's switch for that to-do batch
             Console.WriteLine($"workshop: {baseId}: a preset's base — subscribing it through the Steam client, as the Steam to-do did the preset");
             var progress = new Progress<(double, string)>(t =>
-                EventBus.Broadcast("download-progress", new { id = page, value = Math.Max(0, t.Item1), status = t.Item2 }));
+                EventBus.Broadcast("download-progress", new Events.DownloadProgress(page, Math.Max(0, t.Item1), t.Item2)));
             var r = await SteamClientUgc.SubscribeAsync(baseId, s, progress, CancellationToken.None).ConfigureAwait(false);
             if (r.Folder == null) throw new InvalidOperationException(SteamClientUgc.FailureMessage(r.Fallback));
             WorkshopUnsubQueue.Unblock(baseId);
@@ -223,7 +223,7 @@ public static class PresetDownloads
         {
             Console.WriteLine($"workshop: {baseId}: a preset's base — waiting for Steam to download it (its required items), no page");
             var progress = new Progress<(double, string)>(t =>
-                EventBus.Broadcast("download-progress", new { id = page, value = Math.Max(0, t.Item1), status = t.Item2 }));
+                EventBus.Broadcast("download-progress", new Events.DownloadProgress(page, Math.Max(0, t.Item1), t.Item2)));
             try { delivered = await WorkshopDownloader.WaitForSteamDeliveryAsync(baseId, s, progress, WaitingForBase, CancellationToken.None).ConfigureAwait(false); }
             catch (TimeoutException)
             {
@@ -240,7 +240,7 @@ public static class PresetDownloads
 
     static void Done(LibraryItem preset)
     {
-        EventBus.Broadcast("library-synced", new { count = 0 });
+        EventBus.Broadcast("library-synced", new Events.LibrarySynced(0));
         LiascapePlayerProgram.PushItem(preset.VideoPath); // a rotation's skip flag for it follows
         SceneLoudnessOps.Imported(preset, "base"); // its loudness estimate needs the base's folder
         ScenePrewarmOps.Items([preset], "base"); // so does its build ahead of its first apply
@@ -249,7 +249,7 @@ public static class PresetDownloads
     static void Fail(string who, string baseId, string why)
     {
         Console.WriteLine($"workshop: {who}: its base {baseId} wasn't fetched — {why}");
-        EventBus.Broadcast("download-progress", new { id = PageUrl(baseId), value = 0.0, error = why });
+        EventBus.Broadcast("download-progress", new Events.DownloadProgress(PageUrl(baseId), 0.0, Error: why));
     }
 
     /// After a Subscribe (nothing imported) of a preset that Steam took (the Steam client or the sign-in): its base scene is
@@ -320,7 +320,7 @@ public static class PresetBases
             if (last == null || Same(last, now)) return;
             Console.WriteLine("library: a preset's base scene came, went or moved — a running rotation's items follow");
             LiascapePlayerProgram.PushItems();
-            EventBus.Broadcast("library-synced", new { count = 0 });
+            EventBus.Broadcast("library-synced", new Events.LibrarySynced(0));
         }
     }
 

@@ -279,7 +279,7 @@ sealed class Program
         if (live)
         {
             Liascape.Web.AppOps.EditPlaylistState("all", Added);
-            Liascape.Web.EventBus.Broadcast("playlist-changed", new { client = (string?)null });
+            Liascape.Web.EventBus.Broadcast("playlist-changed", new Liascape.Web.Events.PlaylistChanged(null));
         }
         else PlaylistService.UpdateState("all", Added);
 

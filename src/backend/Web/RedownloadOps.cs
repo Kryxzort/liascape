@@ -52,7 +52,7 @@ public static class RedownloadOps
         if (!_running.TryAdd(id, 0)) throw new Refused("It's already being downloaded again.");
         string page = PageUrl(id);
         var progress = new Progress<(double, string)>(t =>
-            EventBus.Broadcast("download-progress", new { id = page, value = Math.Max(0, t.Item1), status = t.Item2 }));
+            EventBus.Broadcast("download-progress", new Events.DownloadProgress(page, Math.Max(0, t.Item1), t.Item2)));
         try
         {
             bool owned = !LibraryService.IsSymlink(dir);
@@ -64,15 +64,15 @@ public static class RedownloadOps
                 LiascapePlayerProgram.PushItem(path);
                 // the library's own video copy whose new version names another file: its old play path is gone, so every page
                 // reads the library again (as after a sync) rather than patching an item that no longer exists
-                if (File.Exists(path) || Directory.Exists(path)) EventBus.Broadcast("library-item-changed", new { path, downloadIncomplete = false });
-                else EventBus.Broadcast("library-synced", new { count = 0 });
+                if (File.Exists(path) || Directory.Exists(path)) EventBus.ItemChanged(path, (nameof(Models.LibraryItem.DownloadIncomplete), false));
+                else EventBus.Broadcast("library-synced", new Events.LibrarySynced(0));
             }
             return r;
         }
         finally
         {
             _running.TryRemove(id, out _);
-            EventBus.Broadcast("download-progress", new { id = page, value = 1.0, done = true });
+            EventBus.Broadcast("download-progress", new Events.DownloadProgress(page, 1.0, Done: true));
         }
     }
 

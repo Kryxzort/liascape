@@ -552,8 +552,7 @@ public static class LiascapePlayerMedia
         if (!LibraryService.StoreFontStandIns(path, list)) return;
         LiascapePlayerClient.Log($"scene {Path.GetFileName(path)} fonts: "
             + (list.Count == 0 ? "every one installed" : string.Join(", ", list.Select(s => $"{s.Font} shown with {s.Shown}"))));
-        Liascape.Web.EventBus.Broadcast("library-item-changed",
-            new { path, fontStandIns = list.Count == 0 ? null : list.Select(s => new { font = s.Font, shown = s.Shown }).ToList() });
+        Liascape.Web.EventBus.ItemChanged(path, (nameof(LibraryItem.FontStandIns), list.Count == 0 ? null : list));
     }
 
     private static (string Path, List<FontStandIn> List)? _lastSceneFonts;

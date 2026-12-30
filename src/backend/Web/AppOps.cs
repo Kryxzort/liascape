@@ -160,7 +160,7 @@ public static class AppOps
     {
         if (string.IsNullOrEmpty(path) || !LibraryService.ClearCrashed(path)) return false;
         LiascapePlayerProgram.PushItem(path);
-        EventBus.Broadcast("library-item-changed", new { path, hasCrashed = false });
+        EventBus.ItemChanged(path, (nameof(LibraryItem.HasCrashed), false));
         return true;
     }
 
@@ -327,7 +327,8 @@ public static class AppOps
     private static void BroadcastValues(string path)
     {
         var m = LibraryStore.GetMeta(path);
-        EventBus.Broadcast("library-item-changed", new { path, volumeOverride = m?.Volume, speedOverride = m?.Speed, screens = LibraryService.OnScreens(m) });
+        EventBus.ItemChanged(path, (nameof(LibraryItem.VolumeOverride), m?.Volume), (nameof(LibraryItem.SpeedOverride), m?.Speed),
+            (nameof(LibraryItem.Screens), LibraryService.OnScreens(m)));
     }
 
     // the scene properties an Undo may bring back: the pictures they name stay (SceneFiles.Sweep)
@@ -360,7 +361,7 @@ public static class AppOps
     {
         var s = SettingsService.Load();
         var progress = new Progress<double>(v =>
-            EventBus.Broadcast("download-progress", new { id = sourceId, value = v }));
+            EventBus.Broadcast("download-progress", new Events.DownloadProgress(sourceId, v)));
 
         WallpaperDetail dl = detail;
         string? anim = animatedUrl;
@@ -372,9 +373,8 @@ public static class AppOps
             {
                 // held for Steam's cooldown (WorkshopDownloader.CooldownHeld): how long is left too, so a page that missed the
                 // steam-cooldown event counts down to the backend's end
-                var ap = new Progress<(double, string)>(t => EventBus.Broadcast("download-progress", t.Item2 == WorkshopDownloader.CooldownHeld
-                    ? new { id = sourceId, value = Math.Max(0, t.Item1), status = t.Item2, cooldownMs = (long?)Math.Ceiling(SteamGate.CooldownRemaining.TotalMilliseconds) }
-                    : new { id = sourceId, value = Math.Max(0, t.Item1), status = t.Item2, cooldownMs = (long?)null }));
+                var ap = new Progress<(double, string)>(t => EventBus.Broadcast("download-progress", new Events.DownloadProgressWorkshop(sourceId, Math.Max(0, t.Item1), t.Item2,
+                    t.Item2 == WorkshopDownloader.CooldownHeld ? (long)Math.Ceiling(SteamGate.CooldownRemaining.TotalMilliseconds) : null)));
                 string dir;
                 if (delivered != null) dir = delivered;
                 else if (oneOff)
@@ -414,7 +414,7 @@ public static class AppOps
             ScenePrewarmOps.Items([item], "download"); // …and its shader work, done before its first apply
             LibraryFactsOps.Kick("download"); // a web source's item: its frame size (a Workshop download saved Steam's tags)
             PreviewBackfill.Kick("download"); // its card's previews
-            EventBus.Broadcast("download-progress", new { id = sourceId, value = 1.0, done = true });
+            EventBus.Broadcast("download-progress", new Events.DownloadProgress(sourceId, 1.0, Done: true));
             // a preset brings its base scene, by this download's own mode and action (in the background, never throws)
             if (detail.IsWorkshopAcquire && item.IsScene && Presets.Read(item.VideoPath) != null) PresetDownloads.Start(item, () => PresetDownloads.FetchBaseAsync(item, oneOff, route));
             // …and one added from the Wallpaper Engine folder (Browse's "Wallpaper Engine (Local)") its base from beside it
@@ -434,7 +434,7 @@ public static class AppOps
         if (PlayerHelper.AdjustVolume(delta) is string item)
             BroadcastValues(item);
         else
-            EventBus.Broadcast("settings-changed", new { volume = SettingsService.Load().Volume });
+            EventBus.Broadcast("settings-changed", new Events.SettingsChangedVolume(SettingsService.Load().Volume));
     }
 
     // The keybind actions, `liascape <action>` (the words of `liascape volume up` joined by `-`), run here or forwarded to a
@@ -458,7 +458,7 @@ public static class AppOps
         {
             PlayerHelper.TogglePause();
             // the in-app background follows at once (a switch's resume reaches it through /current). Guard: probe-matrix pause:appBg
-            EventBus.Broadcast("pause-changed", new { paused = PlayerHelper.IsPausedNow() });
+            EventBus.Broadcast("pause-changed", new Events.PauseChanged(PlayerHelper.IsPausedNow()));
             return null;
         },
         ["stop"] = StopAndSay,
@@ -500,7 +500,7 @@ public static class AppOps
             PlayerHelper.EndRotation();
             if (cur != null) SettingsService.Update(s => s.LastSession = new LastSession { Paths = [cur] });
             // every page re-reads what plays (/current.timed goes false)
-            EventBus.Broadcast("wallpaper-changed", new { path = cur });
+            EventBus.Broadcast("wallpaper-changed", new Events.WallpaperChanged(cur));
             return;
         }
         var prog = PlayerProgram.For(target);
@@ -512,7 +512,7 @@ public static class AppOps
     }
 
     // the user's mute changed (toggle-mute, POST /mute): the tray's Mute follows. Guard: scripts/test-tray.sh § mute
-    public static void MuteChanged() => EventBus.Broadcast("mute-changed", new { muted = PlayerHelper.IsMuted });
+    public static void MuteChanged() => EventBus.Broadcast("mute-changed", new Events.MuteChanged(PlayerHelper.IsMuted));
 
     // A saved playlist (the tray's Playlists): into the playlist bar, as Load playlist puts it, then played. null = it plays.
     // `from`: the item it plays from (the quick switcher's Enter on a saved playlist's card), else its own start.
@@ -550,11 +550,11 @@ public static class AppOps
     {
         var prev = PlaylistService.LoadState(target);
         SavePlaylistState(p, target);
-        EventBus.Broadcast("playlist-changed", new { client = (string?)null, screen = target });
+        EventBus.Broadcast("playlist-changed", new Events.PlaylistChanged(null, target));
         if ((at >= 0 ? PlayFrom(p.VideoPaths, at, p.Settings, target) : PlayPlaylist(p.VideoPaths, p.Settings, target: target)) is not { Length: > 0 } why) return null;
         // the player refused it (nothing in it can play now): the bar, and a rotation that runs, get theirs back
         SavePlaylistState(prev ?? new CustomPlaylist(), target);
-        EventBus.Broadcast("playlist-changed", new { client = (string?)null, screen = target });
+        EventBus.Broadcast("playlist-changed", new Events.PlaylistChanged(null, target));
         return why;
     }
 
@@ -672,7 +672,7 @@ public static class AppOps
     private static string? StopAndSay()
     {
         PlayerHelper.Stop();
-        EventBus.Broadcast("wallpaper-changed", new { path = (string?)null });
+        EventBus.Broadcast("wallpaper-changed", new Events.WallpaperChanged(null));
         return null;
     }
 
@@ -722,7 +722,7 @@ public static class AppOps
         var path = prog.CurrentPath;
         string title = path == null ? "" : LibraryService.LoadAll().FirstOrDefault(i => i.VideoPath == path)?.Title ?? Path.GetFileNameWithoutExtension(path.TrimEnd('/'));
         info = keep ? $"Looping {title} on {name}. Its playlist stays on it until you toggle the loop again." : $"{name}'s playlist moves on again from {title}";
-        EventBus.Broadcast("toggle-loop-current", new { keep, path, message = info, screen = id });
+        EventBus.Broadcast("toggle-loop-current", new Events.ToggleLoopCurrent(keep, path, info, id));
         return null;
     }
 
@@ -740,7 +740,7 @@ public static class AppOps
             return path == null ? "nothing is playing" : $"no playlist is rotating — {title} already stays on screen";
         if (LiascapePlayerProgram.ToggleKeep() is not bool keep) return "the player didn't answer — nothing changed";
         info = keep ? $"Looping {title}. The playlist stays on it until you toggle the loop again." : $"The playlist moves on again from {title}";
-        EventBus.Broadcast("toggle-loop-current", new { keep, path, message = info });
+        EventBus.Broadcast("toggle-loop-current", new Events.ToggleLoopCurrent(keep, path, info));
         return null;
     }
 
@@ -760,7 +760,7 @@ public static class AppOps
 
     // `target`'s bar changed: every open page showing it re-reads it, but for the one whose change it was (`client`: its
     // X-Liascape-Client), which reads it by itself
-    private static void SayBar(string target, string? client) => EventBus.Broadcast("playlist-changed", new { client, screen = target });
+    private static void SayBar(string target, string? client) => EventBus.Broadcast("playlist-changed", new Events.PlaylistChanged(client, target));
 
     // What a trash took out of the library, until an Undo brings it back, and what "Clear library" deleted
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _trashed = new(StringComparer.Ordinal);
@@ -1008,7 +1008,7 @@ public static class AppOps
         // every open page re-reads the library (the Library drops the cards, the live background a removed video, a base's
         // presets grey out), the one that trashed too: its own read comes back equal (`keepSame`), so nothing flickers.
         // Guard: probe-settings bg:removedOutside
-        EventBus.Broadcast("library-synced", new { count = 0 });
+        EventBus.Broadcast("library-synced", new Events.LibrarySynced(0));
         return batchDir;
     }
 
@@ -1050,7 +1050,7 @@ public static class AppOps
             else if (left != null && left.Count < items!.Count) prog.SetItems(left);
         }
         foreach (var target in told) SayBar(target, null);
-        EventBus.Broadcast("library-synced", new { count = 0 });
+        EventBus.Broadcast("library-synced", new Events.LibrarySynced(0));
     }
 
     // A trash's items out of `target`'s saved bar, the rest of it as it is saved now → the bar before, and what left it, where
@@ -1136,7 +1136,7 @@ public static class AppOps
             }
             if (pl != null) ApplyBar("all", pl);
             PlayerHelper.Stop();
-            EventBus.Broadcast("wallpaper-changed", new { path = (string?)null });
+            EventBus.Broadcast("wallpaper-changed", new Events.WallpaperChanged(null));
             return;
         }
         var s = SettingsService.Load();
@@ -1166,7 +1166,7 @@ public static class AppOps
             }
         }
         PlayerHelper.Stop();
-        EventBus.Broadcast("wallpaper-changed", new { path = (string?)null });
+        EventBus.Broadcast("wallpaper-changed", new Events.WallpaperChanged(null));
     }
 
     // Kind: "trash" (items back in the library), "hide" (cards shown again), "screens" (a wallpaper set per screen again) or "playlist" (a saved playlist back, `Title` its name). Count, Title and Paths: what came back; Failed:
@@ -1488,7 +1488,7 @@ public static class AppOps
         if (followed || PresetsOf(back).Count > 0) LiascapePlayerProgram.PushItems();
         // the cards come back in every open page (the one that undid too: its own read comes back equal).
         // Guard: probe-settings bg:removedOutside
-        EventBus.Broadcast("library-synced", new { count = 0 });
+        EventBus.Broadcast("library-synced", new Events.LibrarySynced(0));
         foreach (var target in bars) SayBar(target, client); // after the library: a tile's picture is asked for first
     }
 
@@ -1503,7 +1503,7 @@ public static class AppOps
             try
             {
                 var msg = await WorkshopDownloader.ResubscribeAsync(ids, SettingsService.Load(), CancellationToken.None, titles);
-                if (msg != null) EventBus.Broadcast("unsub-progress", new { done = 0, total = 0, currentId = "", finished = true, openedInSteam = ids.Count, message = msg });
+                if (msg != null) EventBus.Broadcast("unsub-progress", new Events.UnsubProgressEnd(0, 0, "", true, ids.Count, msg));
             }
             catch (Exception e) { Console.WriteLine($"workshop: re-subscribing after undo failed: {e.Message}"); }
         });

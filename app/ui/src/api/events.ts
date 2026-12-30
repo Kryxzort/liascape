@@ -36,7 +36,8 @@ export type LiascapeEvent =
   // the backend changed an item itself: only the fields it sends (a volume keybind, a change of "Set per screen" → its own values; a scene's
   // loudness estimate / measurement → the loudness* fields)
   | { type: "library-item-changed"; payload: { path: string } & Partial<Pick<LibraryItem, "volumeOverride" | "speedOverride" | "screens" | "hasCrashed" | "loudnessLufs" | "loudnessEstimated" | "loudnessSeconds" | "loudnessConfidence" | "loudnessNote" | "fontStandIns"
-    | "downloadIncomplete" | "filesVersion" | "thumbnailPath" | "animatedThumbnailPath" | "presetReason" | "resolution" | "ageRating" | "tags">> }
+    | "downloadIncomplete" | "filesVersion" | "thumbnailPath" | "animatedThumbnailPath" | "presetReason" | "resolution" | "ageRating" | "tags"
+    | "youtubeUrl" | "baseTitle">> }
   // the background scene-loudness queue (imports and syncs measure every scene not measured yet): shaped like unsub-progress
   | { type: "scene-loudness-progress"; payload: { done: number; total: number; currentId: string; finished?: boolean; cancelled?: boolean } }
   // the library's background operations running now, the whole list on each change (the top bar's progress line)

@@ -155,7 +155,7 @@ public static class ServerHost
         _ = Task.Run(() =>
         {
             ItemFilesWatch.Follow();
-            try { Program.RunHeadlessAutoSync(); EventBus.Broadcast("library-synced", new { count = 0 }); }
+            try { Program.RunHeadlessAutoSync(); EventBus.Broadcast("library-synced", new Events.LibrarySynced(0)); }
             catch { }
             PresetBases.Watch(); // from here every base that comes, goes or moves reaches a running rotation
             // every scene without an offline loudness estimate for its current configuration (new since the last run,
@@ -221,7 +221,7 @@ public static class ServerHost
             // Guard: test-steam-signin.sh § 2 (presets) "download & apply"
             if (PresetDownloads.Pending(item.VideoPath) is { } baseFetch)
             {
-                EventBus.Broadcast("download-progress", new { id = result.PageUrl, value = 1.0, status = PresetDownloads.GettingBase });
+                EventBus.Broadcast("download-progress", new Events.DownloadProgress(result.PageUrl, 1.0, PresetDownloads.GettingBase));
                 await baseFetch.WaitAsync(ct);
             }
             IResult NotApplied(string why)
@@ -644,7 +644,7 @@ public static class ServerHost
             // Browse's sources follow Settings' switches in every open page (the saving page's id: it skips its own echo, which
             // could land after a newer flip of its own). Guard: probe-settings sources:live
             if (!prev.SourcesOn.OrderBy((kv) => kv.Key, StringComparer.Ordinal).SequenceEqual(s.SourcesOn.OrderBy((kv) => kv.Key, StringComparer.Ordinal)))
-                EventBus.Broadcast("settings-changed", new { sourcesOn = s.SourcesOn, client = ClientOf(req) });
+                EventBus.Broadcast("settings-changed", new Events.SettingsChangedSources(s.SourcesOn, ClientOf(req)));
             // the library's preview clips follow the quality, up and down, once the choice settles (off this thread)
             if (prev.VideoPreviewQuality != s.VideoPreviewQuality) ClipStore.QualityChanged(s.VideoPreviewQuality);
             // what every card shows changed: the previews made ahead of the cards follow it (planned off this thread)
@@ -782,7 +782,7 @@ public static class ServerHost
             var s = SettingsService.Load();
             ItemFilesWatch.Follow();
             var added = LibraryService.SyncWallpaperEngine(s.WorkshopFolder, s.AllowScenes, s.CopyFilesInsteadOfSymlinking);
-            EventBus.Broadcast("library-synced", new { count = added.Count });
+            EventBus.Broadcast("library-synced", new Events.LibrarySynced(added.Count));
             SceneLoudnessOps.AfterImport("sync"); // new scenes + any whose folder was incomplete last time
             ScenePrewarmOps.Paths(added, "sync");
             LibraryFactsOps.Kick("sync");
@@ -923,7 +923,7 @@ public static class ServerHost
             catch (JsonException e) { return Results.BadRequest(new { error = e.Message }); }
             // the saving page skips its own echo, every other page re-reads the playlist bar; the saving one too when a trashed
             // item was left out of what it sent (a playlist loaded since the delete shows it as an empty tile)
-            EventBus.Broadcast("playlist-changed", new { client = whole ? ClientOf(req) : null, screen = target });
+            EventBus.Broadcast("playlist-changed", new Events.PlaylistChanged(whole ? ClientOf(req) : null, target));
             return Results.Ok();
         });
         app.MapGet("/playlist/names", () => Results.Json(PlaylistService.ListNames()));

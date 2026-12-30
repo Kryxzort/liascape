@@ -103,7 +103,7 @@ public static class WorkshopSubOps
     }
 
     static void Progress(string id, double value, string? status, bool done = false, string? error = null, bool skipped = false) =>
-        EventBus.Broadcast("subscribe-progress", new { id, value, status, done, error, skipped });
+        EventBus.Broadcast("subscribe-progress", new Events.SubscribeProgress(id, value, status, done, error, skipped));
 
     /// Subscribe without importing. `{subscribed, inSteamTodo, message}`; throws what the subscribe threw (after saying so on WS).
     /// `viaSteamApp`: through the Steam client whatever the mode (WorkshopDownloader.SubscribeOnlyAsync).
@@ -162,7 +162,7 @@ public static class WorkshopSubOps
     /// the Library re-reads (its `subscribed` changed). The library's own copy stays (.claude/rules/backend/library.md § Layout).
     static void AfterSubscribe(string id)
     {
-        try { if (LibraryService.LoadAll().Any(i => i.WorkshopId == id)) EventBus.Broadcast("library-synced", new { count = 0 }); }
+        try { if (LibraryService.LoadAll().Any(i => i.WorkshopId == id)) EventBus.Broadcast("library-synced", new Events.LibrarySynced(0)); }
         catch (Exception e) { Console.WriteLine($"workshop: {id}: after subscribing, telling the Library failed: {e.Message}"); }
     }
 

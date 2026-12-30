@@ -119,7 +119,7 @@ public static class LinkImportOps
     // bytes checked against the kind its answer named, then moved in by ImportService with the address as its source.
     private static async Task<IResult> DirectAsync(string url, LinkImport.Kind kind, CancellationToken ct)
     {
-        var progress = new Progress<double>((v) => EventBus.Broadcast("download-progress", new { id = url, value = v }));
+        var progress = new Progress<double>((v) => EventBus.Broadcast("download-progress", new Events.DownloadProgress(url, v)));
         string stage = Directory.CreateDirectory(Path.Combine(LibraryService.TrashPath, $"link-{Guid.NewGuid():N}")).FullName;
         try
         {
@@ -140,7 +140,7 @@ public static class LinkImportOps
             if (item == null) return Refused("The downloaded file couldn't be imported.");
             LibraryFactsOps.Kick("link"); // its frame size
             PreviewBackfill.Kick("link"); // its card's previews
-            EventBus.Broadcast("download-progress", new { id = url, value = 1.0, done = true });
+            EventBus.Broadcast("download-progress", new Events.DownloadProgress(url, 1.0, Done: true));
             Console.WriteLine($"link: imported a file from {Host(url)}");
             return Results.Json(item);
         }

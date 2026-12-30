@@ -53,7 +53,7 @@ public static class SteamOps
     // Guard: scripts/test-workshop-social.sh § 4 "the cooldown's state and events"
     public static void CooldownChanged()
     {
-        lock (_cooldownEvents) EventBus.Broadcast("steam-cooldown", new { cooldownMs = CooldownMs() });
+        lock (_cooldownEvents) EventBus.Broadcast("steam-cooldown", new Events.SteamCooldown(CooldownMs()));
     }
 
     public static void StartQr()
@@ -71,14 +71,14 @@ public static class SteamOps
                     using var gen = new QRCodeGenerator();
                     using var data = gen.CreateQrCode(url, QRCodeGenerator.ECCLevel.Q);
                     var png = new PngByteQRCode(data).GetGraphic(8);
-                    EventBus.Broadcast("steam-qr", new { png = "data:image/png;base64," + Convert.ToBase64String(png) });
+                    EventBus.Broadcast("steam-qr", new Events.SteamQr("data:image/png;base64," + Convert.ToBase64String(png)));
                 }, ct);
 
                 SteamAuthService.SaveSignIn(refreshToken, steamId, accountName);
                 EventBus.Broadcast("steam-signed-in", Status());
             }
             catch (OperationCanceledException) { EventBus.Broadcast("steam-qr-cancelled"); }
-            catch (Exception e) { EventBus.Broadcast("steam-qr-error", new { message = e.Message }); }
+            catch (Exception e) { EventBus.Broadcast("steam-qr-error", new Events.SteamQrError(e.Message)); }
         });
     }
 
@@ -167,7 +167,7 @@ public static class SteamOps
         static void Fail(string message, bool rateLimited)
         {
             Console.WriteLine($"steam: password sign-in failed — {message}");
-            EventBus.Broadcast("steam-login-error", new { message, rateLimited });
+            EventBus.Broadcast("steam-login-error", new Events.SteamLoginError(message, rateLimited));
         }
     }
 
@@ -204,7 +204,7 @@ public static class SteamOps
             ct.Register(() => tcs.TrySetCanceled());
             hint = string.IsNullOrWhiteSpace(hint) ? null : hint.Trim() is { Length: > 100 } h ? h[..100] : hint.Trim();
             Console.WriteLine($"steam: password sign-in — Steam asks for {(kind == "email" ? "the code it emailed" : "the authenticator's code")}{(retry ? " (the last one was wrong)" : "")}");
-            EventBus.Broadcast("steam-login-code", new { kind, hint, retry });
+            EventBus.Broadcast("steam-login-code", new Events.SteamLoginCode(kind, hint, retry));
             return tcs.Task;
         }
 
@@ -212,7 +212,7 @@ public static class SteamOps
         {
             lock (_gate) { _sendConfirmCode = sendCode; _code = null; }
             Console.WriteLine("steam: password sign-in — waiting for the approval in the Steam app");
-            EventBus.Broadcast("steam-login-code", new { kind = "confirm", hint = (string?)null, retry = false });
+            EventBus.Broadcast("steam-login-code", new Events.SteamLoginCode("confirm", null, false));
         }
 
         public async Task<string?> SubmitAsync(string code)
@@ -224,7 +224,7 @@ public static class SteamOps
             bool ok;
             try { ok = await send(code); }
             catch (Exception e) { return $"Steam didn't take the code: {e.Message}"; }
-            if (!ok) EventBus.Broadcast("steam-login-code", new { kind = "confirm", hint = (string?)null, retry = true });
+            if (!ok) EventBus.Broadcast("steam-login-code", new Events.SteamLoginCode("confirm", null, true));
             return null;
         }
     }
@@ -292,17 +292,17 @@ public static class SteamOps
                         // the End below would leave the operation showing for good
                         var progress = new InlineProgress<(int Done, int Total, string CurrentId)>(t =>
                         {
-                            EventBus.Broadcast("unsub-progress", new { done = t.Done, total = t.Total, currentId = t.CurrentId });
+                            EventBus.Broadcast("unsub-progress", new Events.UnsubProgress(t.Done, t.Total, t.CurrentId));
                             LibraryOps.Set("unsubscribe", "steam", t.Done, t.Total);
                         });
                         var r = await WorkshopDownloader.DrainUnsubQueueAsync(SettingsService.Load(), progress, CancellationToken.None);
                         LibraryOps.End("unsubscribe");
-                        EventBus.Broadcast("unsub-progress", new { done = 0, total = 0, currentId = "", finished = true, openedInSteam = r.OpenedInSteam, message = r.Message });
+                        EventBus.Broadcast("unsub-progress", new Events.UnsubProgressEnd(0, 0, "", true, r.OpenedInSteam, r.Message));
                     }
                     catch (Exception e)
                     {
                         LibraryOps.End("unsubscribe");
-                        EventBus.Broadcast("unsub-progress", new { error = e.Message, finished = true });
+                        EventBus.Broadcast("unsub-progress", new Events.UnsubProgressFailed(e.Message, true));
                     }
                 }
             }

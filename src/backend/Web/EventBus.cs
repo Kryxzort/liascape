@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
@@ -35,6 +36,18 @@ public static class EventBus
         }
     }
 
+    // WS `library-item-changed` {path, …}: only the fields that changed, each named by LibraryItem's own (`nameof`), a null one
+    // sent as null: a page lays them over its copy, so a field that didn't change must never be there.
+    public static void ItemChanged(string path, params (string Field, object? Value)[] fields)
+    {
+        var payload = new Dictionary<string, object?> { ["path"] = path };
+        foreach (var (field, value) in fields) payload[Wire(field)] = value;
+        Broadcast("library-item-changed", payload);
+    }
+
+    // a C# property's name as the JSON carries it
+    internal static string Wire(string property) => JsonNamingPolicy.CamelCase.ConvertName(property);
+
     private static async System.Threading.Tasks.Task SendAsync(Guid id, (WebSocket Sock, SemaphoreSlim Gate) c, byte[] bytes)
     {
         await c.Gate.WaitAsync();
@@ -64,11 +77,11 @@ public static class EventBus
     // to the UI over WS.
     public static void WirePlayer()
     {
-        PlayerHelper.OnWallpaperChanged = (p, screen) => Broadcast("wallpaper-changed", new { path = p, screen });
-        PlayerHelper.OnSceneCrashed = p => Broadcast("scene-crashed", new { path = p });
-        PlayerHelper.OnSceneVramStoppedCb = (p, used, limit, msg) => Broadcast("scene-vram-stopped", new { path = p, usedMib = used, limitMib = limit, message = msg });
-        PlayerHelper.OnScenesBlockedCb = r => Broadcast("scenes-blocked", new { reason = r });
-        PlayerHelper.OnVramHoldCb = m => Broadcast("vram-hold", new { message = m });
+        PlayerHelper.OnWallpaperChanged = (p, screen) => Broadcast("wallpaper-changed", new Events.WallpaperChanged(p, screen));
+        PlayerHelper.OnSceneCrashed = p => Broadcast("scene-crashed", new Events.SceneCrashed(p));
+        PlayerHelper.OnSceneVramStoppedCb = (p, used, limit, msg) => Broadcast("scene-vram-stopped", new Events.SceneVramStopped(p, used, limit, msg));
+        PlayerHelper.OnScenesBlockedCb = r => Broadcast("scenes-blocked", new Events.ScenesBlocked(r));
+        PlayerHelper.OnVramHoldCb = m => Broadcast("vram-hold", new Events.VramHold(m));
         Liascape.Player.LiascapePlayerScreens.OnChanged = v => Broadcast("screens-changed", v);
     }
 }

@@ -166,8 +166,8 @@ public static class LibraryFactsOps
                 }));
             }
             Save(changes);
-            foreach (var (path, url) in trailers) EventBus.Broadcast("library-item-changed", new { path, youtubeUrl = url });
-            if (tagged > 0) EventBus.Broadcast("library-synced", new { count = 0 });
+            foreach (var (path, url) in trailers) EventBus.ItemChanged(path, (nameof(LibraryItem.YoutubeUrl), url));
+            if (tagged > 0) EventBus.Broadcast("library-synced", new Events.LibrarySynced(0));
             Console.WriteLine($"library-facts: Steam's servers answered {todo.Count - pages.Count} item(s) in {(DateTime.UtcNow - t0).TotalSeconds:0.0} s — "
                 + $"{tagged} tagged, {gone} not on the Workshop; trailers: {found} found, {none} without");
         }
@@ -200,7 +200,7 @@ public static class LibraryFactsOps
             inARow = 0;
             var at = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             Save([(e, (m) => { if (url != null) m.YoutubeUrl = url; m.TrailerCheckedAt = at; })]);
-            if (url != null) { found++; EventBus.Broadcast("library-item-changed", new { path = e.Item.VideoPath, youtubeUrl = url }); }
+            if (url != null) { found++; EventBus.ItemChanged(e.Item.VideoPath, (nameof(LibraryItem.YoutubeUrl), url)); }
             else none++;
         }
         Console.WriteLine($"library-facts: trailer pages finished — {found} found, {none} without, {fails} couldn't be checked");
@@ -225,7 +225,7 @@ public static class LibraryFactsOps
             if (changes.Count == 0) return;
             Save(changes);
             changes.Clear();
-            EventBus.Broadcast("library-synced", new { count = 0 });
+            EventBus.Broadcast("library-synced", new Events.LibrarySynced(0));
         }
         foreach (var (e, root, stamp) in todo)
         {
@@ -347,7 +347,7 @@ public static class LibraryFactsOps
             if (changes.Count == 0) return;
             Save(changes);
             changes.Clear();
-            EventBus.Broadcast("library-synced", new { count = 0 });
+            EventBus.Broadcast("library-synced", new Events.LibrarySynced(0));
         }
         foreach (var (e, file, stamp) in todo)
         {

@@ -206,7 +206,7 @@ public static class FolderImportOps
             catch (Exception e) when (PendingImports.Stopping) { Console.WriteLine($"import: {f.Path}: {e.Message}"); return added; }
             catch (Exception e) { Console.WriteLine($"import: {f.Path}: {e.Message}"); failed.Add(ImportFailures.Of(f, e)); batch.Failed(f.Path); }
             Step(1);
-            if (DateTime.UtcNow - shown > TimeSpan.FromSeconds(1)) { shown = DateTime.UtcNow; EventBus.Broadcast("library-synced", new { count = added.Count }); }
+            if (DateTime.UtcNow - shown > TimeSpan.FromSeconds(1)) { shown = DateTime.UtcNow; EventBus.Broadcast("library-synced", new Events.LibrarySynced(added.Count)); }
         }
         if (PendingImports.Stopping) return added;
         added.InsertRange(0, FromLibrary(batch.LandedBefore));
@@ -296,7 +296,7 @@ public static class FolderImportOps
     // the cards' previews; with "Add new wallpapers to the playlist" on, the new items join it (Program.AddToPlaylist).
     private static void AfterImport(List<LibraryItem> added, string why)
     {
-        EventBus.Broadcast("library-synced", new { count = added.Count });
+        EventBus.Broadcast("library-synced", new Events.LibrarySynced(added.Count));
         if (added.Count == 0) return;
         Program.AddToPlaylist(added.Select(i => i.VideoPath).ToList(), live: true);
         if (added.Any(i => i.IsScene)) SceneLoudnessOps.AfterImport(why);
@@ -341,7 +341,7 @@ public static class FolderImportOps
     }
 
     private static void Broadcast() =>
-        EventBus.Broadcast("settings-changed", new { watchedFolders = SettingsService.Load().WatchedFolders.Select(w => new { path = w.Path, copy = w.Copy, skip = w.Skip }) });
+        EventBus.Broadcast("settings-changed", new Events.SettingsChangedFolders(SettingsService.Load().WatchedFolders));
 
     // The library's items a user deletes or trashes: a watched folder never brings them back (their sources join its Skip).
     public static void Forget(IEnumerable<LibraryItem> items)
@@ -491,7 +491,7 @@ public static class FolderImportOps
                 changed = true;
             }
         }
-        if (changed) EventBus.Broadcast("library-synced", new { count = 0 });
+        if (changed) EventBus.Broadcast("library-synced", new Events.LibrarySynced(0));
         return unsettled;
     }
 

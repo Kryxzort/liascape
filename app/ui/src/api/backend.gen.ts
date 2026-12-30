@@ -177,6 +177,121 @@ export interface ErrorAnswer {
   cooldownMs?: number | null;
   reason?: string | null;
 }
+export interface EventsDownloadProgress {
+  id?: string;
+  value?: number;
+  status?: string | null;
+  done?: boolean | null;
+  error?: string | null;
+}
+export interface EventsDownloadProgressWorkshop {
+  id?: string;
+  value?: number;
+  status?: string;
+  cooldownMs?: number | null;
+}
+export interface EventsLibrarySynced {
+  count?: number;
+}
+export interface EventsMuteChanged {
+  muted?: boolean;
+}
+export interface EventsPauseChanged {
+  paused?: boolean;
+}
+export interface EventsPlaylistChanged {
+  client?: string | null;
+  screen?: string | null;
+}
+export interface EventsSceneCrashed {
+  path?: string;
+}
+export interface EventsSceneLoudnessProgress {
+  done?: number;
+  total?: number;
+  currentId?: string;
+  finished?: boolean | null;
+  cancelled?: boolean | null;
+}
+export interface EventsSceneVramStopped {
+  path?: string;
+  usedMib?: number;
+  limitMib?: number;
+  message?: string;
+}
+export interface EventsScenesBlocked {
+  reason?: string | null;
+}
+export interface EventsSettingsChangedFolders {
+  watchedFolders?: WatchedFolder[];
+}
+export interface EventsSettingsChangedSources {
+  sourcesOn?: Record<string, boolean>;
+  client?: string | null;
+}
+export interface EventsSettingsChangedVolume {
+  volume?: number;
+}
+export interface EventsSteamCooldown {
+  cooldownMs?: number;
+}
+export interface EventsSteamLoginCode {
+  kind?: string;
+  hint?: string | null;
+  retry?: boolean;
+}
+export interface EventsSteamLoginError {
+  message?: string;
+  rateLimited?: boolean;
+}
+export interface EventsSteamQr {
+  png?: string;
+}
+export interface EventsSteamQrError {
+  message?: string;
+}
+export interface EventsSubscribeProgress {
+  id?: string;
+  value?: number;
+  status?: string | null;
+  done?: boolean;
+  error?: string | null;
+  skipped?: boolean;
+}
+export interface EventsToggleLoopCurrent {
+  keep?: boolean;
+  path?: string | null;
+  message?: string | null;
+  screen?: string | null;
+}
+export interface EventsUnsubProgress {
+  done?: number;
+  total?: number;
+  currentId?: string;
+}
+export interface EventsUnsubProgressEnd {
+  done?: number;
+  total?: number;
+  currentId?: string;
+  finished?: boolean;
+  openedInSteam?: number;
+  message?: string | null;
+}
+export interface EventsUnsubProgressFailed {
+  error?: string;
+  finished?: boolean;
+}
+export interface EventsVramHold {
+  message?: string | null;
+}
+export interface EventsWallpaperChanged {
+  path?: string | null;
+  screen?: string | null;
+}
+export interface EventsWorkshopFavorites {
+  version?: number;
+  loading?: WorkshopFavoritesProgress | null;
+}
 export interface FeatureHealthFeature {
   id?: string;
   label?: string;

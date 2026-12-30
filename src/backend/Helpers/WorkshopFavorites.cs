@@ -316,7 +316,7 @@ public static class WorkshopFavorites
     {
         var v = ++_version;
         var l = a.Loading;
-        EventBus.Broadcast("workshop-favorites", new { version = v, loading = l == null ? null : new { done = l.Done, total = l.Total } });
+        EventBus.Broadcast("workshop-favorites", new Events.WorkshopFavorites(v, l));
     }
 
     // The list shown while a load runs: what it has so far, unless an earlier attempt that failed got further

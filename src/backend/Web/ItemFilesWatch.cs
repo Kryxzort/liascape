@@ -46,7 +46,7 @@ public static class ItemFilesWatch
         try
         {
             if (LibraryService.FollowMovedLinks(SettingsService.Load().WorkshopFolder).Count == 0) return false;
-            EventBus.Broadcast("library-synced", new { count = 0 });
+            EventBus.Broadcast("library-synced", new Events.LibrarySynced(0));
             LiascapePlayerProgram.PushItems();
             LibraryFactsOps.Kick("moved"); // their size on disk is kept with the folder it was measured at
             return true;
@@ -134,30 +134,30 @@ public static class ItemFilesWatch
         if (was == null || was.VideoPath != now.VideoPath || was.IsScene != now.IsScene || was.IsPreset != now.IsPreset)
         {
             Console.WriteLine($"library: {now.VideoPath}: its files changed — every page reads the library again");
-            EventBus.Broadcast("library-synced", new { count = 0 });
+            EventBus.Broadcast("library-synced", new Events.LibrarySynced(0));
             LiascapePlayerProgram.PushItems();
             return;
         }
-        var changed = new Dictionary<string, object?> { ["path"] = now.VideoPath };
-        void Diff<T>(string name, T a, T b) { if (!EqualityComparer<T>.Default.Equals(a, b)) changed[name] = b; }
-        Diff("filesVersion", was.FilesVersion, now.FilesVersion);
-        Diff("downloadIncomplete", was.DownloadIncomplete, now.DownloadIncomplete);
-        Diff("thumbnailPath", was.ThumbnailPath, now.ThumbnailPath);
-        Diff("animatedThumbnailPath", was.AnimatedThumbnailPath, now.AnimatedThumbnailPath);
-        Diff("presetReason", was.PresetReason, now.PresetReason);
-        Diff("resolution", was.Resolution, now.Resolution);
-        Diff("ageRating", was.AgeRating, now.AgeRating);
-        if (!(was.Tags ?? []).SequenceEqual(now.Tags ?? [])) changed["tags"] = now.Tags;
-        if (changed.Count == 1) return;
-        Console.WriteLine($"library: {now.VideoPath}: its files changed ({string.Join(", ", changed.Keys.Skip(1))})");
-        EventBus.Broadcast("library-item-changed", changed);
+        var changed = new List<(string Field, object? Value)>();
+        void Diff<T>(string name, T a, T b) { if (!EqualityComparer<T>.Default.Equals(a, b)) changed.Add((name, b)); }
+        Diff(nameof(LibraryItem.FilesVersion), was.FilesVersion, now.FilesVersion);
+        Diff(nameof(LibraryItem.DownloadIncomplete), was.DownloadIncomplete, now.DownloadIncomplete);
+        Diff(nameof(LibraryItem.ThumbnailPath), was.ThumbnailPath, now.ThumbnailPath);
+        Diff(nameof(LibraryItem.AnimatedThumbnailPath), was.AnimatedThumbnailPath, now.AnimatedThumbnailPath);
+        Diff(nameof(LibraryItem.PresetReason), was.PresetReason, now.PresetReason);
+        Diff(nameof(LibraryItem.Resolution), was.Resolution, now.Resolution);
+        Diff(nameof(LibraryItem.AgeRating), was.AgeRating, now.AgeRating);
+        if (!(was.Tags ?? []).SequenceEqual(now.Tags ?? [])) changed.Add((nameof(LibraryItem.Tags), now.Tags));
+        if (changed.Count == 0) return;
+        Console.WriteLine($"library: {now.VideoPath}: its files changed ({string.Join(", ", changed.Select(c => EventBus.Wire(c.Field)))})");
+        EventBus.ItemChanged(now.VideoPath, [.. changed]);
         if (was.DownloadIncomplete == now.DownloadIncomplete) return;
         // whole or empty now: its rotation skip flag follows, and so do the presets it is the base of (their reason is its
         // state: "Its base scene's download is incomplete"), wherever they live in the library
         if (now.IsScene && !now.IsPreset && now.WorkshopId is { } id)
         {
             foreach (var p in LibraryService.LoadAll().Where(i => i.IsPreset && i.BaseWorkshopId == id))
-                EventBus.Broadcast("library-item-changed", new { path = p.VideoPath, presetReason = p.PresetReason });
+                EventBus.ItemChanged(p.VideoPath, (nameof(LibraryItem.PresetReason), p.PresetReason));
             LiascapePlayerProgram.PushItems();
         }
         else LiascapePlayerProgram.PushItem(now.VideoPath);

@@ -530,11 +530,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 - [ ] The rest of the web API under the UI's compile-time check (`scripts/test-backend-api-shapes.sh`: `[ApiShape]` C#
       types → `app/ui/src/api/backend.gen.ts` → `backend.check.ts` / `satisfies` in `client.ts`). Covered: the library,
       playlists, `/current`, settings' own answers (themes, health, autostart, monitors), Browse's results, the Steam and
-      Workshop answers and every request record. Still anonymous objects the check can't see: `/player-engine`,
+      Workshop answers, the WS events' payloads and every request record. Still anonymous objects the check can't see: `/player-engine`,
       `/cache/size` and `/cache/clear`, `/library/redownload`, the import-link / download extras, the small
-      `{queued}` / `{cleared}` / `{added}` / `{features}` / `{ops}` wrappers; the store's `settings` (a
-      `Record<string, unknown>`: its keys against the generated `AppSettings`); and the WS events' payloads (only their
-      names are checked).
+      `{queued}` / `{cleared}` / `{added}` / `{features}` wrappers; and the store's `settings` (a
+      `Record<string, unknown>`: its keys against the generated `AppSettings`).
 - [ ] The adapter-vs-schema check (`scripts/check-player-api-schema.py`) resolves a field to the shape that produces it:
       a read of `p` from `state.programs[]` is checked against `ProgramStatus` (a rename of `path` there is missed while
       another shape still has a `path`), and a compared string (`Str(p, "phase") is "scheduled"`) against that shape's

@@ -5,6 +5,7 @@
 // `Sends` below for a body the caller builds). scripts/test-backend-api-shapes.sh keeps backend.gen.ts current.
 import type * as B from "./backend.gen";
 import type * as UI from "./client";
+import type { LiascapeEvent } from "./events";
 
 type Kind<X> = X extends undefined | null ? never : X extends string ? "string" : X extends number ? "number" : X extends boolean ? "boolean"
   : X extends readonly unknown[] ? "array" : X extends object ? "object" : "unknown";
@@ -30,7 +31,53 @@ type Card = Omit<UI.Wallpaper, "src">;
 // the Steam to-do with an entry in it: it never sends `finished`, which only tells the two apart
 type TodoStep = Omit<Exclude<UI.SteamTodo, { finished: true }>, "finished">;
 
+// the WS events: what the backend sends under each name (src/backend/Web/Events.cs; an event with several forms: all of
+// them). One the UI handles and this doesn't name fails the compile too.
+interface Events {
+  "wallpaper-changed": B.EventsWallpaperChanged;
+  "screens-changed": B.ScreensView;
+  "settings-changed": Record<string, unknown>; // AppSettings' own fields: `Checked` below
+  "scene-crashed": B.EventsSceneCrashed;
+  "scene-vram-stopped": B.EventsSceneVramStopped;
+  "scenes-blocked": B.EventsScenesBlocked;
+  "vram-hold": B.EventsVramHold;
+  "pause-changed": B.EventsPauseChanged;
+  "mute-changed": B.EventsMuteChanged;
+  "tray-changed": Record<string, never>;
+  "toggle-loop-current": B.EventsToggleLoopCurrent;
+  "download-progress": B.EventsDownloadProgress & B.EventsDownloadProgressWorkshop;
+  "unsub-progress": B.EventsUnsubProgress & B.EventsUnsubProgressEnd & B.EventsUnsubProgressFailed;
+  "steam-todo": B.SteamTodoFinishedAnswer; // and with an entry in it: `TodoStep`
+  "subscribe-progress": B.EventsSubscribeProgress;
+  "library-synced": B.EventsLibrarySynced;
+  "hidden-changed": B.HiddenItemsState;
+  "library-item-changed": { path: string } & B.LibraryItem;
+  "scene-loudness-progress": B.EventsSceneLoudnessProgress;
+  "library-ops": B.LibraryOpsOpsAnswer;
+  "import-failures": B.ImportFailuresAnswer;
+  "playlist-changed": B.EventsPlaylistChanged;
+  "steam-qr": B.EventsSteamQr;
+  "workshop-favorites": B.EventsWorkshopFavorites;
+  "steam-signed-in": B.SteamOpsStatusAnswer;
+  "steam-status": B.SteamOpsStatusAnswer;
+  "steam-cooldown": B.EventsSteamCooldown;
+  "steam-qr-error": B.EventsSteamQrError;
+  "steam-qr-cancelled": null;
+  "steam-login-code": B.EventsSteamLoginCode;
+  "steam-login-error": B.EventsSteamLoginError;
+  "steam-login-cancelled": null;
+}
+type Payload<N> = Extract<LiascapeEvent, { type: N }>["payload"];
+// true, or each payload field the UI reads that isn't sent (or is of another kind), as "<event>.<field>"
+type EventMisreads = { [N in LiascapeEvent["type"]]: Reads<Payload<N>, Events[N]> extends true ? never : `${N}.${Reads<Payload<N>, Events[N]> & string}` }[LiascapeEvent["type"]];
+
 export type Checked = [
+  // WS events: every payload; then the parts of one, and the settings the backend changes by itself
+  Ok<[EventMisreads] extends [never] ? true : EventMisreads>,
+  Ok<Reads<NonNullable<Payload<"workshop-favorites">["loading"]>, B.WorkshopFavoritesProgress>>,
+  Ok<Reads<B.EventsSettingsChangedVolume, B.AppSettings>>,
+  Ok<Reads<Omit<B.EventsSettingsChangedSources, "client">, B.AppSettings>>,
+  Ok<Reads<B.EventsSettingsChangedFolders, B.AppSettings>>,
   // library
   Ok<Reads<UI.LibraryItem, B.LibraryItem>>,
   Ok<Sends<UI.LibraryItem, B.LibraryItem>>,
