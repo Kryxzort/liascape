@@ -36,6 +36,8 @@
 //                    true number (motion on, motion off, prefers-reduced-motion); picture plbar-text-count-on.png
 //   dialog:escape    Escape closes the dialog on top alone, whatever has the focus: the transitions picker, then Playlist settings
 //                    under it; Load Playlist, but not from a name being edited, which it leaves first
+//   dialog:noEffects the transitions picker when the effects can't be read: said with Retry, Toggle all and Default at rest (they would
+//                    save none over the chosen ones); Retry brings the list, the same effects still chosen
 //   dialog:rename:<on|off>  Load Playlist's rename, by keys and pointer: the name turns into a field in place (a fade), a taken name
 //                    is refused with why and the edit stays, Escape leaves it, Enter saves; the renamed row glides to its place
 //                    (motion off: takes it at once); pictures with glow off and the live wallpaper behind the page too
@@ -738,6 +740,31 @@ app.whenReady().then(async () => {
         if ((await dialogs()) !== 1 || await js(`!!document.querySelector(".pl-rename")`)) v.push("Escape in a name being edited doesn't leave the edit alone");
         key("Escape");
         if (!(await left(0))) v.push("Escape doesn't close Load Playlist");
+        return v;
+      } finally { await reload(); }
+    });
+    await cell("dialog:noEffects", async () => {
+      const v = [], J = JSON.stringify;
+      try {
+        const fx = (await http("GET", "/transitions")).json, chosen = [fx.find((e) => !e.defaultOn) ?? fx[0], fx.findLast((e) => e.defaultOn)].map((e) => e.id);
+        const names = J(fx.filter((e) => chosen.includes(e.id)).map((e) => e.name).sort());
+        const saved = async () => J((await http("GET", "/playlist/state")).json.settings.transitionEffectIds);
+        await open({ transitionEffectIds: chosen }); // the page's list of effects is kept once read: a fresh page
+        if ((await saved()) !== J(chosen)) return [`the chosen effects are ${await saved()}, want ${J(chosen)} — proved nothing`];
+        await page(`const f = window.fetch; window.fetch = (u, o) => { if (new URL(String(u), location.href).pathname !== "/transitions") return f(u, o); window.fetch = f; return Promise.reject(new TypeError("Failed to fetch")); };
+          document.querySelector('.playlist-bar-head [title="Playlist settings"]').click();`); await sleep(600);
+        await page(`document.querySelector(".tr-open").click();`); await sleep(700);
+        const picker = () => page(`const m = document.querySelector(".tr-modal"), b = (t) => [...m.querySelectorAll(".tr-row .btn")].find((e) => e.textContent.trim() === t);
+          return { says: m.querySelector(".tr-empty")?.textContent ?? null, rest: ["Toggle all", "Default"].map((t) => b(t).disabled), on: [...m.querySelectorAll(".tr-chip.on")].map((e) => e.textContent.trim()).sort(), count: m.querySelector(".tr-count").textContent };`);
+        const a = await picker();
+        if (a.says !== "Couldn't load the effects. Retry") v.push(`it says ${JSON.stringify(a.says)}`);
+        if (a.rest.join() !== "true,true") v.push(`with no effects read, Toggle all and Default can be pressed (at rest: ${a.rest})`);
+        await page(`[...document.querySelectorAll(".tr-modal .tr-row .btn")].find((e) => e.textContent.trim() === "Default").click();`); await sleep(400);
+        if ((await picker()).count !== "2 selected" || (await saved()) !== J(chosen)) v.push(`Default pressed without the list: ${(await picker()).count}, saved ${await saved()}, want ${J(chosen)}`);
+        if (!(await page(`const r = document.querySelector(".tr-empty button"); r?.click(); return !!r;`))) return [...v, "no Retry"];
+        if (await until(async () => J((await picker()).on) === names, 3000) === null) v.push(`after Retry: ${J(await picker())}, want ${names} on`);
+        if ((await saved()) !== J(chosen)) v.push(`after Retry the saved effects are ${await saved()}, want ${J(chosen)}`);
+        if ((await picker()).rest.join() !== "false,false") v.push("after Retry the two buttons still rest");
         return v;
       } finally { await reload(); }
     });

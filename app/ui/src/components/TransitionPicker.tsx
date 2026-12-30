@@ -38,10 +38,16 @@ export function TransitionPicker({
   const videoScale = useStore((s) => (s.settings?.videoScale as string) ?? "fill");
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
+  const [failed, setFailed] = useState(false), [asks, setAsks] = useState(0);
   useEffect(() => {
     if (!open || _catalog) return;
-    api.transitions().then((e) => { _catalog = e; setEffects(e); }).catch(() => {});
-  }, [open]);
+    let alive = true;
+    api.transitions().then((e) => { _catalog = e; setEffects(e); }).catch(() => { if (alive) setFailed(true); });
+    return () => { alive = false; setFailed(false); };
+  }, [open, asks]);
+  // with no list to choose from, "Toggle all" and "Default" would save an empty choice over the user's.
+  // Guard: probe-plbar dialog:noEffects
+  const known = effects.length > 0;
 
   // shuffle is always-on now (the toggle was removed) — keep the persisted flag true.
   useEffect(() => { if (open && value.transitionShuffle !== true) onChange({ transitionShuffle: true }); }, [open, value.transitionShuffle]); // eslint-disable-line
@@ -159,10 +165,10 @@ export function TransitionPicker({
                   <div className="tr-search"><Search size={14} />
                     <input placeholder="Search effects…" value={q} disabled={!en} onChange={(e) => setQ(e.target.value)} /></div>
                   <span className="tr-count">{sel.size} selected</span>
-                  <button className="btn ghost ico" disabled={!en}
+                  <button className="btn ghost ico" disabled={!en || !known}
                     onClick={() => setIds(sel.size >= effects.length ? [] : effects.map((e) => e.id))}>
                     <CheckCheck size={14} />Toggle all</button>
-                  <button className="btn ghost ico" disabled={!en} onClick={() => setIds(effects.filter((e) => e.defaultOn).map((e) => e.id))}><Star size={14} />Default</button>
+                  <button className="btn ghost ico" disabled={!en || !known} onClick={() => setIds(effects.filter((e) => e.defaultOn).map((e) => e.id))}><Star size={14} />Default</button>
                 </div>
 
                 {/* sections: category label + text-label chips */}
@@ -179,7 +185,8 @@ export function TransitionPicker({
                       </div>
                     </div>
                   ))}
-                  {sections.length === 0 && <div className="tr-empty">No effects match.</div>}
+                  {sections.length === 0 && (known || failed) && <div className="tr-empty">{known ? "No effects match."
+                    : <>Couldn't load the effects. <button className="mini" onClick={() => setAsks((n) => n + 1)}>Retry</button></>}</div>}
                 </div>
               </div>
             </div>
