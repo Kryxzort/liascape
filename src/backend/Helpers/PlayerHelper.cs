@@ -548,12 +548,21 @@ public static class PlayerHelper
     // (rotations skip it unless whitelisted, D6; a click still plays it), the UI told (WS `scene-crashed`), and — by
     // design — a rotation PLAYING it advances at once (the player's program; its skip flag follows the mark). A single
     // wallpaper keeps what the player shows (its last frame or preview, silent).
-    public static void OnSceneBroken(string path)
+    // Throws when the mark couldn't be saved, after all of that: it holds for this run (LibraryService.MarkCrashed), and the
+    // player's outbox keeps the fact until a drain can store it. `at`: when it broke, for one a drain brings (null = just
+    // now); one that changes nothing (already marked, cleared since) is told to nobody again.
+    // Guard: player-selftest OutboxDrainAssertions
+    public static void OnSceneBroken(string path, DateTimeOffset? at = null)
     {
         if (string.IsNullOrEmpty(path) || !IsScenePath(path)) return;
-        LibraryService.MarkCrashed(path);
-        OnSceneCrashed?.Invoke(path);
-        AdvanceIfPlaying(path, "scene broken while playing");
+        bool saved = LibraryService.MarkCrashed(path, at, out bool news);
+        if (news)
+        {
+            if (at != null) LiascapePlayerClient.Log($"scene {System.IO.Path.GetFileName(path)} broke while the backend was away — marked crashed");
+            OnSceneCrashed?.Invoke(path);
+            AdvanceIfPlaying(path, "scene broken while playing");
+        }
+        if (!saved) throw new System.IO.IOException($"the crash mark of {System.IO.Path.GetFileName(path)} isn't saved");
     }
 
     // `scene.vram_exceeded` — the player's VRAM guard stopped this scene's worker (it used more than

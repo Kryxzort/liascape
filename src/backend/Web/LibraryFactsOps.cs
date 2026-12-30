@@ -308,6 +308,19 @@ public static class LibraryFactsOps
             BitConverter.ToUInt64(b, 32), (long)BitConverter.ToUInt64(b, 40));
     }
 
+    // When the file, folder or link itself was made (unix ms; never its target's); null = not known here.
+    // statx's btime is its s64 seconds @80 and u32 nanoseconds @88.
+    internal static long? BornMs(string path)
+    {
+        const uint StatxBtime = 0x800;
+        if (_noStatx) return null;
+        var b = new byte[256];
+        try { if (statx(AtFdCwd, path, AtSymlinkNoFollow, StatxBtime, b) != 0) return null; }
+        catch (EntryPointNotFoundException) { _noStatx = true; return null; }
+        if ((BitConverter.ToUInt32(b, 0) & StatxBtime) == 0) return null;
+        return BitConverter.ToInt64(b, 80) * 1000 + BitConverter.ToUInt32(b, 88) / 1_000_000;
+    }
+
     // ---- frame sizes ----
 
     private static async Task FrameSizePassAsync(string why)

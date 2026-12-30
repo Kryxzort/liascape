@@ -145,10 +145,15 @@ A switch or stop lost to a stall (`LostToStall`) becomes the intent, logged, and
 `SwitchAndWait` returns `handoff` | `cancelled:…` | `failed:…` | `unreachable` | `caller-cancelled`.
 
 Outbox drain (`DrainOutbox`, on every subscribe ack, one at a time): `outbox.read` page by page, each entry to
-`OutboxEvent` in seq order, then `outbox.ack` once every handler returned — a handler that throws stops the drain and
-the next subscription retries from there. Live events are acked only as an unbroken run after the last ack
-(`AdvanceAcked`), so a store still running holds later acks back. No handler hooked → no drain (an ack would lose
-them), which is why `Sync` calls `Hook()` first.
+`OutboxEvent` in seq order, then `outbox.ack`. A handler that throws (its fact isn't saved: an index that can't be read
+or written) stops no other fact, only the ack, which covers what came before the first such entry; the next subscription
+reads it and all after it again, so a repeat must show nothing: a scene already marked, gone, or whose mark the user
+cleared since (`LibMeta.CrashClearedAt` against the entry's `t_wall`) is passed over, and so is a break older than the
+item's own folder or link (`LibraryStore.MadeAfter`: the name is another copy's now). A mark that can't be saved holds in
+memory for the run (`LibraryService.MarkCrashed`) and is told at once. "Gone" needs a library that is there: one on a
+drive that isn't mounted saves nothing and its entries stay. Live events are acked only as an
+unbroken run after the last ack (`AdvanceAcked`), so a store still running holds later acks back. No handler hooked →
+no drain (an ack would lose them), which is why `Sync` calls `Hook()` first.
 
 ## Auto-mute
 

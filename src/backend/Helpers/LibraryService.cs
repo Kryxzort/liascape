@@ -41,11 +41,14 @@ public static class LibraryService
     public static bool IsWhitelisted(string mediaPath) => LibraryStore.GetMeta(mediaPath)?.Whitelist ?? false;
     public static bool HasCrashed(string mediaPath) => (LibraryStore.GetMeta(mediaPath)?.Crashed ?? false) || CrashedKept(mediaPath);
 
-    // A crash mark for an item whose index entry is kept as it is (LibraryStore.ReadIndex): SetMeta can't write one there,
-    // so it lives here for this run, and every reader of the mark asks it too (HasCrashed, PlayerHelper.IsSkippedPath, the
-    // outbox's source.broken, the item's hasCrashed); without it a rotation plays the scene again after every crash.
-    // Guard: player-selftest KeptEntryCrashAssertions
+    // A crash mark the index doesn't have: of an item whose entry is kept as it is (LibraryStore.ReadIndex: SetMeta can't
+    // write one there), or one whose save failed, until a save works. It lives here for this run, and every reader of the
+    // mark asks it too (HasCrashed, PlayerHelper.IsSkippedPath, the item's hasCrashed); without it a rotation plays the
+    // scene again after every crash. Guard: player-selftest KeptEntryCrashAssertions, OutboxDrainAssertions
     private static readonly HashSet<string> _crashedKept = new(StringComparer.Ordinal);
+    // when the user lifted a mark in this run (unix ms), for one whose Clear the index can't keep (LibMeta.CrashClearedAt);
+    // under _crashedKept's lock
+    private static readonly Dictionary<string, long> _crashClearedKept = new(StringComparer.Ordinal);
     private static string? KeptKey(string mediaPath) => LibraryStore.Locate(mediaPath) is { } loc ? loc.Source + "/" + loc.Key : null;
     public static bool CrashedKept(string mediaPath)
     {
@@ -236,23 +239,61 @@ public static class LibraryService
     public static void SetWhitelisted(string mediaPath, bool whitelisted) =>
         LibraryStore.SetMeta(mediaPath, m => m.Whitelist = whitelisted);
 
-    public static void MarkCrashed(string mediaPath)
+    // false: the mark isn't saved (the index couldn't be read or written, or the library is away); it holds for this run.
+    // `at`: when the scene broke, for a break read again from the player's outbox; null = just now. One from before the
+    // user's Clear, or before the item was made, marks nothing. `news`: the scene wasn't marked yet (always, for one just
+    // now). A break read again while the index can't be read isn't held: whether the user cleared it since is in there.
+    // Guard: player-selftest OutboxDrainAssertions
+    public static bool MarkCrashed(string mediaPath, DateTimeOffset? at, out bool news)
     {
-        if (LibraryStore.IsKeptEntry(mediaPath) && KeptKey(mediaPath) is { } k) { lock (_crashedKept) _crashedKept.Add(k); return; }
-        LibraryStore.SetMeta(mediaPath, m => m.Crashed = true);
+        news = at == null;
+        if (KeptKey(mediaPath) is not { } k) return true; // outside the library: no entry to keep a mark in
+        long? ms = at?.ToUnixTimeMilliseconds();
+        bool held;
+        lock (_crashedKept)
+        {
+            if (_crashClearedKept.TryGetValue(k, out var cleared) && ms <= cleared) return true;
+            held = _crashedKept.Contains(k);
+        }
+        if (LibraryStore.IsKeptEntry(mediaPath))
+        {
+            if (at is { } then && (!LibraryStore.Holds(mediaPath) || LibraryStore.MadeAfter(mediaPath, null, then))) return true;
+            lock (_crashedKept) news = _crashedKept.Add(k) || at == null;
+            return true;
+        }
+        bool marks = false, inIndex = false;
+        LibraryStore.SetMeta(mediaPath, m =>
+        {
+            // compared under the index's lock: a Clear can't come between, and an index that can't be read never gets here
+            if (at is { } then && (ms <= m.CrashClearedAt || !LibraryStore.Holds(mediaPath) || LibraryStore.MadeAfter(mediaPath, m, then))) return false;
+            inIndex = true;
+            if (m.Crashed) return false;
+            return marks = m.Crashed = true;
+        }, out bool lost);
+        lock (_crashedKept)
+        {
+            if (lost && (marks || at == null)) _crashedKept.Add(k);
+            else if (!lost && inIndex) _crashedKept.Remove(k); // the index has it now
+        }
+        news = at == null || (marks && !held);
+        return !lost;
     }
 
     // The sidebar's "Clear" on a crashed scene: playable again (every gate reads the index fresh — Apply, the pickers,
     // the program's skip flag); a new crash marks it again (OnSceneBroken). Field-level, and only an entry that carries the
-    // mark is written: a stale request never creates an entry or rewrites the file. Returns whether it cleared one.
+    // mark (or whose mark is held for this run) is written: a stale request never creates an entry or rewrites the file.
+    // Returns whether it cleared one.
     public static bool ClearCrashed(string mediaPath)
     {
         if (LibraryStore.Locate(mediaPath) is not { } loc) return false;
-        bool cleared = ForgetCrashedKept(mediaPath);
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        bool held = ForgetCrashedKept(mediaPath), cleared = held;
+        if (held) lock (_crashedKept) _crashClearedKept[loc.Source + "/" + loc.Key] = now;
         LibraryStore.UpdateIndex(loc.Source, idx =>
         {
-            if (!idx.TryGetValue(loc.Key, out var m) || !m.Crashed) return false;
+            if (!idx.TryGetValue(loc.Key, out var m) || !(m.Crashed || held)) return false;
             m.Crashed = false;
+            m.CrashClearedAt = now;
             return cleared = true;
         });
         return cleared;
@@ -352,7 +393,8 @@ public static class LibraryService
     //   measurement sets its normalization, once (LiascapePlayerMedia.LandSceneNormalize). Every later report only
     //   refines the stored value: it applies from the next play on (player-adapter.md § Scenes → "Loudness").
     public const double ApplyHysteresisLu = 0.5;
-    public readonly record struct SceneLoudnessMerge(bool Stored, bool Applied, bool WindowReached);
+    // `Lost`: the report isn't in the index (LibraryStore.SetMeta), whatever the rest says
+    public readonly record struct SceneLoudnessMerge(bool Stored, bool Applied, bool WindowReached, bool Lost = false);
     public static (bool Stored, bool Applied) MergeSceneLoudness(LibMeta m, string? key, double lufs, double? peakDbfs,
         double seconds, bool complete, JsonElement? state = null)
     {
@@ -453,8 +495,8 @@ public static class LibraryService
         // outside the library (Locate) or gone (trashed meanwhile): SetMeta writes nothing, `r` stays default
         if (!PlayerHelper.IsScenePath(scenePath)) return default;
         SceneLoudnessMerge r = default;
-        LibraryStore.SetMeta(scenePath, m => r = MergeSceneLoudnessReport(m, key, lufs, peakDbfs, seconds, complete, state));
-        return r;
+        LibraryStore.SetMeta(scenePath, m => (r = MergeSceneLoudnessReport(m, key, lufs, peakDbfs, seconds, complete, state)).Stored, out bool lost);
+        return r with { Lost = lost };
     }
 
     // The card's loudness line (LibraryItem.Loudness*, WS `library-item-changed`): the applied LUFS of the current

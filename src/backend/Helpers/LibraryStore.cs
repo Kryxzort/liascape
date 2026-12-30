@@ -43,6 +43,9 @@ public sealed class LibMeta
     // `scene.fonts`: "Consolas" shown with "Cascadia Mono"); absent = every one installed, or never played there.
     public List<FontStandIn>? FontStandIns { get; set; }
     public bool Crashed { get; set; }
+    // Unix milliseconds the user last lifted that mark: a break the player reports from before it (its outbox repeats what
+    // wasn't acked) marks nothing again (LiascapePlayerMedia.OnOutboxEvent)
+    public long? CrashClearedAt { get; set; }
     public bool Whitelist { get; set; }
     // A scene's user-property overrides (project.json general.properties → name → value in WE's encoding:
     // bool, number, "r g b", combo key, text — SceneProperties). null/absent = every property at the scene's
@@ -487,6 +490,25 @@ public static class LibraryStore
         catch { return null; }
     }
 
+    // The library has the item: its folder, or a link to one that is away (an unplugged drive)
+    public static bool Holds(string mediaPath) =>
+        Locate(mediaPath) is { } loc && ItemDir(loc) is var d && (Directory.Exists(d) || LibraryService.IsSymlink(d));
+
+    // The source's items can't be told from deleted ones: it has no index, and it is a link of its own or no other source
+    // has one either (the library is on a drive that isn't mounted: a dead link, or the empty folder it mounts on). A source
+    // that never had an index beside ones that do isn't away. Guard: player-selftest OutboxDrainAssertions
+    private static bool Away(string source) =>
+        !File.Exists(IndexPath(source)) && (LibraryService.IsSymlink(SourceDir(source)) || !Sources.Any(s => File.Exists(IndexPath(s))));
+
+    // What happened at `at` happened to an earlier item of this name: this one's folder, or link, was made after it. The
+    // time is the folder's or link's own birth: a copy, an import and an update keep or change the write times, and a
+    // link's target is Steam's or the user's. AddedAt stands for it where the library made the files of the same item again
+    // (LibraryService.KeepOwnCopy). A filesystem that keeps no birth times: never.
+    // Guard: player-selftest OutboxDrainAssertions
+    public static bool MadeAfter(string mediaPath, LibMeta? m, DateTimeOffset at) =>
+        Locate(mediaPath) is { } loc
+        && (m?.AddedAt * 1000 ?? Liascape.Web.LibraryFactsOps.BornMs(ItemDir(loc))) > at.ToUnixTimeMilliseconds();
+
     public static string ItemDir((string Source, string Key) item) => Path.Combine(SourceDir(item.Source), item.Key);
 
     // "Clear library" emptied the source's folder (LibraryService.DeleteAll): its index stays, empty, so what was there reads as
@@ -575,15 +597,24 @@ public static class LibraryStore
 
     // Read-modify-write the item's index entry under a lock. Creates the entry if missing. False = refused as UpdateIndex
     // is (the index couldn't be read: nothing saved); an item that's gone or whose entry is kept as it is saves nothing either.
-    public static bool SetMeta(string mediaPath, Action<LibMeta> mutate)
+    public static bool SetMeta(string mediaPath, Action<LibMeta> mutate) => SetMeta(mediaPath, m => { mutate(m); return true; }, out _);
+
+    // `change` answers whether it changed the entry: only then is the file written. `lost`: the item may be there and the
+    // change is not in its index (it couldn't be read, the write failed, the library is away), for a caller whose fact comes
+    // from somewhere it can be asked for again (the player's outbox). Only an item that is really gone loses nothing.
+    // Guard: player-selftest OutboxDrainAssertions
+    public static bool SetMeta(string mediaPath, Func<LibMeta, bool> change, out bool lost)
     {
+        lost = false;
         var loc = Locate(mediaPath);
         if (loc == null) return true;
         lock (_lock)
         {
+            // before the lock, which makes the folder it is in: nothing is put where the user's drive goes
+            if (!Holds(mediaPath) && Away(loc.Value.Source)) { lost = true; return true; }
             using var _ = FileLock.Hold(IndexPath(loc.Value.Source));
             var idx = LoadForWrite(loc.Value.Source);
-            if (idx == null) return false;
+            if (idx == null) { lost = true; return false; }
             if (idx is LibIndex li && li.Unread.ContainsKey(loc.Value.Key))
             {
                 // its entry can't be read: a change on top of it would be a new entry over the one the file keeps
@@ -595,11 +626,10 @@ public static class LibraryStore
                 // an item that's gone (trashed, deleted) gets no entry: a save landing after its trash (the modal's
                 // persist 250 ms after release, an "item"-mode volume key) left a ghost a later item with that key
                 // inherited (matrix race:saveAfterTrash); Undo restores its trashed entry anyway
-                if (!Directory.Exists(Path.Combine(SourceDir(loc.Value.Source), loc.Value.Key))) return true;
+                if (!Holds(mediaPath)) return true;
                 m = new LibMeta(); idx[loc.Value.Key] = m;
             }
-            mutate(m);
-            SaveIndex(loc.Value.Source, idx);
+            if (change(m)) lost = !SaveIndex(loc.Value.Source, idx);
             return true;
         }
     }

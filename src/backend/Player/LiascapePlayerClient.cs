@@ -1084,10 +1084,10 @@ public sealed class LiascapePlayerClient
     public static readonly string[] Topics = ["transition.", "player.stopped", "source.retire", "source.broken", "scene.vram_exceeded", "scene.renderer_", "scene.loudness", "scene.fonts", "program.", "source.rejected", "vram.held", "vram.waiting", "vram.released", "vram.switched", "vram.switch_ended", "output.added", "output.removed", "output.changed", "sound.heard"];
     public event Action<string, JsonElement>? Event;
     // An entry of the player's outbox (`source.broken`, `scene.loudness`, `scene.vram_exceeded` — kept
-    // while no backend listened), drained on every subscription: (kind, its fields). Raised on the drain's thread, in
-    // seq order; the ack follows once every handler returned, so a handler stores synchronously (and idempotently), and
-    // throws when it couldn't: the entry stays for the next subscription.
-    public event Action<string, JsonElement>? OutboxEvent;
+    // while no backend listened), drained on every subscription: (kind, its fields, when the player recorded it). Raised
+    // on the drain's thread, in seq order; the ack covers the entries before the first whose handler threw, so a handler
+    // stores synchronously (and idempotently), and throws when it couldn't: the entry stays for the next subscription.
+    public event Action<string, JsonElement, DateTimeOffset?>? OutboxEvent;
     // a connection reached a DIFFERENT player process than before (it restarted)
     public event Action? Restarted;
     // a connection reached a player process this client hadn't met: the first one it answers, or a restarted one. Raised
@@ -1184,7 +1184,10 @@ public sealed class LiascapePlayerClient
     // ---- the player's outbox (docs/player/modules/persistence.md § Outbox) -------------------------
     // What the backend must store happened while it wasn't listening (the app closed, a reconnect gap): the player
     // keeps those facts in `<state>/outbox.jsonl` until acked. At least once: an ack only ever covers what was stored.
-    // On every subscription: read every unacked entry (pages of 500), hand each to OutboxEvent in seq order, then ack.
+    // On every subscription: read every unacked entry (pages of 500), hand each to OutboxEvent in seq order, then ack. One
+    // whose handler threw (not stored: an unreadable index, a full disk) holds back no fact, only the ack: the player acks
+    // by the highest seq, so it covers what came before the first of them, and the rest is read again, once per
+    // subscription (never a retry of its own). Guard: player-selftest OutboxDrainAssertions
     // A live event's `outbox_seq` is acked once its store returned (OutboxHandled), and only as part of an unbroken run
     // after the last ack (AdvanceAcked): a store still running or one that threw holds everything after it back for the
     // next drain, which repeats them (the handlers are idempotent).
@@ -1193,15 +1196,15 @@ public sealed class LiascapePlayerClient
     private long _drainedSeq = -1; // the last seq acked since this subscription's drain; -1 = drain not done yet
     private readonly SortedSet<long> _liveHandled = new(); // live entries stored, not acked yet
 
-    private void DrainOutbox(Stopwatch subAt)
+    internal void DrainOutbox(Stopwatch subAt)
     {
         if (OutboxEvent == null) return; // nobody to hand them to: an ack would lose them
         lock (_drainLock)
         {
-            long after = 0, first = 0, last = 0; int n = 0; long? lost = null; string? threw = null;
+            long after = 0, first = 0, last = 0, held = 0; int n = 0, failed = 0; long? lost = null; string? threw = null;
             try
             {
-                while (threw == null)
+                while (true)
                 {
                     var r = Call("outbox.read", new Dictionary<string, object?> { ["after"] = after, ["limit"] = 500 });
                     if (r.TryGetProperty("dropped_before", out var db) && db.ValueKind == JsonValueKind.Number && db.TryGetInt64(out var d)) lost ??= d;
@@ -1213,15 +1216,15 @@ public sealed class LiascapePlayerClient
                         long seq = e.GetProperty("seq").GetInt64();
                         var kind = e.GetProperty("kind").GetString() ?? "";
                         if (first == 0) first = seq;
-                        // not stored (a full disk…): the ack stops before it, the next subscription retries it
-                        try { OutboxEvent?.Invoke(kind, e.GetProperty("fields")); }
-                        catch (Exception ex) { threw = $"{kind} #{seq}: {ex.Message}"; break; }
                         after = seq; n++;
+                        DateTimeOffset? at = e.TryGetProperty("t_wall", out var w) && w.ValueKind == JsonValueKind.String && w.TryGetDateTimeOffset(out var t) ? t : null;
+                        try { OutboxEvent?.Invoke(kind, e.GetProperty("fields"), at); }
+                        catch (Exception ex) { failed++; if (threw == null) { held = seq; threw = $"{kind} #{seq}: {ex.Message}"; } }
                     }
                     if (page < 500) break;
                 }
                 // every entry ≤ the last page's `last_seq` was handled here or acked before (or lost to the bound)
-                if (threw == null) after = Math.Max(after, last);
+                after = threw != null ? held - 1 : Math.Max(after, last);
                 if (after > 0 && (n > 0 || lost != null)) Call("outbox.ack", new Dictionary<string, object?> { ["seq"] = after });
             }
             catch (LiascapePlayerException e)
@@ -1235,13 +1238,9 @@ public sealed class LiascapePlayerClient
                 Log($"outbox: an unreadable outbox.read reply after {n} entr{(n == 1 ? "y" : "ies")} — {e.Message}");
                 return;
             }
-            if (threw != null)
-            {
-                Log($"outbox: stopped after {n} entr{(n == 1 ? "y" : "ies")}, the next subscription retries — the handler of {threw}");
-                return; // no live acks either: they would cover the entry that failed
-            }
-            lock (_ackLock) _drainedSeq = after;
+            lock (_ackLock) _drainedSeq = after; // live acks go on from here, never past an entry that failed (AdvanceAcked)
             Log($"outbox: drained {n} entr{(n == 1 ? "y" : "ies")}{(n > 0 ? $" (#{first}…), acked #{after}" : "")} in {subAt.ElapsedMilliseconds} ms after subscribing"
+                + (threw != null ? $" — {failed} not stored, read again at the next subscription: {threw}" : "")
                 + (lost is long lb ? $" — the player dropped entries before #{lb} unacked (its bound)" : ""));
             AckHandled(); // what was stored live while this drain ran
         }

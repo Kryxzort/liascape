@@ -66,6 +66,7 @@ public static class LiascapePlayerSelfTest
             ScreenTargetEnterAssertions(fails);
             PlayerStateAssertions(fails);
             OutboxAckAssertions(fails);
+            OutboxDrainAssertions(fails);
             StaleThroughWrapperAssertions(fails);
             BinaryResolutionAssertions(fails);
             StartupGraceAssertions(fails);
@@ -692,6 +693,223 @@ public static class LiascapePlayerSelfTest
         Check("already covered by the drain", 5, [3, 5], 5, []);
     }
 
+    // ---- a fact the library couldn't save stays in the outbox, and only that ---------------------------------------------
+    // A stand-in player keeps the outbox and its acks (by the highest seq, as the real one); the library is private, one of
+    // its indexes a link to /proc/self/mem (its read fails with EIO for anyone), then one in a folder nothing can be written to.
+    private static void OutboxDrainAssertions(List<string> fails)
+    {
+        string tmp = Path.Combine("/tmp", $"lsp-outbox-{Environment.ProcessId}");
+        string? was = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
+        var toldWas = PlayerHelper.OnSceneCrashed;
+        string locked = "";
+        Directory.CreateDirectory(tmp);
+        try
+        {
+            Environment.SetEnvironmentVariable("XDG_DATA_HOME", tmp);
+            if (!LibraryStore.Root.StartsWith(tmp, StringComparison.Ordinal))
+            {
+                fails.Add($"outbox drain: the library ({LibraryStore.Root}) is not under the private data dir: not run");
+                return;
+            }
+            string Scene(string source, string key) { var d = Path.Combine(LibraryStore.SourceDir(source), key); Directory.CreateDirectory(d); return d; }
+            string a = Scene(LibraryStore.Imported, "sa"), b = Scene(LibraryStore.Workshop, "900000301"), c = Scene(LibraryStore.Local, "900000302");
+            string gone = Path.Combine(LibraryStore.SourceDir(LibraryStore.Imported), "gone"), index = Path.Combine(LibraryStore.SourceDir(LibraryStore.Imported), "index.json");
+            File.CreateSymbolicLink(index, "/proc/self/mem");
+
+            var told = new List<string>();
+            PlayerHelper.OnSceneCrashed = p => { lock (told) told.Add(Path.GetFileName(p)); };
+            var entries = new List<(long Seq, string Json)>();
+            void Add(string kind, object fields, DateTimeOffset at)
+            {
+                long seq = entries.Count + 1;
+                entries.Add((seq, JsonSerializer.Serialize(new { seq, t_wall = at.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'123456Z'", System.Globalization.CultureInfo.InvariantCulture), kind, fields })));
+            }
+            Thread.Sleep(50);
+            var before = DateTimeOffset.UtcNow; // the scenes were made before it, the Clear below comes after it
+            object Loud(string path) => new { path, key = "", lufs = -20.0, peak_dbfs = -10.0, seconds = 61.0, complete = true };
+            Add("scene.loudness", Loud(b), before);
+            Add("source.broken", new { path = a, reason = "crashed" }, before);
+            Add("source.broken", new { path = b, reason = "crashed" }, before);
+            Add("source.broken", new { path = gone, reason = "crashed" }, before);
+            Add("scene.loudness", Loud(a), before);
+            Add("scene.vram_exceeded", new { path = b, used_mib = 2, limit_mib = 1 }, before);
+
+            using var fake = new ScriptedPlayer(Path.Combine(tmp, "p.sock"));
+            long Acked() => fake.Asked.Where(x => x.Cmd == "outbox.ack").Select(x => { using var d = JsonDocument.Parse(x.Args); return d.RootElement.GetProperty("seq").GetInt64(); }).DefaultIfEmpty(0).Max();
+            string Page()
+            {
+                using var d = JsonDocument.Parse(fake.Asked.Last(x => x.Cmd == "outbox.read").Args);
+                long from = Math.Max(Acked(), d.RootElement.GetProperty("after").GetInt64());
+                var page = entries.Where(x => x.Seq > from).Take(d.RootElement.GetProperty("limit").GetInt32()).Select(x => x.Json);
+                return $"{{\"events\":[{string.Join(",", page)}],\"last_seq\":{entries.Count},\"dropped_before\":null}}";
+            }
+            fake.Result = cmd => cmd switch
+            {
+                "hello" => "{\"pid\":1,\"capabilities\":[]}",
+                "outbox.read" => Page(),
+                _ => "{}",
+            };
+            var client = new LiascapePlayerClient(fake.Path) { AutoSpawn = false };
+            LiascapePlayerClient.Shared = client;
+            LiascapePlayerMedia.Hook();
+            void Drain(string what, long acked, string toldNow, int pages = 1)
+            {
+                int reads = fake.Asked.Count(x => x.Cmd == "outbox.read");
+                client.DrainOutbox(Stopwatch.StartNew());
+                LiascapePlayerMedia.Drain().Wait(5000);
+                if (fake.Asked.Count(x => x.Cmd == "outbox.read") != reads + pages) fails.Add($"outbox drain, {what}: read {fake.Asked.Count(x => x.Cmd == "outbox.read") - reads} times, want {pages}");
+                if (Acked() != acked) fails.Add($"outbox drain, {what}: acked #{Acked()}, want #{acked}");
+                lock (told) if (string.Join(",", told) != toldNow) fails.Add($"outbox drain, {what}: the pages were told of [{string.Join(",", told)}], want [{toldNow}]");
+            }
+
+            Drain("an index that can't be read", 1, "900000301");
+            if (LibraryService.HasCrashed(a)) fails.Add("outbox drain: a mark that can't be saved reads as saved — proved nothing");
+            if (!LibraryService.HasCrashed(b)) fails.Add("outbox drain: a break after the one not saved is held back");
+            if (LibraryStore.GetMeta(b)?.LoudnessI != -20) fails.Add($"outbox drain: the loudness before it: {LibraryStore.GetMeta(b)?.LoudnessI}, want −20");
+            // a live fact stored since is not acked over it
+            Add("scene.vram_exceeded", new { path = b, used_mib = 2, limit_mib = 1 }, DateTimeOffset.UtcNow);
+            client.OutboxHandled(JsonSerializer.SerializeToElement(new { outbox_seq = 7 }));
+            Thread.Sleep(300); // its ack would go out on another thread
+            if (Acked() != 1) fails.Add($"outbox drain: a live fact's ack covered the entry not saved (#{Acked()})");
+
+            LibraryService.ClearCrashed(b); // the user's Clear, while the break it lifts is still in the outbox
+            Drain("read again, the index as it was", 1, "900000301");
+            if (LibraryService.HasCrashed(b)) fails.Add("outbox drain: a break from before the user's Clear marked the scene again");
+
+            File.Delete(index);
+            Drain("the index can be written again", 7, "900000301,sa");
+            if (!LibraryService.HasCrashed(a) || LibraryStore.GetMeta(a)?.LoudnessI != -20)
+                fails.Add($"outbox drain: once the index works: crashed {LibraryService.HasCrashed(a)}, loudness {LibraryStore.GetMeta(a)?.LoudnessI}, want both saved");
+            if (LibraryService.HasCrashed(b)) fails.Add("outbox drain: the cleared scene is marked by its old break");
+
+            Add("source.broken", new { path = b, reason = "crashed" }, DateTimeOffset.UtcNow.AddMinutes(1));
+            Drain("a new break after the Clear", 8, "900000301,sa,900000301");
+            if (!LibraryService.HasCrashed(b)) fails.Add("outbox drain: a break after the user's Clear isn't marked");
+
+            // the index can be read, but not written: the mark holds for this run; a loudness the index has already needs no write
+            LibraryService.StoreSceneLoudness(c, "", -20, -10, 61, true);
+            Add("scene.loudness", Loud(c), DateTimeOffset.UtcNow);
+            Add("source.broken", new { path = c, reason = "crashed" }, DateTimeOffset.UtcNow);
+            if (Environment.IsPrivilegedProcess) { fails.Add("outbox drain: run as root, whom a read-only folder doesn't stop: the failed write proved nothing"); return; }
+            locked = LibraryStore.SourceDir(LibraryStore.Local);
+            File.SetUnixFileMode(locked, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            Drain("an index that can't be written", 9, "900000301,sa,900000301,900000302");
+            if (!LibraryService.HasCrashed(c)) fails.Add("outbox drain: a mark whose write failed doesn't hold for the run");
+            File.SetUnixFileMode(locked, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            Drain("…and can again", 10, "900000301,sa,900000301,900000302");
+            if (LibraryStore.GetMeta(c)?.Crashed != true) fails.Add("outbox drain: a mark whose write failed never reached the index");
+
+            void NoneTold() { lock (told) told.Clear(); }
+            void Unreadable() { File.Move(index, index + ".was"); File.CreateSymbolicLink(index, "/proc/self/mem"); }
+            void Readable() { File.Delete(index); File.Move(index + ".was", index); }
+            // a break while the backend listens: in the outbox, and told to it live
+            void Live(string path)
+            {
+                Add("source.broken", new { path, reason = "crashed" }, DateTimeOffset.UtcNow);
+                int n; lock (told) n = told.Count;
+                LiascapePlayerMedia.OnEvent("source.broken", JsonSerializer.SerializeToElement(new { path, reason = "crashed", record = "", outbox_seq = entries.Count }));
+                for (int i = 0; i < 100; i++) { lock (told) if (told.Count > n) break; Thread.Sleep(20); }
+                Thread.Sleep(300); // an ack would go out on another thread
+            }
+
+            // a live break whose mark can't be saved: marked and told for this run, its entry kept until the index has it
+            string live = Scene(LibraryStore.Imported, "live"), lifted = Scene(LibraryStore.Imported, "lifted");
+            Thread.Sleep(50);
+            NoneTold(); Unreadable();
+            long held = Acked();
+            Live(live);
+            lock (told) if (string.Join(",", told) != "live") fails.Add($"outbox live: a break that can't be saved: the pages were told of [{string.Join(",", told)}], want [live]");
+            if (!PlayerHelper.IsSkippedPath(live, scenesPlayable: true)) fails.Add("outbox live: a rotation still picks a scene whose mark couldn't be saved");
+            if (Acked() != held) fails.Add($"outbox live: a break that can't be saved was acked (#{Acked()})");
+            Drain("a live break held for the run, the index still unreadable", held, "live");
+            // …and one whose Clear can't be saved either: its break stays lifted
+            Live(lifted);
+            if (!LibraryService.ClearCrashed(lifted)) fails.Add("outbox live: a mark held for the run couldn't be cleared");
+            Readable();
+            Drain("the live breaks once the index works", entries.Count, "live,lifted");
+            if (LibraryStore.GetMeta(live)?.Crashed != true) fails.Add("outbox live: the held mark never reached the index");
+            if (LibraryService.HasCrashed(lifted)) fails.Add("outbox live: a break from before a Clear held in memory marked the scene again");
+
+            // a kept entry's Clear, while an earlier entry is held
+            string kept = Scene(LibraryStore.Moewalls, "keptclear");
+            File.WriteAllText(Path.Combine(LibraryStore.SourceDir(LibraryStore.Moewalls), "index.json"), "{\"keptclear\": {\"isScene\": true, \"addedAt\": \"x\"}}\n");
+            LibraryService.ClearCrashed(a);
+            Thread.Sleep(50); // the breaks below come after it
+            NoneTold(); Unreadable();
+            held = Acked();
+            Add("source.broken", new { path = a, reason = "crashed" }, DateTimeOffset.UtcNow);
+            Add("source.broken", new { path = kept, reason = "crashed" }, DateTimeOffset.UtcNow);
+            Drain("a kept entry behind a held one", held, "keptclear");
+            LibraryService.ClearCrashed(kept);
+            Drain("a kept entry cleared meanwhile", held, "keptclear");
+            if (LibraryService.HasCrashed(kept)) fails.Add("outbox drain: the Clear of a kept entry was undone by its old break");
+
+            // several pages past the held entry
+            for (int i = 0; i < 600; i++) Add("selftest.nothing", new { path = "" }, DateTimeOffset.UtcNow);
+            string far = Scene(LibraryStore.Workshop, "900000303");
+            Thread.Sleep(50);
+            Add("source.broken", new { path = far, reason = "crashed" }, DateTimeOffset.UtcNow);
+            Drain("two pages past a held entry", held, "keptclear,900000303", pages: 2);
+            Readable();
+            Drain("two pages, nothing held", entries.Count, "keptclear,900000303,sa", pages: 2);
+
+            // a break older than the item: another copy has its name now. Times: the folder's or link's own birth
+            string again = Scene(LibraryStore.Workshop, "900000304"), link = Path.Combine(LibraryStore.SourceDir(LibraryStore.Local), "900000305"),
+                sameLink = Path.Combine(LibraryStore.SourceDir(LibraryStore.Local), "900000306"), ownCopy = Scene(LibraryStore.Local, "900000307");
+            string steam = Directory.CreateDirectory(Path.Combine(tmp, "steam", "5")).FullName, steam6 = Path.Combine(tmp, "steam", "6");
+            Directory.CreateSymbolicLink(sameLink, steam6);
+            LibraryStore.SetMeta(again, m => m.Title = "first");
+            if (Liascape.Web.LibraryFactsOps.BornMs(again) == null) fails.Add("outbox drain: no birth times on /tmp's filesystem: an older break proved nothing");
+            Thread.Sleep(50);
+            var old = DateTimeOffset.UtcNow;
+            Thread.Sleep(50);
+            Directory.Delete(again); LibraryStore.Remove(again);
+            Scene(LibraryStore.Workshop, "900000304");
+            Directory.SetLastWriteTimeUtc(again, old.UtcDateTime.AddDays(-1)); // a copy keeps its source's write time
+            Directory.CreateSymbolicLink(link, steam);
+            Directory.CreateDirectory(steam6); // Steam's update of the same item: the link stays
+            Directory.Delete(ownCopy); Scene(LibraryStore.Local, "900000307");
+            LibraryStore.SetMeta(ownCopy, m => m.AddedAt = old.ToUnixTimeSeconds() - 60); // the same item, its files made again (KeepOwnCopy)
+            NoneTold();
+            foreach (var p in new[] { again, link, sameLink, ownCopy }) Add("source.broken", new { path = p, reason = "crashed" }, old);
+            Drain("breaks older than their items", entries.Count, "900000306,900000307");
+            if (LibraryService.HasCrashed(again)) fails.Add("outbox drain: an old break marked a copy downloaded again since");
+            if (LibraryService.HasCrashed(link)) fails.Add("outbox drain: an old break marked an item linked again since");
+
+            // the library away: the empty folder its drive mounts on, then a link to nowhere
+            string root = LibraryStore.Root, off = root + ".off", away = Scene(LibraryStore.Workshop, "900000308");
+            Thread.Sleep(50);
+            NoneTold();
+            held = Acked();
+            Add("source.broken", new { path = away, reason = "crashed" }, DateTimeOffset.UtcNow);
+            Directory.Move(root, off);
+            Directory.CreateDirectory(root);
+            Drain("the library's drive not mounted", held, "");
+            if (!LibraryService.StoreSceneLoudness(away, "", -20, -10, 61, true).Lost) fails.Add("outbox drain: a loudness counts as saved with the library's drive not mounted");
+            if (Directory.EnumerateFileSystemEntries(root).Any()) fails.Add("outbox drain: files were made where the library's drive mounts");
+            Directory.Delete(root, true);
+            Directory.CreateSymbolicLink(root, Path.Combine(tmp, "nowhere"));
+            Drain("the library a link to nowhere", held, "");
+            if (!LibraryService.StoreSceneLoudness(away, "", -20, -10, 61, true).Lost) fails.Add("outbox drain: a loudness counts as saved with the library a link to nowhere");
+            File.Delete(root);
+            Directory.Move(off, root);
+            Drain("the library back", entries.Count, "900000308");
+            // …and an item that is really gone, in a source that never had an index: its entry goes
+            Add("source.broken", new { path = Path.Combine(LibraryStore.SourceDir(LibraryStore.Desktophut), "gone"), reason = "crashed" }, DateTimeOffset.UtcNow);
+            Drain("an item really gone", entries.Count, "900000308");
+        }
+        finally
+        {
+            if (locked.Length > 0) try { File.SetUnixFileMode(locked, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); } catch { }
+            LiascapePlayerMedia.Drain().Wait(5000);
+            LiascapePlayerClient.Shared.StopEvents();
+            LiascapePlayerClient.ResetShared();
+            PlayerHelper.OnSceneCrashed = toldWas;
+            Environment.SetEnvironmentVariable("XDG_DATA_HOME", was);
+            try { Directory.Delete(tmp, true); } catch { }
+        }
+    }
+
     // ---- a rotation session → the player's program spec (LiascapePlayerProgram.BuildSpec) -----------------------------
     private static void ProgramSpecAssertions(List<string> fails)
     {
@@ -915,7 +1133,7 @@ public static class LiascapePlayerSelfTest
             Directory.CreateDirectory(scene);
             const string raw = "{\"kc\": {\"isScene\": true, \"addedAt\": \"2026-01-01T00:00:00Z\"}}\n";
             File.WriteAllText(index, raw);
-            LibraryService.MarkCrashed(scene);
+            LibraryService.MarkCrashed(scene, null, out _);
             if (!LibraryService.HasCrashed(scene)) fails.Add("kept-entry crash: HasCrashed false after MarkCrashed");
             if (!PlayerHelper.IsSkippedPath(scene, scenesPlayable: true)) fails.Add("kept-entry crash: a rotation still picks the crashed scene");
             if (File.ReadAllText(index) != raw) fails.Add("kept-entry crash: the index file was written");

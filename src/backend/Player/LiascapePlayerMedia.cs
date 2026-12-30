@@ -389,7 +389,7 @@ public static class LiascapePlayerMedia
     // the same per target ("all" or a screen's id): a failure is told only for its own target's latest switch
     private static readonly ConcurrentDictionary<string, string> _lastCorrOf = new(StringComparer.Ordinal);
 
-    private static void OnEvent(string kind, JsonElement e)
+    internal static void OnEvent(string kind, JsonElement e)
     {
         if (kind.StartsWith("program.", StringComparison.Ordinal))
         {
@@ -566,16 +566,17 @@ public static class LiascapePlayerMedia
     // once this returns, so it stores synchronously. The player already did what playback needed (a rotation advanced);
     // only what the library keeps is done here: `source.broken` → marked crashed (+ the UI told, the program's item
     // skipped) unless it already is; `scene.loudness` → the index (MergeSceneLoudness keeps the longest measurement) and
-    // the live normalization; `scene.vram_exceeded` → logged only (UI text of a moment that has passed).
-    private static void OnOutboxEvent(string kind, JsonElement f)
+    // the live normalization; `scene.vram_exceeded` → logged only (UI text of a moment that has passed). Throws when a
+    // fact couldn't be saved. While one stays unacked, those after it come again with every drain, an app start later too:
+    // a break of a scene the library no longer has, already marked, or from before the user's Clear or the item itself (`at` =
+    // when the player recorded it) does nothing again. Guard: player-selftest OutboxDrainAssertions
+    private static void OnOutboxEvent(string kind, JsonElement f, DateTimeOffset? at)
     {
         var path = Str(f, "path");
         switch (kind)
         {
             case "source.broken":
-                if (path.Length == 0 || LibraryService.HasCrashed(path)) return;
-                LiascapePlayerClient.Log($"scene {Path.GetFileName(path)} broke while the backend was away ({Str(f, "reason")}) — marking it crashed");
-                PlayerHelper.OnSceneBroken(path);
+                PlayerHelper.OnSceneBroken(path, at ?? DateTimeOffset.UtcNow);
                 return;
             case "scene.loudness":
                 if (SceneLoudnessOf(f) is { } r) OnSceneLoudness(r.Path, r.Key, r.Lufs, r.Peak, r.Seconds, r.Complete, r.State);
@@ -644,6 +645,7 @@ public static class LiascapePlayerMedia
     private static void OnSceneLoudness(string path, string key, double lufs, double? peak, double seconds, bool complete, JsonElement? state)
     {
         var r = LibraryService.StoreSceneLoudness(path, key, lufs, peak, seconds, complete, state);
+        if (r.Lost) throw new IOException($"the loudness of {Path.GetFileName(path)} isn't saved"); // its outbox entry stays, as a crash mark's does
         var inv = System.Globalization.CultureInfo.InvariantCulture;
         LiascapePlayerClient.Log($"scene {Path.GetFileName(path)} loudness {lufs.ToString("0.0", inv)} LUFS over {seconds.ToString("0.0", inv)} s"
             + (key.Length > 0 ? $" [{key}]" : "") + (complete ? "" : " (partial)")
