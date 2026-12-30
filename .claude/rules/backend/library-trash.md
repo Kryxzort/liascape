@@ -41,6 +41,9 @@ trash and what Undo does: `library.md` § Trash, delete and Delete from Source.
   (`AppOps.KeepPlaces`). Guard: `scripts/test-trash-view.sh` § other bar.
 - A bar renamed, or an unnamed one saved under a name, between the delete and the restore counts as another one: the wallpaper
   comes back to the library, not to that bar. Meant: a playlist with the same items can't be told from a loaded one.
+- A delete that finds neither folder nor entry (a second one of the same wallpaper) makes no record, Undo step or places: the
+  first delete's Undo has them. A batch's wallpaper that another process restored before the delete ended leaves no bar and no
+  step either (`AppOps.TrashInto`: `inBatch`, `done`). Guard: `scripts/test-item-actions.sh` § the bar.
 - A restore waits for the delete that is still filling its batch (`AppOps.WaitFilled`).
 - A restored `local/` link that leads nowhere is pointed at Steam's folder of today (`LibraryTrash.Repoint`).
 - Guard: `scripts/test-trash-view.sh`, probe-hidden `trash:`.

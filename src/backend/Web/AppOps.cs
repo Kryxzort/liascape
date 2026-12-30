@@ -775,6 +775,8 @@ public static class AppOps
 
     // What a trash took out of the library, until an Undo brings it back, and what "Clear library" deleted
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _trashed = new(StringComparer.Ordinal);
+    // …and what a trash still running has moved so far: off the bars, and in `_trashed`, once all of it is done
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _leaving = new(StringComparer.Ordinal);
 
     // A list somebody else made (a page's bar, a Play's, a saved playlist's) without the items trashed since: it would put them
     // back as empty tiles. One whose files are there again (imported anew) stays. Guard: scripts/test-item-actions.sh § bars
@@ -952,7 +954,7 @@ public static class AppOps
 
     private static string TrashInto(string batchDir, List<LibraryItem> items, bool undoable, List<LibraryItem>? failed, string? client)
     {
-        var done = new List<LibraryItem>();
+        List<LibraryItem> done = [], inBatch = []; // what left the library, and what of it this trash holds for its Undo
         var shown = ShownOrIncoming();
         // what each screen of its own shows: it moves on by itself, and All's advance below is only for what All shows
         var ownShown = LiascapePlayerScreens.OwnTargets().ToDictionary(id => id, id => LiascapePlayerMedia.ShownOn(id) ?? []);
@@ -962,39 +964,59 @@ public static class AppOps
             shown = shown.Where(p => all.Contains(p) || !ownShown.Values.Any(o => o.Contains(p))).ToList();
         }
         var pl = PlaylistService.LoadCurrentState();
+        var ownBars = ScreensService.Load().Screens.ToDictionary(sc => sc.Id, sc => PlaylistService.LoadState(sc.Id));
 
         foreach (var item in items)
         {
-            try { if (undoable) LibraryService.Trash(item, batchDir); else LibraryService.Delete(item); done.Add(item); } catch { failed?.Add(item); }
+            try
+            {
+                if (!undoable) { LibraryService.Delete(item); done.Add(item); }
+                else if (LibraryService.Trash(item, batchDir, () => _leaving[item.VideoPath] = 0)) { done.Add(item); inBatch.Add(item); }
+                // Another delete has it (this one was asked while that one ran, or by a page still showing it): its step is the
+                // Undo, with its places on the bars, which that one takes it off. A step here would come first and bring back
+                // nothing. One no delete here knows leaves the bars, with no step. Guard: scripts/test-item-actions.sh § the bar
+                else if (!_trashed.ContainsKey(item.VideoPath) && !_leaving.ContainsKey(item.VideoPath)) done.Add(item);
+            }
+            catch { failed?.Add(item); }
         }
         // one another process has restored already is in the library: it leaves no bar and has no Undo
-        if (undoable) done.RemoveAll(i => !LibraryTrash.Holds(batchDir, i.VideoPath));
+        foreach (var i in inBatch.Where(i => !LibraryTrash.Holds(batchDir, i.VideoPath)).ToList())
+        {
+            inBatch.Remove(i); done.Remove(i); _leaving.TryRemove(i.VideoPath, out _);
+        }
         if (done.Count == 0) return batchDir;
         // their preview clips live as long as they are in the library (an undo makes them again)
         foreach (var i in done) if (LibraryStore.Locate(i.VideoPath) is { } l) ClipStore.ForgetUnder(LibraryStore.ItemDir(l));
         var del = new HashSet<string>(done.Select(i => i.VideoPath));
-        foreach (var p in del) _trashed[p] = 0; // before the bars: a save from here on has them no more (WithoutTrashed)
+        foreach (var p in del) { _trashed[p] = 0; _leaving.TryRemove(p, out _); } // before the bars: a save from here on has them no more (WithoutTrashed)
         // off the bar as it is now, an edit saved since the trash began kept; a running rotation follows below. For the Undo: where
         // they were when it began (the page that deletes may have saved its bar without them since), and any added since
         var (barWas, barGone) = TakeOut("all", del);
-        var removed = pl?.VideoPaths.Select((p, i) => (Path: p, Index: i)).Where(x => del.Contains(x.Path)).ToList() ?? [];
-        removed.AddRange(barGone.Where(g => !removed.Any(r => r.Path == g.Path)).ToList());
+        List<(string Path, int Index)> Places(CustomPlaylist? began, List<(string Path, int Index)> gone)
+        {
+            var at = began?.VideoPaths.Select((p, i) => (Path: p, Index: i)).Where(x => del.Contains(x.Path)).ToList() ?? [];
+            at.AddRange(gone.Where(g => !at.Any(r => r.Path == g.Path)).ToList());
+            return at;
+        }
+        var removed = Places(pl, barGone);
         // each screen's own bar loses them too, shown there or not (a rotation would play a trashed file); the Undo puts
         // them back where they were. Guard: adapter IT § "screens: a playlist per screen"
         var fromScreens = new Dictionary<string, List<(string Path, int Index)>>(StringComparer.Ordinal);
         var places = new Dictionary<string, LibraryTrash.BarPlaces>(); // the same for a restore from the trash's list
         if (undoable && PlacesOn("all", barWas, pl, del, batchDir) is { } onAll) places["all"] = onAll;
+        var ownLost = new List<string>(); // the screens whose bar this took something off
         foreach (var sc in ScreensService.Load().Screens)
         {
             var (was, gone) = TakeOut(sc.Id, del);
+            if (Places(ownBars.GetValueOrDefault(sc.Id), gone) is { Count: > 0 } at) fromScreens[sc.Id] = at;
+            if (undoable && PlacesOn(sc.Id, was, ownBars.GetValueOrDefault(sc.Id), del, batchDir) is { } onOwn) places[sc.Id] = onOwn;
             if (gone.Count == 0) continue;
-            fromScreens[sc.Id] = gone;
-            if (undoable && PlacesOn(sc.Id, was, null, del, batchDir) is { } onOwn) places[sc.Id] = onOwn;
+            ownLost.Add(sc.Id);
             ApplyBar(sc.Id, was);
         }
-        if (undoable) lock (_undoLock)
+        if (inBatch.Count > 0) lock (_undoLock)
         {
-            _undo.Add(new UndoBatch(batchDir, done, removed, FromScreens: fromScreens)); _undoVersion++;
+            _undo.Add(new UndoBatch(batchDir, inBatch, removed, FromScreens: fromScreens)); _undoVersion++;
             // a step that waited for a name one of these held comes before them: undone first, they would take it back, and the
             // item the user asked for could never return. Guard: scripts/test-item-actions.sh § undo fails
             var names = done.Select(i => LibraryStore.Locate(i.VideoPath)).ToHashSet();
@@ -1015,7 +1037,7 @@ public static class AppOps
         else if (barGone.Count > 0) ApplyBar("all", barWas);
         // the bars before the library: a tile leaves while the page still has its picture
         if (barGone.Count > 0) SayBar("all", client);
-        foreach (var id in fromScreens.Keys) SayBar(id, client);
+        foreach (var id in ownLost) SayBar(id, client);
         // every open page re-reads the library (the Library drops the cards, the live background a removed video, a base's
         // presets grey out), the one that trashed too: its own read comes back equal (`keepSame`), so nothing flickers.
         // Guard: probe-settings bg:removedOutside
@@ -1492,7 +1514,8 @@ public static class AppOps
             int missing = 0;
             foreach (var (p, i) in gone.OrderBy(x => x.Index))
                 if (!backPaths.Contains(p)) { if (!paths.Contains(p)) missing++; }
-                else if (!paths.Contains(p)) paths.Insert(Math.Min(i - missing, paths.Count), p);
+                // (two can have one number: a place from before the delete, and one from a bar saved while it ran)
+                else if (!paths.Contains(p)) paths.Insert(Math.Clamp(i - missing, 0, paths.Count), p);
             return paths.SequenceEqual(bar.VideoPaths) ? null : new CustomPlaylist { VideoPaths = paths, Settings = bar.Settings, Name = bar.Name };
         });
     }

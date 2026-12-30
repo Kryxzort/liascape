@@ -1161,17 +1161,19 @@ public static class LibraryService
     public static (long Started, long Done) Moves =>
         (System.Threading.Interlocked.Read(ref _movesStarted), System.Threading.Interlocked.Read(ref _movesDone));
 
-    public static void Trash(LibraryItem item, string batchDir)
+    // → false: neither its folder nor an entry was there to trash (another delete took it), and the batch holds nothing of it.
+    // `gone`: called under the index lock as soon as it has left, so a second delete, which waits for that lock, knows of the first
+    public static bool Trash(LibraryItem item, string batchDir, Action? gone = null)
     {
         System.Threading.Interlocked.Increment(ref _movesStarted);
-        try { TrashOne(item, batchDir); }
+        try { return TrashOne(item, batchDir, gone); }
         finally { System.Threading.Interlocked.Increment(ref _movesDone); }
     }
 
-    private static void TrashOne(LibraryItem item, string batchDir)
+    private static bool TrashOne(LibraryItem item, string batchDir, Action? gone)
     {
         var loc = LibraryStore.Locate(item.VideoPath);
-        if (loc == null) return;
+        if (loc == null) return false;
         var dest = Path.Combine(batchDir, loc.Value.Source);
         // Under the index lock, in this order: the index entry saved in the batch (so Undo can replay it), the item's folder
         // moved there (a local/ symlink moves itself, not its target; never the media file's parent: project.json may name a file
@@ -1188,7 +1190,7 @@ public static class LibraryService
             && slowKey == loc.Value.Key && int.TryParse(slowMs, out var ms)) System.Threading.Thread.Sleep(ms);
         (string What, Exception Why)? failed = null;
         string inTrash = Path.Combine(dest, loc.Value.Key), entry = inTrash + ".meta.json";
-        bool moved = false, dropped = false, written = false;
+        bool there = true, moved = false, dropped = false, written = false;
         // (the write itself inside an outer hold of the index lock: a folder it sends back is there again before anyone else looks)
         bool indexRead = LibraryStore.UpdateIndex(loc.Value.Source, _ => { LibraryStore.UpdateIndex(loc.Value.Source, idx =>
         {
@@ -1198,6 +1200,9 @@ public static class LibraryService
             // Guard: scripts/test-library-facts.sh § 8
             idx.TryGetValue(loc.Value.Key, out var meta);
             var kept = meta == null ? LibraryStore.KeptEntry(idx, loc.Value.Key) : null;
+            bool folder = Directory.Exists(assetDir) || IsSymlink(assetDir);
+            // a record of nothing would be an Undo step that brings nothing back. Guard: scripts/test-item-actions.sh § the bar
+            if (!folder && meta == null && kept == null) { there = false; return false; }
             // whole or not at all (a temp file beside it, renamed: its short name fits where the key's fills a file name)
             var part = Path.Combine(dest, $".{Guid.NewGuid():N}.tmp");
             try
@@ -1211,7 +1216,7 @@ public static class LibraryService
             TestPause("LIASCAPE_TEST_TRASH_HELD", loc.Value.Key); // the record written, the folder still in the library
             // a link moves whether its target is there or not (an unplugged drive), or Undo would have none to bring back; a folder
             // already gone has nothing to move: its entry goes
-            if (failed == null && (Directory.Exists(assetDir) || IsSymlink(assetDir)))
+            if (failed == null && folder)
                 try { Directory.Move(assetDir, inTrash); moved = true; }
                 catch (Exception e) { failed = ("move its folder to", e); }
             if (failed != null)
@@ -1226,6 +1231,7 @@ public static class LibraryService
             if (dropped && !written && moved)
                 try { Directory.Move(inTrash, assetDir); File.Delete(entry); failed = ("take its entry out of the index, back from", new IOException($"{loc.Value.Source}/index.json can't be written")); }
                 catch (Exception e) { Console.WriteLine($"library: {loc.Value.Source}/{loc.Value.Key}: in the trash with its entry still in the index: {e.Message}"); }
+            if (there && failed == null) gone?.Invoke();
             return false;
         });
         // an index that can't be read: no record could be saved, so the item stays where it is. Guard: scripts/test-library-facts.sh § 10
@@ -1237,7 +1243,8 @@ public static class LibraryService
         }
         // a later item with that key starts unmarked (an Undo plays it again); one that stays keeps its mark.
         // Guard: player-selftest KeptEntryCrashAssertions
-        ForgetCrashedKept(item.VideoPath);
+        if (there) ForgetCrashedKept(item.VideoPath);
+        return there;
     }
 
     // Meta: the entry as read; Raw (+ the field that stopped it): one this build can't read, as the index file kept it;

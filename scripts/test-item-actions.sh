@@ -60,7 +60,7 @@
 #  undo fails: an Undo that can't put an item back (its library folder read-only, its saved entry torn, the index file not
 #         written) deletes nothing of it: files and saved entry stay in the batch, `failed` names it, it is in neither
 #         `paths`, the playlist nor a screen's own bar, what could come back is back where it was, and the step stays for
-#         another Undo, which works once the cause is gone. A step that keeps failing lets the older ones be undone. The same
+#         another Undo, which works once the cause is gone (two items noted at one place on the bar included). A step that keeps failing lets the older ones be undone. The same
 #         when another item (a copy, a linked folder, a dead link) took its name meanwhile: that one's files, link, entry and
 #         source stay as they are, `nameTaken` says so, and once it is deleted the next Undo brings the old one back.
 #         A linked item whose folder is away (deleted before or after that) keeps its link, in the trash and through Undo. LibraryService.RestoreBatch, AppOps.Undo.
@@ -72,7 +72,8 @@
 #         the new one too, else it is still to undo, the log says why; the trashed folder stays either way. LibraryService.NotIn
 #  the bar: a save, a Play or a playlist loaded that names a wallpaper deleted before it leaves it off the bar (All's, a
 #         screen's own), also when both run at once, keeps the rest as sent, and tells the page that sent it too
-#         (playlist-changed naming no client); Undo puts it where the bar had it, or where a list saved since did; a new
+#         (playlist-changed naming no client); Undo puts it where the bar had it, or where a list saved since did; deleted
+#         again by a page that still shows it, it makes no second Undo step; a new
 #         wallpaper under its name goes on; POST /library/delete takes one off and tells every page. AppOps.SaveSent, KeepPlaces
 #         After a restart a saved playlist loads without one deleted before it, with one whose drive is away. LibraryStore.Removed
 #  clear library: POST /library/clear takes its wallpapers off All's bar and a screen's own, tells every page, and no later
@@ -218,6 +219,8 @@ rm -f "$XDG_CONFIG_HOME/liascape/serve.port"
 # the item folders' watcher (Web/FolderWatch.cs): a short debounce and stable time, so § files changed hears a change soon
 export LIASCAPE_WATCH_DEBOUNCE_MS=300 LIASCAPE_WATCH_STABLE_MS=600
 export LIASCAPE_TEST_ITEMS_PASS_HOLD=$T/passhold # while this file is there a look waits at its end (§ files changed)
+# the delete of `slo` takes this long (§ undo fails: a bar saved while a delete runs)
+export LIASCAPE_TEST_TRASH_SLOW=slo=4000
 (cd /tmp && exec "$DOTNET" "$DLL" serve >> "$LOG" 2>&1) & BP=$!
 for _ in $(seq 1 300); do [ -s "$XDG_CONFIG_HOME/liascape/serve.port" ] && break; kill -0 $BP 2>/dev/null || break; sleep 0.1; done
 [ -s "$XDG_CONFIG_HOME/liascape/serve.port" ] || { bad "backend didn't start"; tail -15 "$LOG"; exit 1; }
@@ -918,6 +921,21 @@ check "with its entry readable again it comes back" "$(undo) $(details unb) $(de
 trash unb; rm -r "$BATCH"
 check "a batch deleted by hand: nothing back, said so, no step left behind" "$(undo) $(jq -r .message "$T/body") $(depth)" \
   "[false,0,[],[]] Can't restore unb: its files aren't in the trash any more 0"
+# two deleted together, the bar saved while that runs with the second put before the first: both have place 0. The first can't come
+# back and the bar has another playlist by then: the second still goes on it
+mkdir -p "$IMP/slo"; cp "$IMP/v1/v1.mp4" "$IMP/slo/slo.mp4"
+jq '.slo = {title: "slo", volume: 65}' "$IMP/index.json" > "$T/unidx" && mv "$T/unidx" "$IMP/index.json"; MV[slo]=$(item slo)
+bar "" una; B1=$(batch una slo)
+postc /library/trash "$B1" > /dev/null & P1=$!
+for _ in $(seq 1 200); do [ -e "$IMP/una" ] || break; sleep 0.02; done
+bar "" slo una
+[ ! -e "$IMP/una" ] && [ -e "$IMP/slo" ] && kill -0 $P1 2>/dev/null || bad "the bar wasn't saved while the delete ran: proved nothing"
+wait $P1; BATCH=$(jq -r .batch "$T/body"); bar "" unc
+cp "$BATCH/imported/una.meta.json" "$T/una.meta"; printf '{"Source":"imp' > "$BATCH/imported/una.meta.json"
+check "two with one place on the bar, the first can't come back: the second is back, on the playlist loaded since" "$(undo) $(inbar)" '[true,1,["una"],["slo.mp4"]] slo unc '
+cp "$T/una.meta" "$BATCH/imported/una.meta.json"
+check "…and the first once it can" "$(undo) $(details una) $(depth)" '[true,1,[],["una.mp4"]] 61 0'
+postc /library/delete "${MV[slo]}" > /dev/null
 
 echo "== sub-folder: an item whose project.json names a file in a sub-folder goes and comes back whole"
 # Steam's stand-in folder on the library's file system and on another one (a tmpfs mounted here)
@@ -1011,6 +1029,13 @@ check "a Play that names it saves the bar without it" "$(inbar)" "una unc "
 sleep 0.3; N=$(told)
 check "Undo puts it back where it was, on both bars" "$(undo) $(inbar)| $(inbar s1)" '[true,1,[],["und.mp4"]] una und unc | und unc '
 check "…and tells every page" "$(since $N)" '[null,"all"] [null,"s1"] '
+B1=$(batch und); trash1 und; D1=$(depth)
+check "deleted again by a page that still shows it: no failure, no Undo step of its own" \
+  "$(postc /library/trash "$B1") $(jq -c '[.failed[].title]' "$T/body") $(($(jq .undo.depth "$T/body") - D1))" "200 [] 0"
+check "…nothing of it in the trash" "$([ -e "$(jq -r .batch "$T/body")" ] && echo there)" ""
+check "…so one Undo brings it back, where it was on both bars" "$(undo) $(item und | jq -r .title) $(inbar)| $(inbar s1)" '[true,1,[],["und.mp4"]] und una und unc | und unc '
+trash1 und
+check "deleted once more after that Undo, then undone: on both bars again" "$(undo) $(inbar)| $(inbar s1)" '[true,1,[],["und.mp4"]] una und unc | und unc '
 save "$(body una)" > /dev/null; trash1 und; save "$(body unc und una)" > /dev/null
 check "a playlist loaded after the delete: in the bar without it" "$(inbar)" "unc una "
 check "…and Undo puts it where that playlist has it" "$(undo) $(inbar)" '[true,1,[],["und.mp4"]] unc und una '
