@@ -1256,10 +1256,10 @@ public static class LibraryService
     // WorkshopId, DeletedAt: what the list of deleted wallpapers shows and a restore after a restart needs (LibraryTrash);
     // null in a record an earlier build wrote. Inode: its folder's, which a move keeps: a folder of that name in the library is
     // this one (LibraryTrash.Mend). ListOnly: another copy of it was restored from the list since, so no Undo touches this one any
-    // more (LibraryTrash.Supersede)
+    // more (LibraryTrash.Supersede). Returning: a restore or an Undo began to move its folder back (LibraryTrash.Return)
     internal sealed record TrashedEntry(string Source, string Key, bool IsScene, LibMeta? Meta, string? Raw = null, string? RawField = null,
         string? Title = null, string? VideoPath = null, string? WorkshopId = null, DateTime? DeletedAt = null,
-        ulong? Inode = null, bool ListOnly = false);
+        ulong? Inode = null, bool ListOnly = false, bool Returning = false);
 
     // Turns a `local/<id>` link into Steam's Workshop folder into the library's own copy of that folder, at the same path, so
     // the item outlives the folder (Steam removes it after an unsubscribe: "Unsubscribe without deleting", Web/WorkshopSubOps.cs).
@@ -1409,7 +1409,8 @@ public static class LibraryService
                     // a link goes back as a link, its target there or not. With neither a folder nor a link in the trash (it was gone
                     // when the item was deleted) the entry alone goes back, and counts as the item back
                     bool move = !held && (Directory.Exists(from) || IsSymlink(from));
-                    if (move && !MoveNew(from, to)) throw new IOException("its name was taken meanwhile");
+                    if (move) LibraryTrash.Return(entryFile, e);
+                    if (move && !MoveNew(from, to)) { LibraryTrash.Stay(entryFile, e); throw new IOException("its name was taken meanwhile"); }
                     ready.Add((e, entryFile, move, held));
                 }
                 catch (Exception e) { Console.WriteLine($"library: undo: {source}/{Path.GetFileName(entryFile)} stays in the trash: {e.Message}"); }
@@ -1454,7 +1455,7 @@ public static class LibraryService
                 if (!waits && (r.Entry.Raw != null || r.Entry.Meta != null ? written : compared)) continue;
                 Console.WriteLine($"library: undo: {source}/{key} stays in the trash: " + (waits ? why : "its entry couldn't be written to the index"));
                 // one that can't go back either is in the library with its entry in the trash: the next Undo writes that
-                if (r.Moved) try { Directory.Move(Path.Combine(target, key), Path.Combine(sourceDir, key)); } catch { }
+                if (r.Moved) try { Directory.Move(Path.Combine(target, key), Path.Combine(sourceDir, key)); LibraryTrash.Stay(r.File, r.Entry); } catch { }
                 ready.Remove(r);
             }
         }

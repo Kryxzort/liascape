@@ -130,56 +130,102 @@ public static partial class LibraryTrash
                         yield return (batch, source, Path.GetFileName(file)[..^RecordSuffix.Length], file);
     }
 
-    // The records a restore or an Undo cut short left: the folder is back in the library (the very one: its inode), and its entry
-    // may not be in the index yet. Mend writes that entry and lets the record go.
+    // The records something cut short left, for Mend to end. A restore's or an Undo's: the folder is back in the library (the
+    // very one: its inode), its entry may not be in the index yet, and the record says `Returning`. A delete's: the same without
+    // that word, its folder still to move; or, at `start` alone (an import replacing a wallpaper's files looks the same for a
+    // moment), the folder in the trash and its entry still in the index.
     // Asked without the index lock it is only a hint: a delete under way looks the same between its record and its folder's move.
-    private static List<(string Batch, string Source, string Key, string File)> CutShort()
+    private static List<(string Batch, string Source, string Key, string File)> CutShort(bool start = false)
     {
         List<(string, string, string, string)> left = [];
+        var indexes = new Dictionary<string, Dictionary<string, LibMeta>>();
         try
         {
             foreach (var (batch, source, key, file) in Records())
-                if (LeftBy(source, key, file) != null) left.Add((batch, source, key, file));
+            {
+                if (LeftBy(source, key, file) != null) { left.Add((batch, source, key, file)); continue; }
+                if (!start) continue;
+                if (!indexes.TryGetValue(source, out var idx)) indexes[source] = idx = LibraryStore.LoadIndex(source);
+                if (EntryLeft(source, key, file, idx)) left.Add((batch, source, key, file));
+            }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } // a batch that goes meanwhile, or one that can't be read: the next time
         return left;
     }
 
-    // the record, when a restore cut short left it, else null
+    // the record, when its folder is in the library and not in the trash, else null
     private static LibraryService.TrashedEntry? LeftBy(string source, string key, string file) =>
         !There(Path.Combine(Path.GetDirectoryName(file)!, key)) && LibraryStore.ItemDir((source, key)) is var to && There(to)
         && Read(file, key) is { Inode: { } inode } e && Liascape.Web.LibraryFactsOps.InodeOf(to) == inode ? e : null;
 
-    // Before anything gives a wallpaper with no entry a new one (serve's start), and when the list is read. One whose entry was
-    // written, or changed since, keeps that. Each is judged under the index lock, which a delete holds from its record to its
+    // a delete moved the folder and never took its entry out of the index
+    private static bool EntryLeft(string source, string key, string file, Dictionary<string, LibMeta> idx) =>
+        (idx.ContainsKey(key) || LibraryStore.KeptEntry(idx, key) != null) && There(Path.Combine(Path.GetDirectoryName(file)!, key))
+        && !There(LibraryStore.ItemDir((source, key))) && Read(file, key) is { } e && OwnEntry(e, idx.GetValueOrDefault(key), LibraryStore.KeptEntry(idx, key));
+
+    // Before anything gives a wallpaper with no entry a new one (serve's start), and when the list is read. A restore cut short
+    // is ended: one whose entry was written, or changed since, keeps that. So is a delete: what the user deleted stays deleted,
+    // whole in the trash. Each is judged under the index lock, which a delete holds from its record to its
     // folder's move and its entry's drop: judged outside it, that delete's record would go, and its folder be in no list.
-    // Guard: scripts/test-trash-view.sh § cut short, § list during a delete
-    public static void Mend()
+    // Guard: scripts/test-trash-view.sh § cut short, § delete cut short, § list during a delete
+    public static void Mend(bool start = false)
     {
-        if (CutShort().Count == 0) return;
+        if (CutShort(start).Count == 0) return;
         LibraryService.Restoring(() =>
         {
-            foreach (var (batch, source, key, file) in CutShort()) // again: a restore that was running has ended
+            foreach (var (batch, source, key, file) in CutShort(start)) // again: a restore that was running has ended
                 try
                 {
-                    bool has = false;
+                    bool has = false, deleted = false;
                     bool read = LibraryStore.UpdateIndex(source, idx =>
                     {
+                        if (start && EntryLeft(source, key, file, idx)) return deleted = LibraryStore.DropEntry(idx, key);
                         if (LeftBy(source, key, file) is not { } e) return false; // a delete's, over by now
+                        if (!e.Returning)
+                        {
+                            Directory.Move(LibraryStore.ItemDir((source, key)), Path.Combine(Path.GetDirectoryName(file)!, key));
+                            deleted = true;
+                            return LibraryStore.DropEntry(idx, key);
+                        }
                         has = idx.ContainsKey(key) || LibraryStore.KeptEntry(idx, key) != null || (e.Raw == null && e.Meta == null);
                         if (has) return false;
                         PutEntry(idx, key, e);
                         return true;
                     }, out bool written);
-                    if (!read || !(has || written)) continue;
+                    if (deleted) Console.WriteLine($"library: delete: {source}/{key}, cut short, is in the trash");
+                    if (deleted || !read || !(has || written)) continue;
                     File.Delete(file);
                     try { Directory.Delete(Path.GetDirectoryName(file)!); } catch { } // empty folders only
                     DropEmpty(batch);
                     Console.WriteLine($"library: restore: {source}/{key}, cut short, is back with its details");
                 }
-                catch (Exception x) when (x is IOException or UnauthorizedAccessException) { Console.WriteLine($"library: restore: {source}/{key}, cut short: {x.Message}"); }
+                catch (Exception x) when (x is IOException or UnauthorizedAccessException) { Console.WriteLine($"library: {source}/{key}, cut short: {x.Message}"); }
             return true;
         }, () => false); // the next start, or the next read of the list
+    }
+
+    // Said on disk before a restore or an Undo moves the folder: cut short right after, it isn't taken for a delete (Mend). One
+    // that can't say so throws, and the wallpaper stays in the trash. Under the index lock.
+    internal static void Return(string record, LibraryService.TrashedEntry e) => Write(record, e with { Returning = true });
+    // its folder is in the trash again, or never left it: the record as it was
+    internal static void Stay(string record, LibraryService.TrashedEntry e)
+    {
+        try { Write(record, e); }
+        catch (Exception x) when (x is IOException or UnauthorizedAccessException) { Console.WriteLine($"library: trash: {record}: {x.Message}"); }
+    }
+    // whole or not at all, with the record's time, which stands for the delete's in an earlier build's. The temp file's short
+    // name fits where the record's fills a file name.
+    private static void Write(string record, LibraryService.TrashedEntry e)
+    {
+        var part = Path.Combine(Path.GetDirectoryName(record)!, $".{Guid.NewGuid():N}.tmp");
+        try
+        {
+            var at = File.GetLastWriteTimeUtc(record);
+            File.WriteAllText(part, JsonSerializer.Serialize(e));
+            File.SetLastWriteTimeUtc(part, at);
+            File.Move(part, record, overwrite: true);
+        }
+        catch { try { File.Delete(part); } catch { } throw; }
     }
 
     private static void PutEntry(Dictionary<string, LibMeta> idx, string key, LibraryService.TrashedEntry e)
@@ -308,6 +354,7 @@ public static partial class LibraryTrash
                 {
                     if ((why = BlockedBy(source, key, e, idx)) != null) return false;
                     LibraryService.TestPause("LIASCAPE_TEST_RESTORE_SLOW", key); // where a download could still take the name
+                    Return(record, e);
                     moved = LibraryService.MoveNew(from, to);
                     if (!moved) { why = BlockedBy(source, key, e, idx) ?? Again; return false; }
                     PutEntry(idx, key, e);
@@ -326,6 +373,7 @@ public static partial class LibraryTrash
         catch (Exception x) when (x is IOException or UnauthorizedAccessException) { why = $"It couldn't be moved: {x.Message}"; }
         if (why != null)
         {
+            if (There(from)) Stay(record, e);
             Console.WriteLine($"library: restore: {source}/{key} stays in the trash: {why}");
             return new Outcome(null, Why: why);
         }

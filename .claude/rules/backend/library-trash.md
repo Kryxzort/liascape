@@ -29,8 +29,11 @@ trash and what Undo does: `library.md` § Trash, delete and Delete from Source.
 - Not listed: staging, a record whose folder is gone, a batch that is a link. A record
   that can't be read is listed with why and stays. An older build's batch is listed from what it has.
 - A trash that can't be read is a 500, never an empty list: the button in Settings says "Nothing deleted" only when a read said so.
-- An index entry with no folder that equals the record's own holds no name (a delete cut short left it). A restore cut short
-  before its entry was written is ended by `LibraryTrash.Mend` at serve's start: the record's `Inode` tells its folder.
+- An index entry with no folder that equals the record's own holds no name (a delete cut short left it).
+- `LibraryTrash.Mend` ends at serve's start what a kill cut short: a restore whose entry wasn't written, and a delete whose
+  folder hadn't moved or whose entry is still in the index. Both leave a record whose folder is in the library (`Inode`); only a
+  restore's says `Returning`, so write that (`LibraryTrash.Return`) before any move out of the trash, and take it back
+  (`Stay`) when the folder stays. Guard: `scripts/test-trash-view.sh` § cut short, § delete cut short.
 - A delete takes the index lock, not `Restoring`. So whoever writes an entry from a record, or drops or changes the record,
   judges it and moves its folder inside one hold of that source's index lock (`LibraryStore.UpdateIndex`); a verdict from
   before the lock may be a running delete's. Guard: `scripts/test-trash-view.sh` § list during a delete, § delete during an Undo.

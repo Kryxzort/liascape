@@ -44,7 +44,7 @@
 #  cut off: an import the backend's end stops goes on at the next start with what it had left (<data>/imports, gone once it is
 #          done): SIGTERM (exit within 3 s) while a picture is being placed, SIGKILL while a landed video's card is made, a
 #          power cut's torn last line; every file is in once, linked or copied as asked, one that landed without its index
-#          entry too; one the user deleted meanwhile stays out, a source gone meanwhile is told, nothing half-made stays in
+#          entry too; one the user deleted meanwhile stays out, also while its card picture was made (whole in the trash), a source gone meanwhile is told, nothing half-made stays in
 #          the library or its trash; the playlist, the presets' bases and the watch of the folder follow for the whole import;
 #          a second import asked for meanwhile runs too; a file the backend dies on is told after three times, not tried again;
 #          the same when a watched folder's own pass dies, importing a file or only looking into a folder (the rest of the
@@ -921,6 +921,39 @@ startbe; wait_for 30 has cuc1; wait_for 10 idle
 check "SIGKILL, then a new start: each once, linked; the import queued behind it too, copied" "$(from "$CO/b") $(from "$CO/c")" \
   "cub1.mp4 1 link,cub2.mp4 1 link,cub3.mp4 1 link,cub4.mp4 1 link,hold-vid.mp4 1 link cuc1.mp4 1 copy"
 check "…the video cut off has its card, the list is empty, nothing half-made is left" "$([ -s "$IMP/hold-vid/hold-vid.jpg" ] && echo card) $(queued) $(stages) $(strays) $(failures "$CO/b")" "card 0 0 $STR0 []"
+# one the user deletes while its card picture is made, the backend killed then: it stays deleted, whole in the trash
+trashit() { post /library/trash "$(lib | jq -c --arg t "$1" '{items: [.[] | select(.title == $t)]}')" > /dev/null; }
+intrash() { find "$LIB/.trash" -path "*/imported/$1" 2>/dev/null | wc -l; }
+fifocopy() { [ -n "$(find "$LIB/.trash" -path '*/import-*/sub' 2>/dev/null)" ]; }
+landed() { [ -n "$(meta "$1" | grep -v null)" ] && [ "$(stages)" -gt 0 ]; }
+mkdir -p "$CO/l" "$CO/m" "$CO/n"; vid "$CO/l/hold-gone.mp4"; vid "$CO/l/cul1.mp4"; touch "$HOLD"
+post /library/import-found "$(jq -nc --argjson p "$(P "$CO/l/hold-gone.mp4" "$CO/l/cul1.mp4")" '{paths: $p, copy: true}')" > /dev/null
+wait_for 30 landed hold-gone || bad "its card isn't being made (proved nothing)"; trashit hold-gone
+check "deleted while its card picture is made (else this proved nothing)" "$(from "$CO/l") $(intrash hold-gone) $(stages) $(queued)" " 1 1 1"
+killbe; rm -f "$HOLD"; startbe; wait_for 30 has cul1; wait_for 10 idle
+check "SIGKILL right then: the next start leaves it deleted, the rest is in, nothing told" "$(from "$CO/l") $(intrash hold-gone) $(failures "$CO/l") $(queued) $(stages) $(strays)" "cul1.mp4 1 copy 1 [] 0 0 $STR0"
+post /library/trash/restore "$(api "$U/library/trash" | jq -c '{items: [.items[] | select(.key == "hold-gone") | {batch, source, key}]}')" > /dev/null
+check "…it comes back from the trash whole" "$(cmp "$CO/l/hold-gone.mp4" "$IMP/hold-gone/hold-gone.mp4" && echo same) $(from "$CO/l")" "same cul1.mp4 1 copy,hold-gone.mp4 1 copy"
+trashit hold-gone; post /library/import-found "$(jq -nc --argjson p "$(P "$CO/l/hold-gone.mp4")" '{paths: $p, copy: true}')" > /dev/null; wait_for 20 has hold-gone; wait_for 10 idle
+stopbe; startbe
+check "…and imported again after a delete it stays in the library, the deleted copy in the trash" "$(from "$CO/l") $(intrash hold-gone)" "cul1.mp4 1 copy,hold-gone.mp4 1 copy 1"
+# the backend killed only later in that import (a FIFO holds the next folder's copy)
+vid "$CO/m/hold-later.mp4"; scene "$CO/m/stuck" cum1; mkdir "$CO/m/stuck/sub"; mkfifo "$CO/m/stuck/sub/hold.bin"; touch "$HOLD"
+post /library/import-found "$(jq -nc --argjson p "$(P "$CO/m/hold-later.mp4" "$CO/m/stuck")" '{paths: $p, copy: true}')" > /dev/null
+wait_for 30 landed hold-later || bad "its card isn't being made (proved nothing)"; trashit hold-later; rm -f "$HOLD"
+wait_for 20 fifocopy || bad "the import didn't go on (proved nothing)"
+killbe; rm "$CO/m/stuck/sub/hold.bin"; startbe; wait_for 30 has cum1; wait_for 10 idle
+check "SIGKILL later in the import: it stays deleted, and isn't told as failed" "$(from "$CO/m") $(intrash hold-later) $(failures "$CO/m") $(queued)" "stuck 1 copy 1 [] 0"
+# a preset's base the import brought, deleted while the next one is copied; the folder is watched afterwards
+for n in 1 2; do mkdir "$CO/n/p$n"; printf '{"title":"cunp%s","dependency":"90000070%s","preset":{"x":1}}' $n $n > "$CO/n/p$n/project.json"; scene "$CO/n/90000070$n" "cunb$n"; done
+mkdir "$CO/n/900000702/sub"; mkfifo "$CO/n/900000702/sub/hold.bin"
+post /library/import-found "$(jq -nc --argjson p "$(P "$CO/n/p1" "$CO/n/p2")" --arg w "$CO/n" '{paths: $p, copy: true, watch: $w, roots: [$w]}')" > /dev/null
+wait_for 20 has cunb1; wait_for 20 fifocopy || bad "the second base isn't being copied (proved nothing)"; trashit cunb1
+killbe; rm "$CO/n/900000702/sub/hold.bin"; startbe LIASCAPE_WATCH_DEBOUNCE_MS=300 LIASCAPE_WATCH_STABLE_MS=300 LIASCAPE_WATCH_RESCAN_MS=400
+wait_for 30 has cunb2; wait_for 10 idle; sleep 2
+check "a preset's base deleted in the import, the backend killed: it stays deleted, in the folder's watch too" \
+  "$(from "$CO/n") $(intrash cunb1) $(item cunp1 | jq -r .presetReason) $(queued)" "900000702 1 copy,p1 1 copy,p2 1 copy 1 Needs its base scene 0"
+post /library/watched "$(jq -nc --arg w "$CO/n" '{path: $w, remove: true}')" > /dev/null; stopbe; startbe
 # the instant between a file's landing and its index entry, and a half-copied file: made by hand, the backend killed before them
 vid "$CO/d/cud1.mp4"; pic "$CO/d/hold-land.png"; pic "$CO/d/hold-part.png"
 for f in hold-land hold-part; do
@@ -1040,7 +1073,7 @@ check "an imports folder that can't be read: the backend starts and says so" "$(
 if [ -L "$QU" ]; then rm "$QU"; else chmod 755 "$QU"; rmdir "$QU"; fi; mv "$T/imports.kept" "$QU"
 startbe
 post /settings '{"autoAddLibraryToPlaylist":false}' > /dev/null
-while IFS= read -r k; do post /library/delete "$(item "$k")" > /dev/null; done < <(lib | jq -r '.[].title | select(test("^(cu[a-j]|hold-|hugood|Cut )"))')
+while IFS= read -r k; do post /library/delete "$(item "$k")" > /dev/null; done < <(lib | jq -r '.[].title | select(test("^(cu[a-n]|hold-|hugood|Cut )"))')
 stopbe
 
 echo "== lively: Lively Wallpaper's shared packages, a folder or a .zip with LivelyInfo.json at its root"
@@ -1220,12 +1253,14 @@ check "…a video from a subfolder of the zip, a picture as a still" \
   "$(item "Lively Zip Video" | jq -r .videoPath) $(cmp -s "$Z/zv/v.mp4" "$IMP/Lively Zip Video/Lively Zip Video.mp4" && echo same) $(item "Lively Picture" | jq -r .videoPath)" \
   "$IMP/Lively Zip Video/Lively Zip Video.mp4 same $IMP/Lively Picture/Lively Picture.still.png"
 check "…each with a card picture" "$(for t in "Lively Gif" "Lively Zip Video" "Lively Picture"; do [ -s "$IMP/$t/$t.jpg" ] && echo -n y; done)" yyy
+# all the trash holds but the deleted wallpapers' batches (8 hex digits)
+unpacked() { find "$LIB/.trash" -mindepth 1 -maxdepth 1 2>/dev/null | grep -cvE '/[0-9a-f]{8}$'; }
 check "nothing written outside the library, no unpacked leftovers" \
-  "$(find "$T" -name 'lively-*escaped*' | wc -l) $(find "$LIB/.trash" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l)" "0 0"
+  "$(find "$T" -name 'lively-*escaped*' | wc -l) $(unpacked)" "0 0"
 # the liars: the scan has only their word for it, the import finds out
 post /library/import-found "$(jq -nc --argjson p "$(P "$LL/small.zip" "$LL/large.zip")" '{paths: $p, copy: false}')" > /dev/null; wait_for 30 idle
 check "a zip that lies about its size: nothing lands, nothing is left behind" \
-  "$(lib | jq -c '[.[].title | select(startswith("Lively Lie"))]') $(find "$IMP" -maxdepth 1 -name 'Lively Lie*' | wc -l) $(find "$LIB/.trash" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l) $(grep -c "import: $LL/.*The zip can't be read" "$LOG")" "[] 0 0 2"
+  "$(lib | jq -c '[.[].title | select(startswith("Lively Lie"))]') $(find "$IMP" -maxdepth 1 -name 'Lively Lie*' | wc -l) $(unpacked) $(grep -c "import: $LL/.*The zip can't be read" "$LOG")" "[] 0 0 2"
 check "…both are told, by the zip's name" "$(api "$U/library/import-failures" | jq -c --arg d "$LL/" '[.failures[] | select(.path | startswith($d)) | [.name, .reason]] | sort')" \
   '[["large.zip","The zip can'"'"'t be read"],["small.zip","The zip can'"'"'t be read"]]'
 check "…and the next scan says so" "$(post /library/scan "$(jq -nc --arg p "$LL" '{paths: [$p]}')" | jq -c '[(.items | length), (.skipped[] | [.title, .reason])]')" \

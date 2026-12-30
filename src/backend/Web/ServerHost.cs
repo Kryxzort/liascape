@@ -105,7 +105,7 @@ public static class ServerHost
 
         MapEndpoints(app);
 
-        LibraryTrash.Mend(); // before a page's library read or a background pass gives a wallpaper whose restore was cut short a new entry
+        LibraryTrash.Mend(start: true); // before a page's library read or a background pass gives a wallpaper whose restore was cut short a new entry, or an import cut off (below) takes a deleted one for its own
         PendingImports.Load(); // before a page can list the library: what an import cut off left half-made isn't in it
         app.Start();
         var port = apiPort;

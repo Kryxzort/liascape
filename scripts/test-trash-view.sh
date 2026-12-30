@@ -38,6 +38,8 @@
 #            that can't write it leaves the wallpaper in the library; the entry a delete cut short left doesn't take the name
 #  cut short: a restore killed between the folder's move and the index's write: the next start writes the entry; never for
 #            another folder of that name
+#  delete cut short: a delete killed between its record and its folder's move, or before its entry left the index: the next start
+#            ends it, the wallpaper whole in the trash
 #  list during a delete: the list read, by this process and another, between a delete's record and its folder's move: the record
 #            stays, the wallpaper is listed and comes back whole
 #  delete during an Undo: another process deletes the wallpaper between its folder's way back and its entry's: its details stay
@@ -587,12 +589,40 @@ check "…it comes back whole" "$(said) $(sum "$LIB/imported/h") $(own imported 
 
 echo "== cut short"
 video imported i; index imported '.i.volume = 33 | .i.speed = 1.5'; I1=$(sum "$LIB/imported/i"); IE=$(own imported i)
-delete i; stopbe; rec=$(find "$TR" -name i.meta.json); mv "${rec%.meta.json}" "$LIB/imported/i"; startbe
+delete i; stopbe; rec=$(find "$TR" -name i.meta.json); jq -c '.Returning = true' "$rec" > "$T/rec"; cp "$T/rec" "$rec"; mv "${rec%.meta.json}" "$LIB/imported/i"; startbe
 check "a restore killed before its entry was written: the next start writes it" "$(own imported i) $(sum "$LIB/imported/i") $([ -e "$rec" ] && echo record)" "$IE $I1 "
 delete i; stopbe; rec=$(find "$TR" -name i.meta.json); mv "${rec%.meta.json}" "$T/i.away"; mkdir "$LIB/imported/i"; echo new > "$LIB/imported/i/i.mp4"; startbe; trash >/dev/null
 check "another folder of that name gets nothing of it" "$(entry imported i | jq -r '.volume? // "none"') $(cat "$LIB/imported/i/i.mp4") $([ -e "$rec" ] && echo record)" "none new record"
 stopbe; rm -r "$LIB/imported/i"; mv "$T/i.away" "${rec%.meta.json}"; index imported 'del(.i)'; startbe
 restore i >/dev/null
+
+# the same by a real kill, of an Undo between its folder's move and its entry
+killbe() { kill -9 "$BP" 2>/dev/null; wait "$BP" 2>/dev/null; BP=""; }
+stopbe; startbe LIASCAPE_TEST_UNDO_HELD=i=20000; delete i
+curl -s -m 20 -o /dev/null -H "X-Liascape-Token: $TOKEN" -H 'Content-Type: application/json' --data '' "$U/library/undo" & w=$!
+for _ in $(seq 1 50); do [ -d "$LIB/imported/i" ] && break; sleep 0.1; done
+[ -d "$LIB/imported/i" ] && [ "$(entry imported i)" = '"none"' ] || bad "the Undo isn't between its move and its entry — proved nothing"
+killbe; wait $w; startbe
+check "an Undo killed before its entry was written: the wallpaper is back whole" "$(own imported i) $(sum "$LIB/imported/i") $(row i)" "$IE $I1 null"
+
+echo "== delete cut short"
+stopbe; startbe LIASCAPE_TEST_TRASH_HELD=q=20000
+video imported q; index imported '.q.volume = 61'; Q1=$(sum "$LIB/imported/q"); QE=$(own imported q)
+get /library | jq -c '{items: [.[] | select(.title == "q")]}' > "$T/held"
+curl -s -m 20 -o /dev/null -H "X-Liascape-Token: $TOKEN" -H 'Content-Type: application/json' --data @"$T/held" "$U/library/trash" & w=$!
+for _ in $(seq 1 50); do [ -n "$(find "$TR" -name q.meta.json)" ] && break; sleep 0.1; done
+[ -n "$(find "$TR" -name q.meta.json)" ] && [ -d "$LIB/imported/q" ] || bad "the delete isn't between its record and its move — proved nothing"
+killbe; wait $w; startbe
+check "killed before its folder moved: the next start ends it, the wallpaper is in the trash alone" \
+  "$(row q | jq -c '[.key, .blocked]') $(entry imported q) $(inlib imported/q) $(get /library | jq '[.[] | select(.title == "q")] | length')" '["q",null] "none" no 0'
+restore q >/dev/null
+check "…and comes back whole" "$(said) $(sum "$LIB/imported/q") $(own imported q)" "[[\"q\"],[]] $Q1 $QE"
+delete q; stopbe; rec=$(find "$TR" -name q.meta.json); jq -c .Meta "$rec" > "$T/meta"
+# (the record's own entry as an index holds it: no nulls, camelCase)
+index imported --slurpfile e "$T/meta" '.q = ($e[0] | with_entries(select(.value != null) | .key |= (.[:1] | ascii_downcase) + .[1:]))'; startbe
+check "killed before its entry left the index: the next start takes it out" "$(entry imported q) $(row q | jq -c .key)" '"none" "q"'
+restore q >/dev/null
+check "…and it comes back whole" "$(said) $(sum "$LIB/imported/q") $(own imported q)" "[[\"q\"],[]] $Q1 $QE"
 
 echo "== list during a delete"
 stopbe; startbe LIASCAPE_TEST_TRASH_HELD=m=2500; start2

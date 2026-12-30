@@ -45,9 +45,9 @@ public static partial class ImportService
     // `sourceId`: what the index names as its source in place of "import:<path>" (an import from a link: its address, which
     // its re-import finds). `take`: the file is the import's own (a link's download in the library's trash): moved in, never
     // copied or linked. `own`: the card picture and the moving preview its package brings (a gif or webp), instead of a frame
-    // of the media. `placing`: told the item's key and source right before anything is written there (Mend).
+    // of the media. `told`: hears each step (ITold).
     public static async Task<LibraryItem?> ImportAsync(string sourcePath, string title, bool link = false, Action<LibMeta>? meta = null,
-        string? sourceId = null, bool take = false, Pictures? own = null, Action<string, string>? placing = null)
+        string? sourceId = null, bool take = false, Pictures? own = null, ITold? told = null)
     {
         if (!File.Exists(sourcePath)) { Console.WriteLine($"import: {sourcePath}: the file isn't there"); return null; }
         string src = Path.GetFullPath(sourcePath);
@@ -81,7 +81,7 @@ public static partial class ImportService
                 Replace(item, fresh, () => Directory.Move(stage, item));
             }
             finally { LibraryService.TryDeleteDir(stage); }
-        }, (m, name) => { m.Title = name; meta?.Invoke(m); }, placing);
+        }, (m, name) => { m.Title = name; meta?.Invoke(m); }, told);
 
         async Task FillAsync(string dir, string name, bool linked)
         {
@@ -106,6 +106,11 @@ public static partial class ImportService
         });
         return Landed(src, key);
     }
+
+    // Who keeps an import's steps on disk (PendingImports.Batch). Placing: the item's key and source, right before anything is
+    // written there (Mend). In: the source is in the library's index, its card picture still to make: from here the user can
+    // delete it, so one the library no longer has was deleted
+    public interface ITold { void Placing(string key, string source); void In(string source); }
 
     public sealed record Pictures(string? Thumbnail, string? Preview);
 
@@ -140,7 +145,7 @@ public static partial class ImportService
     // and moved in. LivelyInfo.json's author, description and page go in the index. A zip whose content isn't what it states
     // throws, lands nothing, and is remembered as refused. null when the package is gone.
     // Guard: scripts/test-folder-import.sh § lively
-    public static async Task<LibraryItem?> ImportLivelyAsync(FolderScanner.Found f, bool link, Action<LibMeta>? meta = null, Action<string, string>? placing = null)
+    public static async Task<LibraryItem?> ImportLivelyAsync(FolderScanner.Found f, bool link, Action<LibMeta>? meta = null, ITold? told = null)
     {
         if (f.Lively is not { } p) return null;
         bool zip = File.Exists(f.Path);
@@ -152,7 +157,7 @@ public static partial class ImportService
                 var u = await Task.Run(() => LivelyPackage.Unpack(f.Path, stage));
                 p = u.Package with { File = u.Media, Thumbnail = u.Thumbnail, Preview = u.Preview };
             }
-            return await ImportAsync(p.File, p.Title, link: link && !zip, sourceId: FolderScanner.ImportPrefix + f.Path, take: zip, own: new Pictures(p.Thumbnail, p.Preview), placing: placing,
+            return await ImportAsync(p.File, p.Title, link: link && !zip, sourceId: FolderScanner.ImportPrefix + f.Path, take: zip, own: new Pictures(p.Thumbnail, p.Preview), told: told,
                 meta: (m) => { m.AuthorName = p.Author; m.Description = p.Description; m.PageUrl = p.Page; meta?.Invoke(m); });
         }
         catch (InvalidDataException e) when (zip)
@@ -170,7 +175,7 @@ public static partial class ImportService
     // to the folder, or a copy built in a staging folder under the library's trash and moved in
     // whole, so a copy cut short never shows as the item. A re-import keeps the item's form and copies a copy again (the
     // folder changed). null when the folder is gone or isn't an item folder.
-    public static async Task<LibraryItem?> ImportFolderAsync(FolderScanner.Found f, bool link, Action<LibMeta>? meta = null, Action<string, string>? placing = null)
+    public static async Task<LibraryItem?> ImportFolderAsync(FolderScanner.Found f, bool link, Action<LibMeta>? meta = null, ITold? told = null)
     {
         if (!f.Folder || !Directory.Exists(f.Path)) { Console.WriteLine($"import: {f.Path}: the folder isn't there"); return null; }
         string src = Path.GetFullPath(f.Path);
@@ -184,7 +189,7 @@ public static partial class ImportService
             m.IsScene = f.Kind == "scene";
             m.WorkshopId = f.WorkshopId;
             meta?.Invoke(m);
-        }, placing);
+        }, told);
         return Landed(src, key);
     }
 
@@ -205,7 +210,7 @@ public static partial class ImportService
     // An entry that can't be written fails the import, and a new item goes again: without its source in the index, importing
     // it once more would add a second one. Guard: scripts/test-folder-import.sh § meanwhile
     private static async Task<string> AdmitAsync(string sourceId, string title, bool folder, Func<string, string, bool, Task> place, Action<LibMeta, string> describe,
-        Action<string, string>? placing)
+        ITold? told)
     {
         await Gate.WaitAsync();
         try
@@ -215,7 +220,7 @@ public static partial class ImportService
             string key = KeyFor(sourceId, title);
             string item = Path.Combine(LibraryStore.SourceDir(LibraryStore.Imported), key);
             bool fresh = !Taken(item), otherKind = !fresh && IsFolderItem(item) != folder;
-            placing?.Invoke(key, sourceId);
+            told?.Placing(key, sourceId);
             await place(item, key, fresh);
             LibraryStore.UpdateIndex(LibraryStore.Imported, (index) =>
             {
@@ -232,6 +237,7 @@ public static partial class ImportService
                 if (fresh) LibraryService.TryDeleteDir(item);
                 throw new IOException($"imported/{key} couldn't be written to the library's index");
             }
+            told?.In(sourceId);
             return key;
         }
         finally { Gate.Release(); }
@@ -283,7 +289,7 @@ public static partial class ImportService
     private static partial System.Text.RegularExpressions.Regex StageName();
 
     // The item an import was cut off in (the app killed, a power cut), at startup before any other import: `key` was that
-    // import's (AdmitAsync's `placing`). A file half copied goes. A folder with no index entry is that import's own: whole, it
+    // import's (ITold.Placing). A file half copied goes. A folder with no index entry is that import's own: whole, it
     // gets its entry, so importing its source again is the same item, not a second one beside it; else it goes.
     // Guard: scripts/test-folder-import.sh § cut off
     internal static void Mend(string key, string sourceId)

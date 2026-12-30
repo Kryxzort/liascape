@@ -15,6 +15,8 @@ namespace Liascape.Web;
 //   try <n>      item n (its place in Paths; Paths.Count = the presets' bases) is being looked at and imported
 //   state <n> <sig>   …the file as it was found (FolderScanner.Found.Sig)
 //   key <n> [key, source]   …it goes to imported/<key>
+//   in <source>  …its files and its index entry are in the library, its card picture is still to make: gone from the index
+//                after that, the user deleted it, and it never comes back (Deleted)
 //   done <n>     it landed        had <n>   the library had it already
 //   failed <n>   it didn't come in: tried again after a restart, since failures are told only when the import ends
 //   quit         the app was closed while an item was being imported
@@ -96,7 +98,7 @@ public static class PendingImports
     // the folder is no longer watched
     public static void DropPass(string root) { lock (Gate) if (_passes.TryGetValue(root, out var b)) b.Drop(); }
 
-    public sealed class Batch(Want want) : FolderScanner.ILooks
+    public sealed class Batch(Want want) : FolderScanner.ILooks, ImportService.ITold
     {
         public Want Want => want;
         private readonly Dictionary<string, int> _at = want.Paths.Select((p, i) => (p, i)).ToDictionary(x => x.p, x => x.i, StringComparer.Ordinal);
@@ -106,6 +108,7 @@ public static class PendingImports
 
         // what the lines say (Apply), an earlier run's and this one's
         private readonly HashSet<int> _done = [], _had = [];
+        private readonly HashSet<string> _in = new(StringComparer.Ordinal);    // sources, a preset's base too
         private readonly Dictionary<int, int> _died = [];                     // `try`s nothing followed
         private readonly Dictionary<int, string> _state = [];
         private readonly Dictionary<int, (string Key, string Source)?> _open = [];   // tried, not ended
@@ -151,6 +154,11 @@ public static class PendingImports
 
         private void Apply(string line)
         {
+            if (line.StartsWith("in ", StringComparison.Ordinal))
+            {
+                try { if (JsonSerializer.Deserialize<string>(line[3..]) is { } source) _in.Add(source); } catch (JsonException) { }
+                return;
+            }
             var w = line.Split(' ', 3);
             if (w[0] is "quit" or "looked") { Closed(); return; }
             if (w.Length < 2 || !int.TryParse(w[1], out int n) || n < 0 || n > want.Paths.Count) return;
@@ -200,7 +208,15 @@ public static class PendingImports
         public List<string> Left { get { lock (Gate) return want.Paths.Where((_, i) => !_ended.Contains(i)).ToList(); } }
         // what an earlier run landed (its playlist, its presets' bases are still to do: they come after the last item)
         public List<string> LandedBefore => want.Paths.Where((_, i) => _landed.Contains(i)).ToList();
-        public List<string> Landed { get { lock (Gate) return want.Paths.Where((_, i) => _done.Contains(i)).ToList(); } }
+        // every path that came in, in this run or before, the presets' bases too
+        public List<string> CameIn { get { lock (Gate) return _in.Select(s => s[FolderScanner.ImportPrefix.Length..]).ToList(); } }
+        // it came in and isn't in the library now: the user deleted it, maybe while its card picture was made. The index as it is now
+        public bool Deleted(string path)
+        {
+            string source = FolderScanner.ImportPrefix + path;
+            lock (Gate) if (!_in.Contains(source)) return false;
+            return !LibraryStore.LoadIndex(LibraryStore.Imported).Values.Any(m => m.SourceUrl == source);
+        }
         // the last run stopped in the middle of it
         public bool WasCut(string path) => _cut.Contains(_at[path]);
 
@@ -259,6 +275,8 @@ public static class PendingImports
 
         public void Placing(string key, string source)
         { lock (Gate) if (_now >= 0) Write($"key {_now} {JsonSerializer.Serialize(new[] { key, source })}"); }
+
+        public void In(string source) { lock (Gate) Write($"in {JsonSerializer.Serialize(source)}"); }
 
         public void Done(string path) => End(path, "done");
         public void Had(string path) => End(path, "had");
