@@ -1765,7 +1765,7 @@
       "description": "`outputs.span`.",
       "properties": {
         "targets": {
-          "description": "The outputs set now (`out:<c>`).",
+          "description": "The outputs named that are connected (`out:<c>`): set now, or by `with`.",
           "items": {
             "type": "string"
           },
@@ -1777,6 +1777,13 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "with": {
+          "description": "The transition (`corr`) that takes them, set as it starts to show: one that waits to bring a\nnamed output a picture in another part. Absent: set now.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

@@ -19197,6 +19197,245 @@ fn a_transitions_layout_reaches_outputs_that_come_and_go() {
     }
 }
 
+/// One picture across two outputs has one fit: an output unplugged and put back has it with its part,
+/// from its first frame, not the default a new layer starts with.
+#[test]
+fn an_output_back_on_a_canvas_has_its_fit() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    show_old(&mut c, [LEFT, RIGHT]); // stretched
+    c.ok("headless.remove_output", json!({"name": "VIRTUAL-2"}));
+    c.step(16);
+    c.ok(
+        "headless.add_output",
+        json!({"name": "VIRTUAL-2", "width": 320, "height": 180, "hz": 60}),
+    );
+    assert_eq!(get(&mut c, "lay:VIRTUAL-2:main.fit")["result"]["value"], "stretch");
+    c.step(16);
+    check_wipe(&srv, &mut c, "VIRTUAL-2", RIGHT, RIGHT, true, 0.0, "back");
+}
+
+/// An output unplugged before a relayout's effect and put back while it runs: every frame has the old
+/// picture where it was there and the new one where it goes, as the output beside it has.
+#[test]
+fn an_output_back_during_a_relayout_shows_each_picture_in_its_place() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    let a = show_old(&mut c, [BELOW, ABOVE]);
+    let b = c.ok(
+        "transition",
+        json!({"outputs": "out:*", "to": to_new(), "effect_id": "wipeRight", "duration_ms": 480,
+               "spans": spans_json(LEFT, RIGHT), "fit": "stretch"}),
+    )["to"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    c.ok("headless.remove_output", json!({"name": "VIRTUAL-2"}));
+    let mut waited = 0;
+    while wipe_progress_or(&mut c, "VIRTUAL-1", &a, &b) < 0.2 {
+        waited += 1;
+        assert!(waited < 200, "never started");
+        c.step(16);
+    }
+    c.ok(
+        "headless.add_output",
+        json!({"name": "VIRTUAL-2", "width": 320, "height": 180, "hz": 60}),
+    );
+    let mut during = 0;
+    loop {
+        c.step(16);
+        let p = wipe_progress(&mut c, "VIRTUAL-2", &b);
+        // VIRTUAL-1 was alone on the new canvas as the effect started: each has the wipe to itself.
+        check_wipe(&srv, &mut c, "VIRTUAL-1", BELOW, LEFT, true, p, "beside it");
+        check_wipe(&srv, &mut c, "VIRTUAL-2", ABOVE, RIGHT, true, p, "back");
+        if p == 1.0 {
+            break;
+        }
+        during += 1;
+        assert!(during < 100, "never done");
+    }
+    assert!(during >= 5, "{during} frames of the effect seen with it back");
+}
+
+/// The screens rearranged while a switch that moves the picture waits for its own: the reply names
+/// that switch, the old picture stays where it is, and the new one comes in the new arrangement from
+/// its first frame.
+#[test]
+fn a_rearrangement_while_a_switch_waits_comes_with_its_picture() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    let a = show_old(&mut c, [None, None]);
+    let r = c.ok(
+        "transition",
+        json!({"outputs": "out:*", "to": to_new(), "effect_id": "wipeRight", "duration_ms": 160,
+               "spans": spans_json(BELOW, ABOVE)}),
+    );
+    let b = r["to"].as_str().unwrap().to_string();
+    let said = c.ok("outputs.span", json!({"spans": spans_json(LEFT, RIGHT)}));
+    assert_eq!(said["with"], r["corr"], "{said}");
+    assert_eq!(said["targets"], json!(["out:VIRTUAL-1", "out:VIRTUAL-2"]), "{said}");
+    let (mut before, mut during) = (0, 0);
+    loop {
+        let p = wipe_progress_or(&mut c, "VIRTUAL-1", &a, &b);
+        check_wipe(&srv, &mut c, "VIRTUAL-1", None, LEFT, false, p, "rearranged");
+        check_wipe(&srv, &mut c, "VIRTUAL-2", None, RIGHT, false, p, "rearranged");
+        match p {
+            0.0 => before += 1,
+            1.0 => break,
+            _ => during += 1,
+        }
+        assert!(before + during < 200, "never done");
+        c.step(16);
+    }
+    assert!(before >= 1 && during >= 5, "{before} frames before it, {during} of it");
+}
+
+/// A GIF and a scene come onto a canvas by an effect that crosses it, the way a still does: on every
+/// frame the old picture is whole on each screen, the new one covers what the wipe passed. A scene is
+/// made for the canvas before it shows. After, one source serves both screens, and the GIF moves on both screens
+/// at once.
+#[test]
+fn a_gif_and_a_scene_wipe_across_the_canvas() {
+    let Some(srv) = scene_serve(&[]) else { return };
+    let mut c = srv.client();
+    let gif = ensure_clip("gif_red_blue_20", ClipSpec::Gif { frames: 20 });
+    let solid = SyntheticSpec { pattern: Pattern::Solid, rgb: RED, ..SyntheticSpec::default() };
+    let scene = common::synthetic_scene("api-span-solid", &solid);
+    for (what, to) in [
+        ("gif", json!({"path": s(&gif), "loop": true})),
+        ("scene", json!({"kind": "scene", "path": s(&scene)})),
+    ] {
+        // four colours neither of them has
+        let img = quarters_png("api-relayout-new", NEW_Q);
+        let a = create_src(&mut c, json!({"kind": "image", "path": s(&img)}));
+        c.ok("outputs.span", json!({"spans": spans_json(None, None)}));
+        c.ok("set", json!({"path": "lay:*:main.fit", "value": "stretch"}));
+        show_all(&mut c, &a);
+        c.step(16);
+        c.step(16);
+        let b = c.ok(
+            "transition",
+            json!({"outputs": "out:*", "to": to, "effect_id": "wipeRight", "duration_ms": 480,
+                   "spans": spans_json(LEFT, RIGHT), "fit": "fill"}),
+        )["to"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let (mut before, mut during, mut after) = (0, 0, 0);
+        let mut seen = Vec::new();
+        while after < 60 {
+            c.step(16);
+            let p = wipe_progress_or(&mut c, "VIRTUAL-1", &a, &b);
+            if what == "scene" && p < 1.0 {
+                // 1920×1080 filling the 1280×360 canvas at VIRTUAL-1's density
+                let w = worker_of(&mut c, &b);
+                assert!(w["size"].is_null() || w["size"] == json!([1280, 720]), "{w}");
+            }
+            let mut shown = Vec::new(); // the new picture's pixels, over both screens
+            for (out, new, (w, h)) in
+                [("VIRTUAL-1", LEFT, (640.0, 360.0)), ("VIRTUAL-2", RIGHT, (320.0, 180.0))]
+            {
+                let path = shot(&srv, &mut c, out);
+                for fy in [0.2, 0.8] {
+                    let row = png_row(&path, (h * fy) as u32);
+                    for i in 0..20 {
+                        let fx = 0.025 + i as f64 * 0.05;
+                        let edge = in_picture(new, (fx, fy)).0;
+                        let px = row[(w * fx) as usize];
+                        if p < 1.0 && p > 0.0 && (edge - p).abs() < 0.02 {
+                            continue;
+                        } else if p > 0.0 && edge <= p {
+                            shown.push([px[0], px[1], px[2]]);
+                        } else {
+                            let q = NEW_Q[usize::from(fx > 0.5) + 2 * usize::from(fy > 0.5)];
+                            near(px, q, 4, &format!("{what}: {out} ({fx:.3}, {fy}) at {p}"));
+                        }
+                    }
+                }
+            }
+            for px in &shown {
+                let of = |rgb: [u8; 3]| (0..3).all(|i| px[i].abs_diff(rgb[i]) <= 8);
+                assert!(of(RED) || (what == "gif" && of(BLUE)), "{what} at {p}: {px:?}");
+                let first = shown[0];
+                assert!(
+                    (0..3).all(|i| px[i].abs_diff(first[i]) <= 8),
+                    "{what} at {p}: {px:?} and {first:?} in one frame of it"
+                );
+            }
+            match p {
+                0.0 => before += 1,
+                1.0 => {
+                    after += 1;
+                    seen.push(shown[0][0] > 128);
+                }
+                _ => during += 1,
+            }
+            assert!(before < 400 && during < 100, "{what}: {before} before it, {during} during");
+        }
+        assert!(during >= 10, "{what}: {during} frames of the effect seen");
+        let moves = seen.windows(2).filter(|w| w[0] != w[1]).count();
+        assert!(what != "gif" || moves >= 5, "{moves} changes of frame in 1 s of a 10 fps GIF");
+        assert!(!exists(&mut c, &a), "{what}: the old picture is gone");
+        for out in ["VIRTUAL-1", "VIRTUAL-2"] {
+            assert_eq!(content(&mut c, out), b, "{what}: one source for both");
+        }
+    }
+}
+
+/// A rotation's own timed switch with one picture across the outputs: its effect crosses from one to
+/// the next, each item is drawn in the parts that hold, and it changes no part and no fit.
+#[test]
+fn a_timed_switch_crosses_the_canvas() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    let files = [quarters_png("api-relayout-old", OLD_Q), quarters_png("api-relayout-new", NEW_Q)];
+    let items: Vec<Value> = files.iter().map(|f| json!({"path": s(f)})).collect();
+    c.ok("set", json!({"path": "lay:*:main.fit", "value": "stretch"}));
+    c.ok("outputs.span", json!({"spans": spans_json(LEFT, RIGHT)}));
+    c.ok(
+        "create",
+        json!({"kind": "program", "id": "prog:main", "props": {
+            "items": items, "seed": 1, "mode": "timer", "interval_ms": 1000,
+            "transition": {"enabled": true, "effects": ["wipeRight"], "duration_ms": 320,
+                           "method": "full-live"}}}),
+    );
+    c.ok("program.play", json!({"id": "prog:main"}));
+    let first = (0..200)
+        .find_map(|_| {
+            c.step(16);
+            let id = content(&mut c, "VIRTUAL-1");
+            let kind = get(&mut c, &format!("{id}.kind"))["result"]["value"].clone();
+            (kind == "image").then_some(id)
+        })
+        .expect("the first item");
+    let (mut waited, mut during) = (0, 0);
+    loop {
+        c.step(16);
+        let shown = content(&mut c, "VIRTUAL-1");
+        assert_eq!(content(&mut c, "VIRTUAL-2").is_empty(), shown.is_empty());
+        let p = if shown == first {
+            0.0
+        } else if get(&mut c, &format!("{shown}.kind"))["ok"] == json!(true) {
+            1.0
+        } else {
+            wipe_progress(&mut c, "VIRTUAL-1", "").max(1e-6)
+        };
+        check_wipe(&srv, &mut c, "VIRTUAL-1", LEFT, LEFT, false, p, "timed");
+        check_wipe(&srv, &mut c, "VIRTUAL-2", RIGHT, RIGHT, false, p, "timed");
+        match p {
+            0.0 => waited += 1,
+            1.0 => break,
+            _ => during += 1,
+        }
+        assert!(waited < 200 && during < 100, "never switched");
+    }
+    assert!(during >= 10, "{during} frames of the effect seen");
+    for (out, r) in [("VIRTUAL-1", LEFT), ("VIRTUAL-2", RIGHT)] {
+        assert_eq!(get(&mut c, &format!("out:{out}.span"))["result"]["value"], json!(r));
+        assert_eq!(get(&mut c, &format!("lay:{out}:main.fit"))["result"]["value"], "stretch");
+    }
+}
+
 /// A scene leaving the shared picture for one of its own on a screen: each is rendered for the place
 /// it has, the new one before it shows, and the pointer reaches each through its own.
 #[test]

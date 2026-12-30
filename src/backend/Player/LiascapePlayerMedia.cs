@@ -1452,11 +1452,16 @@ public static class LiascapePlayerMedia
 
     // The switches of ours that bring a layout (LiascapePlayerScreens.LayoutFor), by corr, until B shows in it (an effect
     // from its start, a cut from its handoff: it fades A's sound out for 30 ms first, the old picture still up) or they end.
-    // Then the screens are synced again: one that failed left the layout to be set, one that waited put its own over what
-    // was set meanwhile (the screens rearranged; for a frame or two the older one shows), and a screen that only stays in
-    // the shrunk picture gets its own fit, which the switch can't name.
+    // Then the screens are synced again: one that failed left the layout to be set, and a screen that only stays in the
+    // shrunk picture gets its own fit, which the switch can't name. The screens rearranged while it waits: PutLayout.
     // Guards: player-selftest ScreenLayoutAssertions, adapter IT § "screens: one picture across the screens"
     private static readonly ConcurrentDictionary<string, Dictionary<string, int[]?>> _layoutOf = new();
+
+    // whether one of them gives a screen a part of the picture
+    internal static bool PartsToCome => _layoutOf.Values.Any(l => l.Values.Any(p => p != null));
+
+    // for the self-test, whose stand-in players leave switches unended
+    internal static void ForgetLayouts() => _layoutOf.Clear();
 
     internal static void LayoutSent(string corr, Dictionary<string, int[]?>? spans)
     {
@@ -1476,11 +1481,21 @@ public static class LiascapePlayerMedia
     }
 
     // Whether one of them is still to show (in `st`, a `state` read) with other parts than the player has. One with the
-    // same parts is no reason to wait: what is set now shows now.
-    internal static bool LayoutWaits(JsonElement st) =>
-        !_layoutOf.IsEmpty && st.TryGetProperty("transitions", out var trs) && trs.ValueKind == JsonValueKind.Array
-        && trs.EnumerateArray().Any(t => Str(t, "phase") is "scheduled" or "waiting_ready" or "waiting_start" or "running"
-            && _layoutOf.TryGetValue(Str(t, "corr"), out var brings) && !LiascapePlayerScreens.IsLaid(brings));
+    // same parts is no reason to wait: what is set now shows now. `corr`, `brings`: the newest still to show, "" for none.
+    internal static bool LayoutWaits(JsonElement st, out string corr, out Dictionary<string, int[]?> brings)
+    {
+        (corr, brings) = ("", []);
+        bool waits = false;
+        if (_layoutOf.IsEmpty || !st.TryGetProperty("transitions", out var trs) || trs.ValueKind != JsonValueKind.Array) return false;
+        foreach (var t in trs.EnumerateArray()) // in the order they were asked for
+        {
+            if (Str(t, "phase") is not ("scheduled" or "waiting_ready" or "waiting_start" or "running")
+                || !_layoutOf.TryGetValue(Str(t, "corr"), out var b)) continue;
+            (corr, brings) = (Str(t, "corr"), b);
+            waits |= !LiascapePlayerScreens.IsLaid(b);
+        }
+        return waits;
+    }
 
     // A one-shot process about to exit: a switch that changes the layout still has it to finish once it shows (LayoutOver).
     public static void WaitLayout(int ms)

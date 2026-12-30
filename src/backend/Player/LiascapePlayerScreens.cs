@@ -183,9 +183,7 @@ public static class LiascapePlayerScreens
         if (reconcile && moved)
             LiascapePlayerMedia.ReconcileScreens(client, f.Screens.Any(s => !s.Follow), f.Screens.Where(s => !s.Follow && s.Session is { Playlist: false, Paths.Count: > 0 })
                 .ToDictionary(s => s.Id, s => (string?)s.Session!.Paths[0], StringComparer.Ordinal));
-        // a switch that brings another layout is on its way: that layout comes with it, and its start syncs again
-        bool relaid = !switchFollows && put == LiascapePlayerMedia.Reconciles && !LiascapePlayerMedia.LayoutWaits(st)
-            && PutLayout(client, f, connectorOf);
+        bool relaid = !switchFollows && put == LiascapePlayerMedia.Reconciles && PutLayout(client, st, f, connectorOf);
         if (!PutSceneFps(client, st, f, connectorOf, _laid)) _gen = -1;
         if (relaid && !(reconcile && moved)) LiascapePlayerMedia.AssertFits(client, SettingsService.Load());
         if (reconcile && moved) // never at a process's first sync (SyncIfNew): what plays has them, a switch follows
@@ -230,17 +228,28 @@ public static class LiascapePlayerScreens
         o.TryGetProperty("span", out var sp) && sp.ValueKind == JsonValueKind.Array ? sp.EnumerateArray().Select(v => v.GetDouble()).ToArray() : null;
 
     // ---- one picture across the screens (ScreenSpan.cs) --------------------------------------------------------------
-    // The parts that differ from the player's, all in one request so no frame shows half a layout. → whether any was set
-    private static bool PutLayout(LiascapePlayerClient client, ScreensFile f, IReadOnlyDictionary<string, string> connectorOf)
+    // The parts that differ from the player's, all in one request so no frame shows half a layout. → whether any was set.
+    // A switch that brings another layout is on its way (in `st`, a `state` read): its picture comes in the parts it brings
+    // and its start syncs again, so only what was rearranged since goes out, every part of it. The player gives them to that
+    // switch (`with`) and leaves the old picture where it is. Guard: player-selftest ScreenLayoutAssertions
+    private static bool PutLayout(LiascapePlayerClient client, JsonElement st, ScreensFile f, IReadOnlyDictionary<string, string> connectorOf)
     {
         var laid = _laid;
-        var diff = ScreenSpan.Parts(f, connectorOf).Where(p => !ScreenSpan.Same(laid.GetValueOrDefault(p.Key), p.Value))
+        var parts = ScreenSpan.Parts(f, connectorOf);
+        bool waits = LiascapePlayerMedia.LayoutWaits(st, out var corr, out var brings);
+        if (waits && ScreenSpan.Same(brings, parts)) return false;
+        var diff = waits ? parts : parts.Where(p => !ScreenSpan.Same(laid.GetValueOrDefault(p.Key), p.Value))
             .ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
         if (diff.Count == 0) return false;
-        bool taken = client.TryCall("outputs.span", new Dictionary<string, object?> { ["spans"] = diff }, LiascapePlayerClient.QuickMs) != null;
+        var res = client.TryCall("outputs.span", new Dictionary<string, object?> { ["spans"] = diff }, LiascapePlayerClient.QuickMs);
+        bool taken = res != null;
         // numbered: the log drops a line like one of the last 10 s, and the adapter IT counts these
         LiascapePlayerClient.Log($"screens: outputs.span {JsonSerializer.Serialize(diff)}{(taken ? "" : " not taken")} (#{++_layoutsPut})");
         if (!taken) return false;
+        // the switch that waits brings these now, whether they are set already or come with it
+        var with = Str(res!.Value, "with");
+        if ((with.Length > 0 ? with : corr) is { Length: > 0 } c1) LiascapePlayerMedia.LayoutSent(c1, parts);
+        if (with.Length > 0) return false;
         var now = laid.ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
         foreach (var (c, part) in diff) now[c] = part?.Select(v => (double)v).ToArray();
         _laid = now;
@@ -258,14 +267,15 @@ public static class LiascapePlayerScreens
 
     // What a switch on `target` says of the layout: every screen's part, the ones staying in the picture as it shrinks or
     // grows too, and the fit of its own screens. Set beside the switch, the old picture would move first. null: no screen
-    // has a part, nor will. Guard: adapter IT § "screens: one picture across the screens"
+    // has a part, nor will, also not by a switch still to show: this one overrules its parts only by naming them.
+    // Guards: player-selftest ScreenLayoutAssertions, adapter IT § "screens: one picture across the screens"
     internal static (Dictionary<string, int[]?> Spans, string? Fit)? LayoutFor(string target, string globalFit)
     {
         var connected = _seen.ConnectorOf;
         if (connected.Count == 0) return null;
         var f = ScreensService.Load();
         var parts = ScreenSpan.Parts(f, connected);
-        if (parts.Values.All(p => p == null) && _laid.Values.All(p => p == null)) return null;
+        if (parts.Values.All(p => p == null) && _laid.Values.All(p => p == null) && !LiascapePlayerMedia.PartsToCome) return null;
         // `fit` is one word for all the switch's outputs: followers that show whole pictures by fits of their own keep them
         var fits = ConnectorsOf(target).Select(c => ScreenSpan.FitOf(c, f, parts, connected, globalFit)).Distinct().ToList();
         return (parts, fits.Count == 1 ? fits[0] : null);

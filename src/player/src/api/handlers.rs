@@ -49,7 +49,7 @@ pub const VERBS: &[(&str, Handler, &str)] = &[
     (
         "outputs.span",
         outputs_span,
-        "several outputs' parts of one picture, in one step {spans: {<connector>: [x, y, w, h, canvas_w, canvas_h] | null}} → {targets, waiting}",
+        "several outputs' parts of one picture, in one step {spans: {<connector>: [x, y, w, h, canvas_w, canvas_h] | null}} → {targets, waiting, with?}",
     ),
     ("get", get, "read a property {path}"),
     (

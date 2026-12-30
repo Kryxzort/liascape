@@ -37,15 +37,18 @@ differs is sent, by one of two ways:
 - With the switch that changes it. `LayoutFor(target, …)` gives the parts and fit that hold once that switch has started,
   and they go in the `transition` (or `program.play`, whose first item is the switch): the picture leaving keeps its place,
   the one coming is laid out from its first frame. Every connector whose part changes is named, also one the switch
-  doesn't touch. The sync that runs ahead of such a switch says so (`Sync(switchFollows: true)`) and sends no part.
+  doesn't touch, and also with nothing wanted or laid while another switch still has parts to bring (`PartsToCome`):
+  unnamed, those would show later. The sync that runs ahead of such a switch says so (`Sync(switchFollows: true)`) and
+  sends no part.
 - With nothing to switch (the option, an arrangement, a screen in or out of use, a replug, Follow All while its picture is
   shown already): the sync's one `outputs.span`.
 
 A part a switch brings holds from its first frame on screen: an effect's start, a cut's handoff (a cut fades the old
 sound out for 30 ms first, the old picture still up). So until then the sync leaves the parts alone (`LayoutWaits`), and
 a `screens:laid` pass puts right what differs once it shows, failed or was cancelled. An arrangement changed meanwhile
-isn't sent into the waiting switch (that would load it again): its older parts can show for a frame or two. The same
-pass sets the own fit of a screen that stays behind alone, which the switch's `fit` can't name. A command with the app
+goes out as every part in one `outputs.span`, which the player hands to the waiting switch (its reply's `with`): the old
+picture stays where it is and the new one comes in the new arrangement. The `screens:laid`
+pass also sets the own fit of a screen that stays behind alone, which the switch's `fit` can't name. A command with the app
 closed waits for that pass before it exits (`WaitLayout`). The rotation's own switches change no layout and bring none.
 
 ## Scene frame rate

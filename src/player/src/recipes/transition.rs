@@ -328,10 +328,17 @@ struct Side {
 /// `an_interrupted_transitions_layout_is_the_next_ones_old_one`,
 /// `an_aligned_transitions_layout_waits_for_its_start`,
 /// `a_transitions_layout_reaches_outputs_that_come_and_go`.
+///
+/// A part belongs to the picture it was said for, and the newest word on an output holds:
+/// [`Transitions::respan`], [`Transitions::outdate`].
 #[derive(Debug, Default)]
 struct Layout {
     /// `out:<c>` → its `span`, those not set yet.
     spans: BTreeMap<String, PropValue>,
+    /// Those of them `outputs.span` said while B waited: they hold if B never shows, or goes again.
+    said: BTreeMap<String, PropValue>,
+    /// Parts of outputs that left the switch before B showed: B's there again if they come back.
+    left: BTreeMap<String, PropValue>,
     fit: Option<Fit>,
     /// B has started to show: the layout is set, but for the outputs that weren't there.
     begun: bool,
@@ -352,10 +359,29 @@ impl Layout {
             self.undo.push((at, before, v));
         }
     }
+
+    /// B has still to show, and in another part of some output than the picture there now.
+    fn moves(&self, g: &Graph) -> bool {
+        !self.begun
+            && self
+                .spans
+                .iter()
+                .any(|(o, v)| g.get(&path(o, "span")).is_ok_and(|now| now != *v))
+    }
+
+    /// Something newer said which part `out` has: nothing left to set or to put back there.
+    fn forget(&mut self, out: &str) {
+        self.spans.remove(out);
+        self.said.remove(out);
+        self.left.remove(out);
+        self.undo.retain(|(at, ..)| at.0.strip_suffix(".span") != Some(out));
+    }
 }
 
 struct Tr {
     corr: CorrId,
+    /// Requested after every one with a lower number.
+    seq: u64,
     /// Requested in a user pause with `align: now`: its effect plays on the still frames
     /// while every source stays paused ([`Transitions::plays_on_still_frames`]).
     still: bool,
@@ -471,8 +497,10 @@ pub struct Transitions {
     /// The `ended` entries the low-VRAM hold gave ([`Transitions::note_ended`]), not a real end.
     held_ended: BTreeSet<String>,
     outbox: Vec<TransitionEvent>,
-    /// `span`s for outputs that aren't there ([`Transitions::take_absent_spans`]).
-    absent_spans: Vec<(String, PropValue)>,
+    /// The last [`Tr::seq`] given out.
+    last_seq: u64,
+    /// `span`s for the runtime to set ([`Transitions::take_due_spans`]).
+    due_spans: Vec<(String, PropValue)>,
     prev_now: Duration,
     /// `restore_a`'s un-pause-then-ramp-in onsets (a snap-back, a
     /// cancelled/failed/superseded switch, a grave shown again) — held until the restored
@@ -855,7 +883,7 @@ impl Transitions {
                 "effect_id must be a catalogue id, or null for a cut".to_string(),
             ));
         }
-        let layout = Layout {
+        let mut layout = Layout {
             spans: crate::graph::typed_spans(req.spans.as_ref().unwrap_or(&Map::new()))?,
             fit: req.fit,
             ..Layout::default()
@@ -892,6 +920,31 @@ impl Transitions {
             let phase = self.active[i].phase;
             if overlaps && phase.pre_running() {
                 let mut tr = self.active.remove(i);
+                // The same outputs' next picture with no word on its layout (a program's `next`
+                // while its Play still loads) comes in the one that was to be. Guard:
+                // `a_switch_that_brings_no_layout_takes_over_the_superseded_ones`. Not a part that a
+                // switch requested in between says too: as the newest word it would come back over
+                // that one's, and stay. Guard: `a_takeover_leaves_out_overruled_parts`.
+                if req.spans.is_none()
+                    && req.fit.is_none()
+                    && tr.outputs.iter().all(|o| outputs.contains(o))
+                {
+                    let mut l = std::mem::take(&mut tr.layout);
+                    let overruled = |o: &String| {
+                        self.active
+                            .iter()
+                            .any(|t| t.seq > tr.seq && t.layout.spans.contains_key(o))
+                    };
+                    // the fit was for those parts
+                    if outputs.iter().any(|o| l.spans.contains_key(o) && overruled(o)) {
+                        l.fit = None;
+                    }
+                    l.spans.retain(|o, _| !overruled(o));
+                    l.said.retain(|o, _| l.spans.contains_key(o));
+                    layout.spans.extend(l.spans);
+                    layout.said.extend(l.said);
+                    layout.fit = l.fit.or(layout.fit);
+                }
                 self.abort(&mut tr, g, anim, now, Outcome::Superseded);
             } else if overlaps && phase == Phase::Running {
                 let mut tr = self.active.remove(i);
@@ -902,6 +955,10 @@ impl Transitions {
                 i += 1;
             }
         }
+
+        // what this one brings is newer
+        self.due_spans.retain(|(o, _)| !layout.spans.contains_key(o));
+        self.last_seq += 1;
 
         let sides = build_sides(g, &outputs);
         let lead = sides.iter().position(|s| s.a.is_some());
@@ -914,6 +971,7 @@ impl Transitions {
         let still = user_paused(g) && req.align == Align::Now;
         let mut tr = Tr {
             corr: corr.clone(),
+            seq: self.last_seq,
             still,
             method: req.method,
             align: req.align,
@@ -1140,6 +1198,8 @@ impl Transitions {
             return Some(corr);
         }
         let (layer, like_layer) = (main_layer(output), main_layer(like));
+        // How A lies on `like`, before anything here is set.
+        let like_a = tr.layout.old.get(like).copied().unwrap_or_else(|| Framing::now(g, like));
         let content = match tr.phase {
             Phase::Handoff | Phase::Done => tr.b.clone(),
             phase => match tr.sides.iter_mut().find(|s| s.layers.contains(&like_layer)) {
@@ -1155,14 +1215,47 @@ impl Transitions {
         };
         tr.outputs.push(output.to_string());
         tr.outputs.sort();
+        if let Some(v) = tr.layout.left.remove(output) {
+            tr.layout.spans.entry(output.to_string()).or_insert(v);
+        }
         gset(g, &corr, &layer, "content", PropValue::Str(content.clone()));
         if tr.layout.begun {
+            // Only B comes in the new layout: A lies on this output as it did when that went (its
+            // `span` came back with it), in the fit it has beside it (a new layer has the default
+            // one). Guards: `an_output_back_mid_effect_keeps_the_old_pictures_place`,
+            // `tests/api.rs::an_output_back_during_a_relayout_shows_each_picture_in_its_place`.
+            let l = &tr.layout;
+            let known = l.old.get(output).copied();
+            let brings = l.fit.is_some() || l.spans.contains_key(output) || known.is_some();
+            let a = (tr.phase == Phase::Running && brings).then(|| {
+                known.unwrap_or(Framing {
+                    fit: like_a.fit,
+                    ..Framing::now(g, output)
+                })
+            });
+            if let Some(a) = a {
+                gset(g, &corr, &layer, "fit", PropValue::Str(a.fit.as_str().into()));
+            }
             if let Some(v) = tr.layout.spans.remove(output) {
                 tr.layout.put(g, &corr, output, "span", v);
             }
             if let Some(f) = tr.layout.fit {
                 let v = PropValue::Str(f.as_str().into());
                 tr.layout.put(g, &corr, &layer, "fit", v);
+            }
+            let new = Framing::now(g, output);
+            if let Some(a) = a
+                && known.is_none()
+                && a != new
+            {
+                // The effect crosses the canvas here if it does beside this output.
+                let crosses = tr.outputs.iter().filter(|o| *o != output).any(|o| {
+                    let there = Framing::now(g, o).span;
+                    there.zip(new.span).is_some_and(|(t, s)| t.same_canvas(&s))
+                        && !tr.layout.old.get(o).is_some_and(|f| f.lone)
+                });
+                let lone = !crosses;
+                tr.layout.old.insert(output.to_string(), Framing { lone, ..a });
             }
         }
         log::event(
@@ -1226,14 +1319,25 @@ impl Transitions {
     ) -> Vec<(CorrId, String)> {
         let layer = main_layer(output);
         let mut committed = Vec::new();
+        let mut unseen = Vec::new();
         let mut active = std::mem::take(&mut self.active);
-        for tr in &mut active {
+        for (at, tr) in active.iter_mut().enumerate() {
             if !tr.outputs.iter().any(|o| o == output) {
                 continue;
             }
             tr.outputs.retain(|o| o != output);
             if matches!(tr.phase, Phase::Handoff | Phase::Done) {
                 continue;
+            }
+            // Not unplugged but gone to another picture: the part was for B there. Guard:
+            // `a_part_goes_with_an_output_that_leaves_the_switch`.
+            if tr.phase.pre_running()
+                && !tr.outputs.is_empty()
+                && g.kind_of(output) == Some(NodeKind::Output)
+                && let Some(v) = tr.layout.spans.remove(output)
+            {
+                tr.layout.said.remove(output);
+                tr.layout.left.insert(output.to_string(), v);
             }
             for i in 0..tr.sides.len() {
                 if !tr.sides[i].layers.contains(&layer) {
@@ -1264,11 +1368,17 @@ impl Transitions {
                 tr.align_deadline = None;
             }
             if tr.outputs.is_empty() {
-                self.commit_unseen(tr, g, anim, now);
-                committed.push((tr.corr.clone(), tr.b.clone()));
+                unseen.push(at);
             }
         }
         self.active = active;
+        // With the others in sight: the layout one brings may be for an older one's picture (`outdate`).
+        for at in unseen {
+            let mut tr = self.active.remove(at);
+            self.commit_unseen(&mut tr, g, anim, now);
+            committed.push((tr.corr.clone(), tr.b.clone()));
+            self.active.insert(at, tr);
+        }
         committed
     }
 
@@ -1301,7 +1411,8 @@ impl Transitions {
 
     /// Set the layout `tr` brings, in the frame B starts to show, and keep how A lies on each of its
     /// outputs. `all`: B is current now, so the outputs that aren't there get theirs too, for when
-    /// they come; before that a failure could still take it back.
+    /// they come; before that a failure could still take it back. Parts another switch says too:
+    /// [`Transitions::outdate`].
     fn lay_out(&mut self, tr: &mut Tr, g: &mut Graph, all: bool) {
         let first = !std::mem::replace(&mut tr.layout.begun, true);
         let here = |g: &Graph, o: &str| g.kind_of(o) == Some(NodeKind::Output);
@@ -1312,10 +1423,13 @@ impl Transitions {
             .map(|o| (o.clone(), Framing::now(g, o)))
             .collect();
         for (out, v) in std::mem::take(&mut tr.layout.spans) {
+            if self.outdate(tr.seq, &out, &v, g) {
+                continue;
+            }
             if here(g, &out) {
                 tr.layout.put(g, &tr.corr, &out, "span", v);
             } else if all {
-                self.absent_spans.push((out, v));
+                self.due_spans.push((out, v));
             } else {
                 tr.layout.spans.insert(out, v);
             }
@@ -1341,8 +1455,84 @@ impl Transitions {
         }
     }
 
-    /// Take back the layout `tr` set (a snap-back to A) — but what was set again since.
+    /// Switch `seq`, starting to show, gives `out` the part `v`: newer than what the switches
+    /// requested before it say of that output (they would leave its picture in a layout that no
+    /// longer holds, on screen or in a snapshot). One of them still waiting to put a picture of its
+    /// own on `out` has it for that one, and `true` = nothing to set now if that picture moves:
+    /// `v` isn't the place of the one it replaces, and is set if the new one never comes. Guards:
+    /// `a_newer_switchs_parts_outlast_an_older_one_that_starts_later`,
+    /// `a_takeover_leaves_out_overruled_parts` (the fit).
+    fn outdate(&mut self, seq: u64, out: &str, v: &PropValue, g: &Graph) -> bool {
+        let mut waits = false;
+        for t in self.active.iter_mut().filter(|t| t.seq < seq) {
+            let l = &mut t.layout;
+            if !l.begun && l.spans.contains_key(out) && t.outputs.iter().any(|o| o == out) {
+                let moves = l.moves(g);
+                waits |= moves;
+                let was = l.spans.insert(out.to_string(), v.clone());
+                // a whole picture's fit isn't that of one across the outputs
+                if was.is_some_and(|w| (w == PropValue::Null) != (*v == PropValue::Null)) {
+                    l.fit = None;
+                }
+                l.said.remove(out);
+                if moves {
+                    l.said.insert(out.to_string(), v.clone());
+                }
+            } else {
+                l.forget(out);
+            }
+        }
+        waits
+    }
+
+    /// `outputs.span` says these parts (`out:<c>` → its `span`): the newest word on them, for every
+    /// switch that waits to set one of them. While the newest of those is to bring a picture in
+    /// another part, they are that picture's (→ the switch: nothing is set now, the picture on
+    /// screen keeps its place); else they are for the caller to set. Guards:
+    /// `parts_said_while_a_switch_waits_are_its_pictures`,
+    /// `parts_said_reach_every_switch_that_waits`,
+    /// `parts_said_for_an_absent_output_outlast_a_cancel`,
+    /// `tests/api.rs::a_rearrangement_while_a_switch_waits_comes_with_its_picture`.
+    pub fn respan(&mut self, spans: &BTreeMap<String, PropValue>, g: &Graph) -> Option<CorrId> {
+        for t in &mut self.active {
+            t.layout.left.retain(|o, _| !spans.contains_key(o));
+        }
+        let waiting = self.active.iter_mut().rev().filter(|t| {
+            !t.layout.begun && spans.keys().any(|o| t.layout.spans.contains_key(o))
+        });
+        let mut with = None;
+        for (i, t) in waiting.enumerate() {
+            let moves = t.layout.moves(g);
+            for o in spans.keys() {
+                t.layout.forget(o);
+            }
+            t.layout.spans.extend(spans.clone());
+            if i == 0 && moves {
+                t.layout.said.extend(spans.clone());
+                with = Some(t.corr.clone());
+            }
+        }
+        if with.is_some() {
+            return with;
+        }
+        for t in self.active.iter_mut().filter(|t| t.layout.begun) {
+            for o in spans.keys() {
+                t.layout.forget(o);
+            }
+        }
+        None
+    }
+
+    /// Take back the layout `tr` set (a snap-back to A) — but what was set again since, and what
+    /// `outputs.span` said while B waited: that holds, set already or not (a cut before its swap,
+    /// an output that isn't there). Guard: `parts_said_and_not_set_yet_outlast_a_cancel`.
     fn undo_layout(&mut self, tr: &mut Tr, g: &mut Graph) {
+        for out in std::mem::take(&mut tr.layout.said).into_keys() {
+            if let Some(v) = tr.layout.spans.get(&out) {
+                self.due_spans.push((out.clone(), v.clone()));
+            }
+            tr.layout.forget(&out);
+        }
         for (at, before, set) in std::mem::take(&mut tr.layout.undo).into_iter().rev() {
             match g.get(&at) {
                 Ok(v) if v == set => {
@@ -1351,17 +1541,17 @@ impl Transitions {
                 Ok(_) => {}
                 Err(_) => {
                     if let Some(out) = at.0.strip_suffix(".span") {
-                        self.absent_spans.push((out.to_string(), before));
+                        self.due_spans.push((out.to_string(), before));
                     }
                 }
             }
         }
     }
 
-    /// The `span`s that came due for outputs that aren't there (`out:<c>`): the runtime keeps them
-    /// for when they are, as `outputs.span` does.
-    pub fn take_absent_spans(&mut self) -> Vec<(String, PropValue)> {
-        std::mem::take(&mut self.absent_spans)
+    /// The `span`s that came due for outputs that aren't there (`out:<c>`: the runtime keeps them
+    /// for when they are, as `outputs.span` does), and those said for a picture that never came.
+    pub fn take_due_spans(&mut self) -> Vec<(String, PropValue)> {
+        std::mem::take(&mut self.due_spans)
     }
 
     /// How the pictures of the live transitions lie where that isn't what the output says now
@@ -2548,6 +2738,7 @@ impl Transitions {
         if is_source(g, &tr.b) {
             destroy_node(g, anim, &tr.b);
         }
+        self.due_spans.extend(std::mem::take(&mut tr.layout.said));
         let seek = !matches!(outcome, Outcome::Superseded);
         for side in &mut tr.sides {
             self.restore(side, seek, &tr.corr, g, anim, now);
@@ -4572,5 +4763,397 @@ mod tests {
         let t2 = h.start(req("/c.mkv", "full-live", "now", Some("fade")));
         assert!(h.has(&t1, "transition.cancelled"), "the first one was superseded");
         assert_eq!(eff(&h, &t2), Some(None), "still from nothing: a cut");
+    }
+
+    // ---- the layout a switch brings ----
+
+    const LEFT: [f64; 6] = [0.0, 0.0, 1.0, 1.0, 2.0, 1.0];
+    const RIGHT: [f64; 6] = [1.0, 0.0, 1.0, 1.0, 2.0, 1.0];
+    const ABOVE: [f64; 6] = [0.0, 0.0, 1.0, 1.0, 1.0, 2.0];
+    const BELOW: [f64; 6] = [0.0, 1.0, 1.0, 1.0, 1.0, 2.0];
+
+    fn part(v: [f64; 6]) -> PropValue {
+        PropValue::List(v.to_vec())
+    }
+
+    impl H {
+        /// Output `o`'s `span`.
+        fn span(&self, o: &str) -> PropValue {
+            self.g.get(&path(&format!("out:{o}"), "span")).unwrap()
+        }
+
+        fn fit(&self, o: &str) -> String {
+            get_str(&self.g, &format!("lay:{o}:main"), "fit")
+        }
+
+        fn put(&mut self, o: &str, span: PropValue, fit: &str) {
+            self.g.set(&path(&format!("out:{o}"), "span"), span).unwrap();
+            let at = path(&format!("lay:{o}:main"), "fit");
+            self.g.set(&at, PropValue::Str(fit.into())).unwrap();
+        }
+
+        /// `corr`'s B has its first frame: its effect starts.
+        fn run(&mut self, corr: &CorrId) {
+            let b = self.b_of(corr);
+            self.observe(&b, "ready", PropValue::Bool(true));
+            self.tick(16, &[(b, SourceEvent::Ready)]);
+            assert!(self.has(corr, "transition.started"), "{:?}", self.events);
+        }
+
+        /// `outputs.span`, as the runtime does it.
+        fn say(&mut self, spans: Value) -> Option<CorrId> {
+            let spans = crate::graph::typed_spans(spans.as_object().unwrap()).unwrap();
+            let with = self.tr.respan(&spans, &self.g);
+            for (o, v) in spans {
+                if with.is_none() && self.g.kind_of(&o).is_some() {
+                    self.g.set(&path(&o, "span"), v).unwrap();
+                }
+            }
+            with
+        }
+
+        fn unplug(&mut self, o: &str) {
+            let id = format!("out:{o}");
+            self.g.destroy(&id).unwrap();
+            self.tr.drop_output(&id, &mut self.g, &mut self.anim, self.now);
+        }
+
+        /// It stays, out of the switches on it (as the runtime's `regroup` does).
+        fn leave(&mut self, o: &str) {
+            self.tr.drop_output(&format!("out:{o}"), &mut self.g, &mut self.anim, self.now);
+        }
+
+        /// Plugged in with its remembered `span`; it joins what `like` shows.
+        fn plug(&mut self, o: &str, span: [f64; 6], like: &str) {
+            let id = format!("out:{o}");
+            self.g.create(NodeKind::Output, Some(id.clone()), Map::new()).unwrap();
+            self.g.set(&path(&id, "span"), part(span)).unwrap();
+            self.tr.adopt_output(&id, &format!("out:{like}"), &mut self.g).unwrap();
+        }
+
+        /// How source `id` lies on `o`: its part, its fit, and whether its effect runs over `o` alone.
+        fn lies(&mut self, id: &str, o: &str) -> (Option<crate::gfx::Span>, Fit, bool) {
+            let f = self.tr.framings(&self.g);
+            self.g.set_framings(f);
+            let f = self.g.framing(&format!("out:{o}"), id);
+            (f.span, f.fit, f.lone)
+        }
+
+        fn cancel(&mut self, corr: &CorrId) {
+            self.tr.cancel(corr, &mut self.g, &mut self.anim, self.now).unwrap();
+        }
+    }
+
+    fn relayout(outputs: &str, to: &str, spans: Value, fit: Option<&str>) -> Value {
+        json!({"outputs": outputs, "to": {"path": to}, "effect_id": "fade", "duration_ms": 500,
+               "spans": spans, "fit": fit})
+    }
+
+    /// An output unplugged before a relayout's effect or during it and back while it runs: the old
+    /// picture lies there as it did, in its fit, the new one in the part it comes in; a cancel puts
+    /// both back.
+    #[test]
+    fn an_output_back_mid_effect_keeps_the_old_pictures_place() {
+        for went_before in [true, false] {
+            let mut h = H::new(&["V1", "V2"]);
+            let a = h.video(&["V1", "V2"], 30.0, 1.0);
+            h.put("V1", part(LEFT), "fit");
+            h.put("V2", part(RIGHT), "fit");
+            let spans = json!({"V1": BELOW, "V2": ABOVE});
+            let t = h.start(relayout("out:*", "/b.mkv", spans, Some("stretch")));
+            let b = h.b_of(&t);
+            if went_before {
+                h.unplug("V2");
+                h.run(&t);
+                h.plug("V2", RIGHT, "V1");
+            } else {
+                h.run(&t);
+                h.unplug("V2");
+                h.plug("V2", ABOVE, "V1");
+            }
+            // alone as the effect started, V1 has it to itself: so has V2, or they'd run apart
+            let old = |s: [f64; 6]| (crate::gfx::Span::from_list(&s), Fit::Fit, went_before);
+            let new = |s: [f64; 6]| (crate::gfx::Span::from_list(&s), Fit::Stretch, false);
+            assert_eq!(h.lies(&a, "V1"), old(LEFT), "{went_before}: the old one beside it");
+            assert_eq!(h.lies(&a, "V2"), old(RIGHT), "{went_before}: the old one on it");
+            assert_eq!(h.lies(&b, "V2"), new(ABOVE), "{went_before}: the new one on it");
+            h.cancel(&t);
+            assert_eq!((h.span("V1"), h.fit("V1")), (part(LEFT), "fit".into()), "{went_before}");
+            assert_eq!((h.span("V2"), h.fit("V2")), (part(RIGHT), "fit".into()), "{went_before}");
+        }
+    }
+
+    /// The screens rearranged while a relayout runs and one of its outputs is unplugged: neither
+    /// its cancel nor its end puts another part over the one said for that output.
+    #[test]
+    fn parts_said_for_an_absent_output_outlast_a_cancel() {
+        for ends in [false, true] {
+            for went_before in [false, true] {
+                let what = format!("ends: {ends}, went before: {went_before}");
+                let mut h = H::new(&["V1", "V2"]);
+                h.video(&["V1", "V2"], 30.0, 1.0);
+                h.put("V1", part(LEFT), "fill");
+                h.put("V2", part(RIGHT), "fill");
+                let spans = json!({"V1": RIGHT, "V2": LEFT});
+                let t = h.start(relayout("out:*", "/b.mkv", spans, None));
+                if went_before {
+                    h.unplug("V2");
+                    h.run(&t);
+                } else {
+                    h.run(&t);
+                    h.unplug("V2");
+                }
+                assert_eq!(h.say(json!({"V1": ABOVE, "V2": BELOW})), None, "{what}: set now");
+                if ends {
+                    h.tick(600, &[]);
+                    assert!(h.has(&t, "transition.handoff"), "{what}");
+                } else {
+                    h.cancel(&t);
+                }
+                let due = h.tr.take_due_spans();
+                assert!(due.is_empty(), "{what}: {due:?} over V2's");
+                assert_eq!(h.span("V1"), part(ABOVE), "{what}");
+            }
+        }
+    }
+
+    /// Two screens leave one picture across three by a switch of their own each; the second
+    /// starts first. It says how every screen lies once both are gone, so the first brings none of
+    /// the parts it was asked for with before; until that one starts, the old picture keeps its
+    /// place on its screen. A snapshot in between has each picture in its own part.
+    #[test]
+    fn a_newer_switchs_parts_outlast_an_older_one_that_starts_later() {
+        let third = |i: u32| [i as f64, 0.0, 1.0, 1.0, 3.0, 1.0];
+        let mut h = H::new(&["V1", "V2", "V3"]);
+        let a = h.video(&["V1", "V2", "V3"], 30.0, 1.0);
+        for (i, o) in ["V1", "V2", "V3"].into_iter().enumerate() {
+            h.put(o, part(third(i as u32)), "fill");
+        }
+        let first = json!({"V1": null, "V2": LEFT, "V3": RIGHT});
+        let t1 = h.start(relayout("out:V1", "/b.mkv", first, None));
+        let second = json!({"V1": null, "V2": null, "V3": null});
+        let t2 = h.start(relayout("out:V2", "/c.mkv", second, None));
+        h.run(&t2);
+        assert_eq!(h.span("V2"), PropValue::Null);
+        assert_eq!(h.span("V3"), PropValue::Null);
+        assert_eq!(h.span("V1"), part(third(0)), "still the old picture, where it was");
+        let (b, c) = (h.b_of(&t1), h.b_of(&t2));
+        assert_eq!(h.lies(&b, "V1"), (None, Fit::Fill, false), "made for its own place");
+        let s = crate::snapshot::capture(&crate::snapshot::Capture {
+            graph: &h.g,
+            anim: &h.anim,
+            setting_anim: &Animator::new(),
+            transitions: &h.tr.status(),
+            parked: None,
+            remembered: &BTreeMap::new(),
+            pending: &BTreeMap::new(),
+        });
+        for (o, src) in [("V1", &b), ("V2", &c), ("V3", &a)] {
+            assert_eq!(s.outputs[o].content.as_ref(), Some(src), "{o}");
+            assert!(!s.outputs[o].props.contains_key("span"), "{o}: {:?}", s.outputs[o]);
+        }
+        h.run(&t1);
+        for o in ["V1", "V2", "V3"] {
+            assert_eq!(h.span(o), PropValue::Null, "{o}, the first started too");
+        }
+
+        // The second one's screen unplugged before it starts: its word on the others holds too.
+        let mut h = H::new(&["V1", "V2", "V3"]);
+        h.video(&["V1", "V2", "V3"], 30.0, 1.0);
+        h.put("V1", part(third(0)), "fill");
+        let first = json!({"V1": null, "V2": LEFT, "V3": RIGHT});
+        let t1 = h.start(relayout("out:V1", "/b.mkv", first, None));
+        let second = json!({"V1": null, "V2": null, "V3": null});
+        h.start(relayout("out:V2", "/c.mkv", second, None));
+        h.unplug("V2");
+        assert_eq!(h.span("V1"), part(third(0)), "the old picture stays until the first starts");
+        h.run(&t1);
+        assert_eq!(h.span("V1"), PropValue::Null, "the first started");
+        assert_eq!(h.span("V3"), PropValue::Null, "no hole beside it");
+        h.tick(600, &[]);
+        let due = h.tr.take_due_spans();
+        assert!(due.iter().all(|(_, v)| *v == PropValue::Null), "{due:?}");
+    }
+
+    /// The screens rearranged while a relayout waits for its picture: that comes in the new parts
+    /// and the old one stays where it is; a switch that never comes leaves them due. While the
+    /// switch moves nothing they are set at once, and hold as it starts.
+    #[test]
+    fn parts_said_while_a_switch_waits_are_its_pictures() {
+        for cancelled in [false, true] {
+            let (above, below) = (part(ABOVE), part(BELOW));
+            let mut h = H::new(&["V1", "V2"]);
+            let a = h.video(&["V1", "V2"], 30.0, 1.0);
+            let spans = json!({"V1": LEFT, "V2": RIGHT});
+            let t = h.start(relayout("out:*", "/b.mkv", spans, None));
+            assert_eq!(h.say(json!({"V1": ABOVE, "V2": BELOW})), Some(t.clone()));
+            assert_eq!(h.span("V1"), PropValue::Null, "not before it shows");
+            let b = h.b_of(&t);
+            let new = crate::gfx::Span::from_list(&ABOVE);
+            assert_eq!(h.lies(&b, "V1"), (new, Fit::Fill, false), "made for that part");
+            if cancelled {
+                h.cancel(&t);
+                let due = h.tr.take_due_spans();
+                assert_eq!(due, [("out:V1".to_string(), above), ("out:V2".to_string(), below)]);
+                continue;
+            }
+            h.run(&t);
+            assert_eq!((h.span("V1"), h.span("V2")), (above.clone(), below.clone()));
+            assert_eq!(h.lies(&a, "V1"), (None, Fit::Fill, false), "the old one still whole");
+            h.cancel(&t);
+            assert_eq!((h.span("V1"), h.span("V2")), (above, below), "the screens still lie so");
+        }
+        let mut h = H::new(&["V1", "V2"]);
+        h.video(&["V1", "V2"], 30.0, 1.0);
+        h.put("V1", part(LEFT), "fill");
+        h.put("V2", part(RIGHT), "fill");
+        let t = h.start(relayout("out:*", "/b.mkv", json!({"V1": LEFT, "V2": RIGHT}), None));
+        assert_eq!(h.say(json!({"V1": ABOVE, "V2": BELOW})), None, "it moves nothing: now");
+        h.run(&t);
+        assert_eq!((h.span("V1"), h.span("V2")), (part(ABOVE), part(BELOW)), "not its older ones");
+    }
+
+    /// A program's `next` while its Play, which brings a layout, still loads: a switch of the same
+    /// outputs with no word on the layout comes in the one the superseded switch was to bring; one
+    /// of only some of them leaves it.
+    #[test]
+    fn a_switch_that_brings_no_layout_takes_over_the_superseded_ones() {
+        for (outputs, taken) in [("out:*", true), ("out:V1", false)] {
+            let mut h = H::new(&["V1", "V2"]);
+            h.video(&["V1", "V2"], 30.0, 1.0);
+            let spans = json!({"V1": LEFT, "V2": RIGHT});
+            h.start(relayout("out:*", "/b.mkv", spans, Some("fit")));
+            let bare = json!({"outputs": outputs, "to": {"path": "/c.mkv"}, "effect_id": "fade",
+                              "duration_ms": 500});
+            let t = h.start(bare);
+            assert_eq!(h.span("V1"), PropValue::Null, "{outputs}: not before it shows");
+            h.run(&t);
+            let want = if taken {
+                (part(LEFT), part(RIGHT), "fit".to_string())
+            } else {
+                (PropValue::Null, PropValue::Null, "fill".into())
+            };
+            assert_eq!((h.span("V1"), h.span("V2"), h.fit("V1")), want, "{outputs}");
+        }
+    }
+
+    /// One picture across two screens still loads when one of them gets a wallpaper of its own,
+    /// which leaves both whole; then the other's next comes in place of the first. The halves are
+    /// gone, whichever of the two shows first.
+    #[test]
+    fn a_takeover_leaves_out_overruled_parts() {
+        for own_first in [false, true] {
+            let mut h = H::new(&["V1", "V2"]);
+            h.video(&["V1", "V2"], 30.0, 1.0);
+            let halves = json!({"V1": LEFT, "V2": RIGHT});
+            h.start(relayout("out:*", "/b.mkv", halves, Some("stretch")));
+            h.leave("V2");
+            let whole = json!({"V1": null, "V2": null});
+            let own = h.start(relayout("out:V2", "/c.mkv", whole, None));
+            if own_first {
+                h.run(&own);
+            }
+            let next = h.start(json!({"outputs": "out:V1", "to": {"path": "/d.mkv"},
+                                      "effect_id": "fade", "duration_ms": 500}));
+            h.run(&next);
+            let now = |h: &H| (h.span("V1"), h.span("V2"), h.fit("V1"));
+            let want = (PropValue::Null, PropValue::Null, "fill".to_string());
+            assert_eq!(now(&h), want, "own first: {own_first}, the next shows");
+            if !own_first {
+                h.run(&own);
+                assert_eq!(now(&h), want, "own first: {own_first}, both show");
+            }
+        }
+    }
+
+    /// An output that left a switch before its picture came has that one's part no more, nor from
+    /// the next that takes the layout over; back in the switch in time, it has. One only unplugged
+    /// keeps it.
+    #[test]
+    fn a_part_goes_with_an_output_that_leaves_the_switch() {
+        for how in ["left", "came back", "unplugged"] {
+            for taken_over in [false, true] {
+                let what = format!("{how}, taken over: {taken_over}");
+                let mut h = H::new(&["V1", "V2"]);
+                h.video(&["V1", "V2"], 30.0, 1.0);
+                let halves = json!({"V1": LEFT, "V2": RIGHT});
+                let mut t = h.start(relayout("out:*", "/b.mkv", halves, None));
+                if how == "unplugged" {
+                    h.unplug("V2");
+                } else {
+                    h.leave("V2");
+                }
+                if how == "came back" {
+                    h.tr.adopt_output("out:V2", "out:V1", &mut h.g).unwrap();
+                }
+                if taken_over {
+                    let on = if how == "came back" { "out:*" } else { "out:V1" };
+                    t = h.start(json!({"outputs": on, "to": {"path": "/c.mkv"},
+                                       "effect_id": "fade", "duration_ms": 500}));
+                }
+                h.run(&t);
+                assert_eq!(h.span("V1"), part(LEFT), "{what}");
+                if how == "unplugged" {
+                    h.tick(600, &[]);
+                    let due = h.tr.take_due_spans();
+                    assert_eq!(due, [("out:V2".to_string(), part(RIGHT))], "{what}");
+                } else {
+                    let back = how == "came back";
+                    let want = if back { part(RIGHT) } else { PropValue::Null };
+                    assert_eq!(h.span("V2"), want, "{what}");
+                }
+            }
+        }
+    }
+
+    /// The screens rearranged while a relayout waits, which is cancelled once it started but before
+    /// the new parts are set: a cut in its first 30 ms, or an output that is unplugged. They hold
+    /// all the same.
+    #[test]
+    fn parts_said_and_not_set_yet_outlast_a_cancel() {
+        for cut in [true, false] {
+            let mut h = H::new(&["V1", "V2"]);
+            h.video(&["V1", "V2"], 30.0, 1.0);
+            let mut to = relayout("out:*", "/b.mkv", json!({"V1": LEFT, "V2": RIGHT}), None);
+            if cut {
+                to["effect_id"] = Value::Null;
+            }
+            let t = h.start(to);
+            assert_eq!(h.say(json!({"V1": ABOVE, "V2": BELOW})), Some(t.clone()));
+            if !cut {
+                h.unplug("V2");
+            }
+            h.run(&t);
+            let v1 = if cut { PropValue::Null } else { part(ABOVE) };
+            assert_eq!(h.span("V1"), v1, "cut: {cut}, before the cancel");
+            h.cancel(&t);
+            let mut due = vec![("out:V2".to_string(), part(BELOW))];
+            if cut {
+                due.insert(0, ("out:V1".to_string(), part(ABOVE)));
+            }
+            assert_eq!(h.tr.take_due_spans(), due, "cut: {cut}");
+            assert_eq!(h.span("V1"), v1, "cut: {cut}, what is set holds");
+        }
+    }
+
+    /// The screens rearranged while two switches wait, one per screen: the older one doesn't bring
+    /// the parts it was asked for with, whether the newer one still waits or never comes.
+    #[test]
+    fn parts_said_reach_every_switch_that_waits() {
+        for newer_goes in [false, true] {
+            let mut h = H::new(&["V1", "V2"]);
+            h.video(&["V1", "V2"], 30.0, 1.0);
+            let halves = json!({"V1": LEFT, "V2": RIGHT});
+            let older = h.start(relayout("out:V1", "/b.mkv", halves.clone(), None));
+            let newer = h.start(relayout("out:V2", "/c.mkv", halves, None));
+            let said = h.say(json!({"V1": ABOVE, "V2": BELOW}));
+            assert_eq!(said, Some(newer.clone()));
+            if newer_goes {
+                h.cancel(&newer);
+            }
+            h.run(&older);
+            let now = (h.span("V1"), h.span("V2"));
+            assert_eq!(now, (part(ABOVE), part(BELOW)), "the newer goes: {newer_goes}");
+        }
     }
 }

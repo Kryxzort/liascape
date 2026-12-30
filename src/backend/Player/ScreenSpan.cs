@@ -67,4 +67,8 @@ public static class ScreenSpan
     // whether the player's `span` (its numbers) is that part
     public static bool Same(double[]? laid, int[]? part) =>
         laid == null ? part == null : part != null && laid.SequenceEqual(part.Select(v => (double)v));
+
+    // whether two layouts give the same screens the same parts
+    public static bool Same(IReadOnlyDictionary<string, int[]?> a, IReadOnlyDictionary<string, int[]?> b) =>
+        a.Count == b.Count && a.All(p => b.TryGetValue(p.Key, out var o) && (p.Value ?? []).SequenceEqual(o ?? []));
 }

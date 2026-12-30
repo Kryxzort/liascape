@@ -37,7 +37,11 @@ scene specifics in [scenes.md](scenes.md); the backend's rotation contract in
 - Set the layout a request brings (`spans`, `fit`) only through `Transitions::lay_out`, in the frame B starts to show,
   and keep A's place in `Transitions::framings` until the effect ends: a direct `set` beside a switch changes both
   sides. Read a source's place on an output with `Graph::framing`, never the output's `span` or the layer's `fit`.
-  Guards: `tests/api.rs` `a_transition_brings_its_layout`, `a_failed_transition_keeps_the_layout`,
+  A part belongs to the picture it was said for and the newest word on an output holds: hand `outputs.span` to
+  `Transitions::respan` first, and drop what an older switch still had to set or put back (`Transitions::outdate`).
+  Guards: units `a_newer_switchs_parts_outlast_an_older_one_that_starts_later`,
+  `parts_said_while_a_switch_waits_are_its_pictures`, `parts_said_for_an_absent_output_outlast_a_cancel`,
+  `an_output_back_mid_effect_keeps_the_old_pictures_place`; `tests/api.rs` `a_transition_brings_its_layout`, `a_failed_transition_keeps_the_layout`,
   `an_interrupted_transitions_layout_is_the_next_ones_old_one`, `an_aligned_transitions_layout_waits_for_its_start`,
   `a_transitions_layout_reaches_outputs_that_come_and_go`, `each_side_of_a_relayout_has_its_own_size_and_pointer`,
   `tests/supervise.rs::a_crash_mid_switch_restores_a_picture_with_its_own_layout`.

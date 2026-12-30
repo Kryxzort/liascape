@@ -267,10 +267,14 @@ pub struct SetResult {
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct OutputsSpanResult {
-    /// The outputs set now (`out:<c>`).
+    /// The outputs named that are connected (`out:<c>`): set now, or by `with`.
     pub targets: Vec<String>,
     /// The connectors named that aren't connected: theirs is kept, and applied as they appear.
     pub waiting: Vec<String>,
+    /// The transition (`corr`) that takes them, set as it starts to show: one that waits to bring a
+    /// named output a picture in another part. Absent: set now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub with: Option<String>,
 }
 
 /// `get`.

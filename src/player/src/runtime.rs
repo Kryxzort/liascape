@@ -3492,7 +3492,7 @@ impl Runtime {
     pub(crate) fn refresh_srcs(&mut self) {
         let (by_output, graves) = self.tr.held_sources();
         self.graph.set_transition_sources(by_output, graves);
-        for (out, v) in self.tr.take_absent_spans() {
+        for (out, v) in self.tr.take_due_spans() {
             self.put_span(&out, v);
             self.snapshot_dirty();
         }
@@ -4212,6 +4212,7 @@ impl Runtime {
         }
         if let Some(props) = self.out_props.remove(&info.name) {
             self.apply_remembered(&id, &props);
+            self.join_canvas(&info.name);
         }
         if !self.in_use(&info.name) {
             if others.iter().any(|o| self.bool_prop(o, "enabled")) {
@@ -4326,6 +4327,25 @@ impl Runtime {
                 *o != me && self.bool_prop(o, "enabled") && self.str_prop(o, "group") == group
             })
             .collect()
+    }
+
+    /// Output `conn`, back with its part of a canvas a peer draws from too, fits the picture to it as
+    /// that peer does: one picture has one fit, and a new layer the default one. Guard:
+    /// `tests/api.rs::an_output_back_on_a_canvas_has_its_fit`.
+    fn join_canvas(&mut self, conn: &str) {
+        let on = |o: &str| crate::graph::Framing::now(&self.graph, o);
+        let Some(mine) = on(&format!("out:{conn}")).span else {
+            return;
+        };
+        let peer = self.peers_of(conn).into_iter().map(|o| on(&o));
+        let fit = peer
+            .filter(|f| f.span.is_some_and(|s| s.same_canvas(&mine)))
+            .map(|f| f.fit)
+            .next();
+        if let Some(fit) = fit {
+            let at = p(&format!("lay:{conn}:main.fit"));
+            let _ = self.graph.set(&at, PropValue::Str(fit.as_str().into()));
+        }
     }
 
     /// What `conn`'s group shows: `cur:` of the first peer that shows something.
@@ -4719,21 +4739,30 @@ impl Runtime {
 
     /// `outputs.span`: every connector's rectangle in `spans`, checked before any is set. One not
     /// connected has its remembered props changed instead (`out_props`: the monitor they belong to
-    /// still has to match).
+    /// still has to match). A switch that waits to move one of them takes them all
+    /// (`Transitions::respan`).
     pub(crate) fn set_spans(
         &mut self,
         spans: &Map<String, Value>,
     ) -> Result<crate::api::schema::OutputsSpanResult, ApiError> {
         let (mut targets, mut waiting) = (Vec::new(), Vec::new());
-        for (id, v) in crate::graph::typed_spans(spans)? {
-            if self.put_span(&id, v) {
+        let spans = crate::graph::typed_spans(spans)?;
+        let with = self.tr.respan(&spans, &self.graph).map(|c| c.0);
+        for (id, v) in spans {
+            let here = if with.is_some() {
+                self.graph.kind_of(&id) == Some(NodeKind::Output)
+            } else {
+                self.put_span(&id, v)
+            };
+            if here {
                 targets.push(id);
             } else {
                 waiting.push(id.strip_prefix("out:").unwrap_or(&id).to_string());
             }
         }
+        self.refresh_srcs(); // the waiting switch's picture is made for its place
         self.snapshot_dirty();
-        Ok(crate::api::schema::OutputsSpanResult { targets, waiting })
+        Ok(crate::api::schema::OutputsSpanResult { targets, waiting, with })
     }
 
     /// Output `id`'s (`out:<c>`) checked `span`; `false` = it isn't there, and has it once it is.

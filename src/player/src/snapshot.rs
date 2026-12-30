@@ -262,10 +262,14 @@ fn saved_as_a(t: &TransitionStatus) -> bool {
 /// B (then `true`), else its main layer's source, or the `to` side of an effect there.
 fn content_of(g: &Graph, out_id: &str, trs: &[TransitionStatus]) -> Option<(String, bool)> {
     // An `align: end` switch still waiting for A's end saves what shows now (A, below):
-    // restoring its B would cut A's remaining play short — the requester re-arms it.
-    if let Some(t) = trs.iter().find(|t| t.outputs.iter().any(|o| o == out_id))
+    // restoring its B would cut A's remaining play short — the requester re-arms it. The newest
+    // one: beside a handoff still settling, the next switch is the one whose layout is saved
+    // (`capture`). Guard: `the_newest_switch_is_saved_with_its_own_layout`.
+    if let Some(t) = trs
+        .iter()
+        .rev()
+        .find(|t| !saved_as_a(t) && t.outputs.iter().any(|o| o == out_id))
         && g.kind_of(&t.to) == Some(NodeKind::Source)
-        && !saved_as_a(t)
     {
         return Some((t.to.clone(), true));
     }
@@ -966,6 +970,46 @@ mod tests {
         assert_eq!(s.outputs["DP-1"].layer["fit"], "fill");
         assert_eq!(s.outputs["DP-2"].props["span"], half.to_json());
         assert!(!s.output_props.contains_key("DP-9"));
+    }
+
+    /// Beside a handoff still settling the next switch waits: its picture is saved in the layout it
+    /// brings, never the settling one's. One waiting for A's end leaves the settling one's picture
+    /// in the layout it has.
+    #[test]
+    fn the_newest_switch_is_saved_with_its_own_layout() {
+        let mut g = graph();
+        let half = PropValue::List(vec![0.0, 0.0, 1.0, 1.0, 2.0, 1.0]);
+        src(&mut g, "bnew", json!({"path": "/w/b.mp4", "paused": true}));
+        let tr = |corr: &str, phase, align, to: &str, spans: BTreeMap<String, PropValue>| {
+            TransitionStatus {
+                corr: log::CorrId(corr.into()),
+                phase,
+                method: Method::FullLive,
+                align,
+                outputs: vec!["out:DP-1".into()],
+                to: to.into(),
+                from: vec![],
+                held: vec![],
+                still: false,
+                to_come: crate::recipes::transition::LayoutToCome { spans, fit: None },
+            }
+        };
+        for (align, content, span, fit) in [
+            (Align::Now, "bnew", Some(half.to_json()), "crop"),
+            (Align::End, "a", None, "fill"),
+        ] {
+            let settling = tr("tr-1", Phase::Handoff, Align::Now, "a", BTreeMap::new());
+            let brings = [("out:DP-1".to_string(), half.clone())].into();
+            let mut next = tr("tr-2", Phase::WaitingReady, align, "bnew", brings);
+            next.to_come.fit = Some(crate::graph::Fit::Crop);
+            let s = cap(&g, &Animator::new(), &[settling, next]);
+            let o = &s.outputs["DP-1"];
+            assert_eq!(o.content.as_deref(), Some(content), "{align:?}");
+            assert_eq!(o.props.get("span").cloned(), span, "{align:?}");
+            assert_eq!(o.layer["fit"], fit, "{align:?}");
+            // the settling one's picture too is a switch's, not only what the layer shows
+            assert!(s.sources[content].transition_target, "{align:?}");
+        }
     }
 
     /// An `align: end` switch still waiting for A's end is saved as what shows NOW (A, at its

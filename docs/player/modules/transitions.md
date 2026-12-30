@@ -78,9 +78,7 @@ rewound if it ended because of it).
   change in the wait moves every boundary: the one chosen (`target_end`) and the drop behind it are dropped, the
   rescaled estimate decides whether this pass's end is still a whole effect away (else the next one's), and the next
   drop anchors again. Once the effect runs, `follow_a_end` ends it with that same boundary at the
-  new speed, rescaled like the estimate (`target_end`; never with the pass then playing, one of several when the
-  effect is longer than the clip): each output's transition follows for itself, compressed only, as for an A of its
-  own. An effect that started at once on a clip shorter than itself aimed at no boundary and keeps its length.
+  new speed, rescaled like the estimate (`target_end`; never with the pass then playing): each output's transition follows for itself, compressed only. One started at once on a clip shorter than itself keeps its length.
 - **Bounded:** an A that never reaches its end (errored without `Ended`, stalled, no duration) starts the effect
   after its remaining play time + `ALIGN_SLACK` (10 s), `transition.align_fallback`. An A `Error` counts as ended
   at once. For a shared looping A it is the chosen boundary + `ALIGN_SLACK` once one is chosen: that can be a pass
@@ -131,14 +129,25 @@ then on A keeps the place it had (`Transitions::framings` → `Graph::framing`) 
 - An output named in `spans` but not in `outputs` (one staying in the picture whose canvas shrinks) gets its own in
   that same frame: later, two screens would show the old canvas with a hole; earlier, the layout would change for a
   switch that may still fail. `fit` is for the main layers of `outputs` only.
-- Abort: nothing was set. Snap-back: put back, but what was set again meanwhile (`outputs.span`, a `set`) stays.
+- Abort: nothing was set. Snap-back: put back, but what was set again meanwhile (`outputs.span`, a `set`) stays, for an
+  output that was unplugged in between too.
 - Interrupted while running: B commits in the layout it brought, which is the next switch's old side. Superseded before
-  its effect: its layout goes with it, so the newer request has to bring its own.
-- What `spans` names is set at the start whatever `outputs.span` set while the switch waited.
+  its effect: a request for all of its outputs that names neither `spans` nor `fit` (a program's `next` while its Play
+  still loads) takes the layout over, but for the parts that a switch requested in between names; any other has to
+  bring its own.
+- An output that leaves a waiting switch (another group, out of use) leaves its part too, and has it again if it is back
+  before B shows. One only unplugged keeps it.
+- The newest word on an output's part holds, and is the picture's it was said for. `outputs.span` while a switch waits to
+  move a picture goes to that switch, all of it (`Transitions::respan`; the reply's `with`): B comes in it, A stays where
+  it is; if B never shows, it is set then. With several waiting it is the newest's, and the others have it for theirs.
+  While that one moves nothing it is set at once, and in its layout. A switch that starts to show overrules what older
+  ones still had to set or put back (`Transitions::outdate`), on screen and in a snapshot. The part of an output whose
+  own older switch still waits goes to that one's B.
 - An output that isn't there has its rectangle kept for when it is, once B is current (or set, if it comes during the
-  effect). With no output at all (`transition_parked`) that is at once.
+  effect: A then lies on it where it did as it went, in the fit A has beside it). With no output at all
+  (`transition_parked`) that is at once.
 - The snapshot saves B with the layout it brings, set yet or not, and an A still waited for with the one it has
-  (`TransitionStatus::to_come`).
+  (`TransitionStatus::to_come`). Beside a handoff still settling, the newer switch's B is the one saved.
 
 ## Release and graveyard
 

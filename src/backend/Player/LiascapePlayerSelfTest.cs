@@ -3097,6 +3097,7 @@ public static class LiascapePlayerSelfTest
         public string Outputs { get; set; } = "[]";
         public string Transitions { get; set; } = "[]"; // `state.transitions`
         public string Graph { get; set; } = "{}"; // `state.graph`
+        public string SpanWith { get; set; } = ""; // the waiting switch that takes an `outputs.span` ("" = set now)
         private readonly string _id; // its program's
         public ProgramPlayer(string path, string id = "prog:main")
         {
@@ -3162,6 +3163,7 @@ public static class LiascapePlayerSelfTest
                                 "hello" => "{\"pid\":1,\"capabilities\":[]}",
                                 "state" => $"{{\"programs\":[{(_exists ? $"{{\"id\":\"{_id}\"}}" : "")}],\"outputs\":{Outputs},\"transitions\":{Transitions},\"graph\":{Graph}}}",
                                 "transition" => Switching(),
+                                "outputs.span" when SpanWith.Length > 0 => $"{{\"targets\":[],\"waiting\":[],\"with\":\"{SpanWith}\"}}",
                                 "create" => Created(args.GetProperty("props")),
                                 "destroy" => Destroyed(),
                                 "program.rekey" when Arg("key") is { Length: > 0 } k => SetKey(k),
@@ -3589,12 +3591,50 @@ public static class LiascapePlayerSelfTest
             fake.Clear();
             LiascapePlayerScreens.SyncNow(client);
             Is("rearranged while an effect runs: set now", Spans(), Both("[0,0,640,360,640,720]", "[0,360,640,360,640,720]"));
+            // rearranged while a switch that takes VIRTUAL-2 back waits: every part goes to that switch, once, and the old
+            // picture keeps its place and its fit
+            fake.Transitions = "[]"; fake.Outputs = Outputs("null", "null", id);
+            ScreensService.Update(f => f.Screens.First(s => s.Id == id).Follow = false);
+            LiascapePlayerScreens.SyncNow(client, reconcile: false);
+            ScreensService.Update(f => f.Screens.First(s => s.Id == id).Follow = true);
+            LiascapePlayerScreens.SyncNow(client, reconcile: false, switchFollows: true);
+            fake.Outputs = Outputs("null", "null");
+            string waiting = ProgramPlayer.NextCorr;
+            LiascapePlayerMedia.Switch("/d.mp4", new AppSettings(), null, "all");
+            fake.SpanWith = waiting; fake.Clear();
+            LiascapePlayerScreens.SyncNow(client, reconcile: false);
+            Is("synced while it waits: left to it", Spans());
+            ScreensService.Update(f => { var s = f.Screens.First(x => x.Id == id); s.X = 640; s.Y = 0; });
+            LiascapePlayerScreens.SyncNow(client, reconcile: false);
+            Is("rearranged while it waits: the switch gets every part", Spans(), Both(A, B));
+            LiascapePlayerScreens.SyncNow(client, reconcile: false);
+            Is("synced again: it has them", Spans(), Both(A, B));
+            Is("rearranged while it waits: no fit set", FitSets());
+            fake.SpanWith = "";
+            // VIRTUAL-2 gets its own wallpaper while the halves are still to come with a switch, none laid: its switch says
+            // both are whole, or the halves would show later. With none to come there is nothing to say
+            ScreensService.Update(f => f.Screens.First(s => s.Id == id).Follow = false);
+            LiascapePlayerScreens.SyncNow(client, reconcile: false, switchFollows: true);
+            fake.Outputs = Outputs("null", "null", id);
+            void Brings(string what, string path, string want)
+            {
+                fake.Clear();
+                LiascapePlayerMedia.Switch(path, new AppSettings(), null, id);
+                Is(what, fake.Log().Where(x => x.Cmd == "transition").Select(x => JsonDocument.Parse(x.Value).RootElement)
+                    .Select(x => x.TryGetProperty("spans", out var sp) ? sp.GetRawText() : "none").ToList(), want);
+            }
+            LiascapePlayerMedia.ForgetLayouts(); // only the one that waits
+            LiascapePlayerMedia.LayoutSent(waiting, new() { ["VIRTUAL-1"] = [0, 0, 640, 360, 1280, 360], ["VIRTUAL-2"] = [640, 0, 640, 360, 1280, 360] });
+            Brings("one leaves while the halves are still to come", "/e.mp4", "{\"VIRTUAL-1\":null,\"VIRTUAL-2\":null}");
+            LiascapePlayerMedia.ForgetLayouts();
+            Brings("all whole and no halves to come", "/f.mp4", "none");
         }
         finally
         {
             LiascapePlayerMedia.Drain().Wait(5000);
             LiascapePlayerProgram.Forget();
             LiascapePlayerMedia.ForgetIntent();
+            LiascapePlayerMedia.ForgetLayouts();
             SettingsService.Update(s => s.VideoScale = "fill");
             ScreensService.Update(f => { f.Span = false; f.SpanFit = null; f.Screens.Clear(); });
             LiascapePlayerClient.ResetShared();
