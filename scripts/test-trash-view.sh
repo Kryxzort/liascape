@@ -24,6 +24,8 @@
 #            new one is deleted, the old one comes back
 #  between:  a download that takes the name between the check and the move (LIASCAPE_TEST_RESTORE_SLOW): a folder with files, an empty
 #            one, a link whose target is gone: each stays as it is, and so does the trash's
+#  busy:     another process holds the restores' lock too long: a restore, an Undo and the mending of one cut short change nothing;
+#            once it lets go each works
 #  old:      a batch of an earlier build (a record with no title, time or places): listed and restored
 #  hidden:   staging a crash cut short, a record whose folder is gone, a link in the trash: not listed; a deleted saved playlist is
 #            no wallpaper (its own list: scripts/test-saved-playlists.sh § trash)
@@ -426,6 +428,21 @@ between "a link whose target is gone" 'ln -s /nowhere/f "$LIB/imported/f"' 'read
 restore f >/dev/null
 check "then it comes back whole" "$(said) $(sum "$LIB/imported/f")" "[[\"f\"],[]] $F"
 stopbe; startbe
+
+echo "== busy"
+video imported busy; BY=$(sum "$LIB/imported/busy"); delete busy; K=$(sum "$TR"); LK=$XDG_DATA_HOME/liascape/trash-restore.lock
+hold() { flock "$LK" sleep 60 & HP=$!; sleep 0.3; flock -n "$LK" true && bad "the lock isn't held: proved nothing"; }
+letgo() { pkill -P $HP 2>/dev/null; wait $HP 2>/dev/null; }
+hold; restore busy >/dev/null
+check "a restore while another process holds the lock: refused with why, the trash as it was" \
+  "$(said) $(reason) $(inlib imported/busy) $(sum "$TR")" "[[],[\"busy\"]] Another Liascape window or command is restoring something right now. Try again in a moment. no $K"
+d0=$(get /library/undo-depth | jq .depth); post /library/undo '' >/dev/null
+check "…an Undo: nothing moved, its step stays" "$(jq -c '[.ok, [.failed[].title]]' "$T/body") $(inlib imported/busy) $(sum "$TR") $(get /library/undo-depth | jq .depth)" "[false,[\"busy\"]] no $K $d0"
+rec=$(find "$TR" -name busy.meta.json); mv "${rec%.meta.json}" "$LIB/imported/busy"; trash >/dev/null
+check "…one cut short: its record stays" "$([ -e "$rec" ] && echo record)" record
+# (the library's read gave the folder an entry of its own meanwhile, which would hold the name)
+letgo; mv "$LIB/imported/busy" "${rec%.meta.json}"; index imported 'del(.busy)'; restore busy >/dev/null
+check "let go: it comes back whole" "$(said) $(reason) $(sum "$LIB/imported/busy")" "[[\"busy\"],[]]  $BY"
 
 echo "== old"
 video imported g '{"title":"Old One","sourceUrl":"https://x.invalid/g","volume":9}'; G=$(sum "$LIB/imported/g"); GE=$(entry imported g)

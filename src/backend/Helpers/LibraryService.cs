@@ -1324,21 +1324,26 @@ public static class LibraryService
     // still in it whole, folder and saved entry, for another Undo. `only`: the ones the Undo step still has; what else the batch
     // holds is the list's alone (Settings → Deleted wallpapers) and isn't touched.
     public static (HashSet<(string Source, string Key)> Back, HashSet<(string Source, string Key)> Taken, bool Emptied) RestoreBatch(string batchDir,
-        IReadOnlySet<(string Source, string Key)>? only = null) => Restoring(() => RestoreAll(batchDir, only));
+        IReadOnlySet<(string Source, string Key)>? only = null) => Restoring(() => RestoreAll(batchDir, only), () => ([], [], false));
 
     // One restore at a time, an Undo's batch or an item picked from the trash (LibraryTrash.Restore), in this process and in
     // any other: a record goes after the index lock is let go, and one whose folder is back would look cut short to the other
-    // (LibraryTrash.Mend). The lock file is outside the library, which may be on a drive that is away.
+    // (LibraryTrash.Mend), which would let go of a record its folder may still need: moved back to the trash without it, it is in no
+    // list. So nothing is restored without the lock: `busy` when another process holds it too long. The lock file is outside the
+    // library, which may be on a drive that is away. Guard: scripts/test-trash-view.sh § busy
     private static readonly object _restoring = new();
-    internal static T Restoring<T>(Func<T> work)
+    internal static T Restoring<T>(Func<T> work, Func<T> busy)
     {
         System.Threading.Interlocked.Increment(ref _movesStarted);
         try
         {
             lock (_restoring)
             {
-                using var _ = FileLock.Hold(Path.Combine(AppDirs.Data, "trash-restore"));
-                return work();
+                var file = Path.Combine(AppDirs.Data, "trash-restore");
+                using var _ = FileLock.Hold(file);
+                if (FileLock.Taken(file)) return work();
+                Console.WriteLine("library: restore: another Liascape process is restoring; nothing was changed");
+                return busy();
             }
         }
         finally { System.Threading.Interlocked.Increment(ref _movesDone); }

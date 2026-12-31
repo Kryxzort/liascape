@@ -179,7 +179,7 @@ public static partial class LibraryTrash
                 }
                 catch (Exception x) when (x is IOException or UnauthorizedAccessException) { Console.WriteLine($"library: restore: {source}/{key}, cut short: {x.Message}"); }
             return true;
-        });
+        }, () => false); // the next start, or the next read of the list
     }
 
     private static void PutEntry(Dictionary<string, LibMeta> idx, string key, LibraryService.TrashedEntry e)
@@ -339,7 +339,7 @@ public static partial class LibraryTrash
         return new Outcome(LibraryService.LoadOne(source, key)
             ?? new LibraryItem { Title = e.Title ?? e.Meta?.Title ?? key, VideoPath = path, IsScene = e.IsScene, WorkshopId = e.WorkshopId ?? e.Meta?.WorkshopId },
             SteamRemoved: SteamRemoved(source, to));
-    });
+    }, () => new Outcome(null, Why: "Another Liascape window or command is restoring something right now. Try again in a moment."));
 
     // A batch that holds no wallpaper any more goes, with the note of its places; one that holds something stays as it is.
     internal static void DropEmpty(string batchDir)

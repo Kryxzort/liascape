@@ -397,6 +397,12 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       (`src/player/src/bin/liascape-switcher/main.rs` `single_instance`, `app.rs` `close`). It should open again. A fix is on
       the branch `w5-switcher-reopen` (the process executes itself again and hands on its lock and the pick), its window
       checks not run; look for a smaller one first.
+- [ ] Rare gaps in the deleted wallpapers' list (`LibraryTrash`; none loses a wallpaper's files or a playlist): on a full disk the
+      note that keeps an older copy out of another process's Undo isn't written, and its details can replace the chosen
+      copy's (`Supersede`); a delete in the instant after a restore can leave a Steam link with no library entry (`Repoint`
+      runs outside the index lock); a delete's folder that can't be read is left out of the list without a word; and a
+      Workshop item that comes into the other Workshop folder during its restore, or is there as an index entry alone, is
+      then in the library twice.
 - [ ] The warning colour is hard to read as text in the light theme: Catppuccin Latte's `Warn` (`#df8e1d`,
       `src/backend/Helpers/ThemeService.cs`) has a contrast of 2.2:1 on a dialog, where small text wants 4.5:1. It is every
       `--warn` text's (a refused restore's reason, the Steam password's message, `.s-warn-text`), so fix the shared colour, or
