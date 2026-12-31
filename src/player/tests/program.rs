@@ -4394,6 +4394,40 @@ fn parked_with_two_programs_only_the_parked_owner_rotates() {
     );
 }
 
+/// Two screens with a playlist each go to sleep, and the one that went first wakes first: it plays
+/// its own playlist, not what the other showed last, which waits for that screen and goes on there.
+#[test]
+fn the_first_output_back_gets_its_own_playlist() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    two_programs(
+        &mut c,
+        "fb",
+        json!({"mode": "timer", "interval_ms": 60_000}),
+        json!({"mode": "timer", "interval_ms": 60_000}),
+    );
+    step_until(&mut c, 20, 4000, "both play", n_currents(2));
+    step_for(&mut c, 20, 300);
+    let theirs = layer(&mut c, "VIRTUAL-2");
+    remove_outputs(&mut c);
+    step_for(&mut c, 20, 200);
+    assert_eq!(c.ok("state", json!({}))["parked"], theirs, "precondition: VIRTUAL-2 went last");
+    add_output(&mut c, "VIRTUAL-1");
+    step_until(&mut c, 20, 2000, "the rejoin", rejoined("prog:main"));
+    c.step(20);
+    let own = currents_of(&c, "prog:main").last().unwrap()["source"].clone();
+    assert_eq!(layer(&mut c, "VIRTUAL-1"), own);
+    assert_eq!(c.ok("state", json!({}))["parked"], theirs, "it waits for VIRTUAL-2");
+    add_output(&mut c, "VIRTUAL-2");
+    step_for(&mut c, 20, 200);
+    assert_eq!(layer(&mut c, "VIRTUAL-2"), theirs, "the same one goes on");
+    assert_eq!(layer(&mut c, "VIRTUAL-1"), own);
+    assert_eq!(c.ok("state", json!({}))["parked"], Value::Null);
+    for id in ["prog:main", "prog:s1"] {
+        assert_eq!(status_of(&mut c, id)["phase"], "playing", "{id}");
+    }
+}
+
 /// An output plugged into a group no other output is in puts that group's program back on it.
 #[test]
 fn hotplug_into_a_group_without_a_peer_rejoins_its_program() {

@@ -357,14 +357,41 @@ pub(crate) struct Parked {
     armed: bool,
     /// The connector it was parked for (a restored snapshot's output that isn't present):
     /// that connector shows it when it appears, whatever else is on screen. `None` = the
-    /// "no output left" park (the next output shows it).
+    /// "no output left" park (the next output of its `group` shows it).
     pub connector: Option<String>,
+    /// The group of the outputs it was last shown on; `None` = any output's.
+    pub group: Option<String>,
 }
 
 /// Parking `id` ends the wait of what is parked now: there is one place, and a source nobody will show
 /// again would keep its decoder or scene worker for the rest of the session. → the one to retire.
 fn displaced(parked: Option<&Parked>, id: &str) -> Option<String> {
     parked.filter(|pk| pk.id != id).map(|pk| pk.id.clone())
+}
+
+impl Parked {
+    /// It is an output of `group`'s to show: last shown on that group, or kept for a missing connector
+    /// of it (`kept` = what the missing ones keep, `Runtime::out_props`).
+    fn is_for(&self, group: &str, kept: &BTreeMap<String, Map<String, Value>>) -> bool {
+        let of = match &self.connector {
+            Some(missing) => group_of_alias(&format!("out:{missing}"), kept),
+            None => self.group.clone(),
+        };
+        of.is_none_or(|g| g == group)
+    }
+}
+
+/// The group a request for `outputs` made with no output there plays on; `None` = any (`out:*`).
+fn group_of_alias(
+    outputs: &str,
+    kept: &BTreeMap<String, Map<String, Value>>,
+) -> Option<String> {
+    if let Some(group) = outputs.strip_prefix("outs:") {
+        return Some(group.to_string());
+    }
+    let conn = outputs.strip_prefix("out:").filter(|c| *c != "*")?;
+    let group = kept.get(conn).and_then(|m| m.get("group")).and_then(Value::as_str);
+    Some(group.unwrap_or("all").to_string())
 }
 
 /// An `align: end` transition requested while no output exists — its
@@ -4346,22 +4373,19 @@ impl Runtime {
                 }
                 (None, Some(cur)) => Some(cur),
                 (None, None) => {
+                    let conn = info.name.as_str();
                     let alone = !others.iter().any(|o| self.bool_prop(o, "enabled"));
-                    let park = if alone || self.park_fits(&info.name) {
-                        self.unpark()
-                    } else {
-                        None
-                    };
-                    if let Some(pk) = &park {
-                        self.show_when_ready(&info.name, pk);
-                        park
-                    } else {
-                        self.rejoin_group(&info.name);
-                        self.graph
-                            .get(&p(&format!("lay:{}:main.content", info.name)))
-                            .ok()
-                            .and_then(|v| v.to_json().as_str().map(str::to_string))
+                    // its own group's wallpaper first; the only output in use shows another
+                    // group's rather than nothing
+                    let own = self.rejoin_group(conn) || self.rejoin_due.contains_key(conn);
+                    if !own
+                        && alone
+                        && let Some(pk) = self.unpark()
+                    {
+                        self.show_when_ready(conn, &pk);
                     }
+                    let shown = self.str_prop(&format!("lay:{conn}:main"), "content");
+                    Some(self.pending_on(conn).map_or(shown, str::to_string))
                 }
             }
         };
@@ -4382,24 +4406,16 @@ impl Runtime {
         );
     }
 
-    /// The parked wallpaper is output `conn`'s to show: parked with no output left, or for a
-    /// missing connector of `conn`'s own group (one of another group waits for its connector while
-    /// something else is in use). Guards: `tests/supervise.rs::a_park_for_a_connector_is_not_taken_by_another_group`,
-    /// `an_output_put_in_use_at_the_restore_shows_its_groups_wallpaper`.
+    /// The parked wallpaper is output `conn`'s to show: last shown on its group, or parked for a
+    /// missing connector of it (one of another group waits for that). Guards:
+    /// `tests/supervise.rs::a_park_for_a_connector_is_not_taken_by_another_group`,
+    /// `an_output_put_in_use_at_the_restore_shows_its_groups_wallpaper`,
+    /// `tests/program.rs::the_first_output_back_gets_its_own_playlist`.
     fn park_fits(&self, conn: &str) -> bool {
         let Some(pk) = &self.parked else {
             return false;
         };
-        let Some(missing) = &pk.connector else {
-            return true;
-        };
-        let group = self
-            .out_props
-            .get(missing)
-            .and_then(|m| m.get("group"))
-            .and_then(Value::as_str)
-            .unwrap_or("all");
-        group == self.str_prop(&format!("out:{conn}"), "group")
+        pk.is_for(&self.str_prop(&format!("out:{conn}"), "group"), &self.out_props)
     }
 
     /// Output `conn` is in use (`out:<c>.enabled`).
@@ -4447,12 +4463,19 @@ impl Runtime {
             .find_map(|c| self.graph.resolve(&format!("cur:{c}")).into_iter().next())
     }
 
-    /// No peer shows `conn`'s group: the program on that group (or on `out:<conn>` itself) puts
-    /// its item back on it (`Programs::rejoin`). → whether one did. One whose switch is still on
+    /// No peer shows `conn`'s group: its wallpaper, parked since its last output went, shows here;
+    /// else the program on that group (or on `out:<conn>` itself) puts
+    /// its item back on it (`Programs::rejoin`). → whether either did. One whose switch is still on
     /// its way does it once that settles ([`Runtime::retry_rejoins`]). Guards:
     /// `tests/program.rs::reenabling_a_peerless_output_rejoins_its_program`,
     /// `an_output_back_before_a_pending_switch_settles_rejoins`.
     fn rejoin_group(&mut self, conn: &str) -> bool {
+        if self.park_fits(conn)
+            && let Some(pk) = self.unpark()
+        {
+            self.show_when_ready(conn, &pk);
+            return true;
+        }
         let aliases = [
             format!("outs:{}", self.str_prop(&format!("out:{conn}"), "group")),
             format!("out:{conn}"),
@@ -4863,6 +4886,7 @@ impl Runtime {
             self.stash_tr_events();
             self.refresh_srcs();
         }
+        let group = self.str_prop(&id, "group");
         // What only this output may have shown or held.
         let mut candidates: BTreeSet<String> = self.shown_by(&layer);
         let (held, _) = self.tr.held_sources();
@@ -4899,7 +4923,7 @@ impl Runtime {
             if let Some((pk, was_pending)) = last
                 && self.graph.kind_of(&pk) == Some(NodeKind::Source)
             {
-                self.park(&pk, was_pending, None);
+                self.park(&pk, was_pending, None, Some(group));
                 candidates.remove(&pk);
             }
         } else {
@@ -5753,9 +5777,16 @@ impl Runtime {
     /// No output is left — keep the current wallpaper, silent and paused, until one
     /// comes back. `pending_b`: it's a transition's B that was never shown (it starts
     /// playing when unparked, whatever its pause state now). `connector`: parked for that
-    /// connector (a restored output that isn't present) — shown when it appears. The park
+    /// connector (a restored output that isn't present) — shown when it appears. `group`: the
+    /// gone output's, whose next one shows it. The park
     /// ramp runs on the unpaused clock.
-    fn park(&mut self, id: &str, pending_b: bool, connector: Option<String>) {
+    fn park(
+        &mut self,
+        id: &str,
+        pending_b: bool,
+        connector: Option<String>,
+        group: Option<String>,
+    ) {
         if self.fade_in.remove(id).is_some() && self.restore_fade_pending(id) {
             // Parked = silent; unpark ramps it in from −96.
             self.anim.cancel_target(&p(&format!("{id}.gain.anticlick")));
@@ -5785,6 +5816,7 @@ impl Runtime {
             settle_at: Some(settle_at),
             armed: silent,
             connector,
+            group,
         });
         self.graph.set_parked(Some(id.to_string()));
         self.settle_parked(self.base_now());
@@ -6008,6 +6040,7 @@ impl Runtime {
             settle_at: None,
             armed: true,
             connector: None,
+            group: group_of_alias(&req.outputs, &self.out_props),
         });
         self.graph.set_parked(Some(b.clone()));
         if let Some(old) = &old
@@ -6343,6 +6376,7 @@ impl Runtime {
                 id: pk.id.clone(),
                 resume_paused: pk.resume_paused,
                 connector: pk.connector.clone(),
+                group: pk.group.clone(),
             }),
             remembered: &self.out_props,
             pending: &self.pending_show,
@@ -6558,7 +6592,7 @@ impl Runtime {
                 continue;
             }
             if let Some(id) = self.restored_source(&snap, &c, &mut made) {
-                self.park(&id, false, Some(conn));
+                self.park(&id, false, Some(conn), None);
             }
         }
         if let Some(pk) = &snap.parked
@@ -6577,7 +6611,7 @@ impl Runtime {
                 }
             } else if self.parked.is_none() {
                 if let Some(id) = self.restored_source(&snap, &pk.id, &mut made) {
-                    self.park(&id, false, pk.connector.clone());
+                    self.park(&id, false, pk.connector.clone(), pk.group.clone());
                 }
             } else {
                 dropped.push(pk.id.clone());
@@ -7969,7 +8003,36 @@ mod tests {
             settle_at: None,
             armed: true,
             connector: Some("DP-2".into()),
+            group: None,
         }
+    }
+
+    /// Two screens with a playlist each, both gone: the first one back doesn't take what the other
+    /// showed last.
+    #[test]
+    fn a_parked_wallpaper_is_for_the_group_it_showed_on() {
+        let kept = json!({"group": "s1"}).as_object().unwrap().clone();
+        let kept = BTreeMap::from([("DP-2".to_string(), kept)]);
+        let last = |group: Option<&str>| Parked {
+            connector: None,
+            group: group.map(str::to_string),
+            ..parked("src3")
+        };
+        assert!(!last(Some("s1")).is_for("all", &kept), "All's screen has its own");
+        assert!(last(Some("s1")).is_for("s1", &kept));
+        assert!(last(None).is_for("all", &kept), "a request for every output");
+        assert!(parked("src3").is_for("s1", &kept) && !parked("src3").is_for("all", &kept));
+    }
+
+    #[test]
+    fn a_request_with_no_output_names_its_group() {
+        let kept = json!({"group": "s1"}).as_object().unwrap().clone();
+        let kept = BTreeMap::from([("DP-2".to_string(), kept)]);
+        let of = |a: &str| group_of_alias(a, &kept);
+        assert_eq!(of("outs:s1").as_deref(), Some("s1"));
+        assert_eq!(of("out:DP-2").as_deref(), Some("s1"));
+        assert_eq!(of("out:DP-1").as_deref(), Some("all"));
+        assert_eq!(of("out:*"), None);
     }
 
     /// The last output goes while another one's wallpaper waits for its connector: that one makes room.

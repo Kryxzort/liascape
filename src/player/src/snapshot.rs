@@ -167,6 +167,9 @@ pub struct ParkedSnap {
     /// The connector it was parked for (shown when that connector appears), if any.
     #[serde(default)]
     pub connector: Option<String>,
+    /// The group of the outputs it was last shown on, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
 }
 
 impl SourceSnap {
@@ -1205,6 +1208,7 @@ mod tests {
                 id: "pk".into(),
                 resume_paused: false,
                 connector: Some("DP-1".into()),
+                group: None,
             }),
             remembered: &remembered,
             pending: &BTreeMap::new(),

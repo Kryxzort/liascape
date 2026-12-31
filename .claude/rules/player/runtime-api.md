@@ -89,9 +89,12 @@ programs in [recipes.md](recipes.md); snapshot and supervisor in [persistence.md
   `a_span_waits_for_its_output`, `spans_apply_live_to_one_source`, `tests/supervise.rs::spans_come_back_with_the_first_frame`.
 - On output add: re-apply its remembered `out:` props first, then a parked wallpaper parked for that
   connector, else join the live transition covering another output (`Transitions::adopt_output`), else
-  show `cur:` of the first output, else the parked wallpaper — a source not yet `Ready` at its `Ready`
+  show `cur:` of the first output, else its own group's: the parked wallpaper if that group showed it last
+  (`Parked::is_for`), its program's item (`rejoin_group`); another group's parked one only on the sole output in use with
+  nothing of its own, else that waits for an output of its group — a source not yet `Ready` at its `Ready`
   (`show_when_ready`; a scene a VRAM stop blanks on purpose shows at once). Guards:
   `tests/supervise.rs::output_props_survive_replug`, `tests/api.rs::hotplug_mid_transition`,
+  `tests/program.rs::the_first_output_back_gets_its_own_playlist`,
   `restore_pending_layer_counts_as_shown`, `output_added_while_a_vram_stop_shows_nothing_keeps_the_scene`.
 - Take an output out of use (`out:<c>.enabled false`) through `Runtime::output_membership_changed` only: it leaves
   every transition, shows nothing (`OutputBackend::set_shown`) and retires what only it showed; `resolve_outputs`

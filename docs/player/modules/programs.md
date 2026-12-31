@@ -69,7 +69,8 @@ and output removal stash the outbox instead of dropping it.
   `outs:<group>` whose members change while it runs (the backend runs `prog:main` on `outs:all` and one program per
   screen with its own playlist). The runtime tells each program its set's state every tick (`SetState`): shown,
   empty (outputs exist, none in its group: clocks and rules stand, phase `parked`, whatever `while_parked` says),
-  or parked. An output that joins a group no other output shows gets that group's program's current item back as
+  or parked. An output that joins a group no other output shows gets that group's parked wallpaper, where that is what
+  it showed last (the program just goes on), else its program's current item back as
   a cut, its countdown going on (`Programs::rejoin`, `reason: rejoin`); one that joins a group a peer shows takes
   the peer's picture or joins its live transition, and one that leaves drops out of its old group's transition
   still showing its picture (`Runtime::regroup`).

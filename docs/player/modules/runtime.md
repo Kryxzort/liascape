@@ -99,9 +99,10 @@ fresh timeout for its seek. Audio is silent (mpv stays paused).
 - **Added:** re-apply what the connector kept (`Runtime::out_props`: its `out:` props, its layer's fit), then show the wallpaper
   parked for that connector by a restore, else join the live transition covering another output
   (`Transitions::adopt_output` — it then shows A, the effect or B as that transition does and is carried through
-  its commit/cancel), else show `cur:` of the first output, else unpark the parked wallpaper — one parked for a
-  missing connector of another group stays for it while something else is in use (`Runtime::park_fits`), and the
-  output's own group's program puts its item back.
+  its commit/cancel), else show `cur:` of the first output, else what its own group shows (`Runtime::rejoin_group`):
+  the parked wallpaper when it is that group's (`Parked::is_for`: last shown there, or kept for a missing connector of
+  it), or its program's item. The parked one of another group stays for that group, so of two screens with a playlist
+  each the first one back plays its own; only the sole output in use with nothing of its own takes it, never blank.
 - **Out of use** (`set out:<c>.enabled false`, `Runtime::output_membership_changed`): the output stays but shows
   nothing — Wayland destroys its layer surface so the compositor's own background shows, headless stops composing
   it — leaves every transition like a removed one (`release_output`), its layer empties, and what only it showed is
