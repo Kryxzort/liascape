@@ -983,11 +983,12 @@ public static class AppOps
     // live, so a running rotation never plays a trashed file — and when one was on screen (or about to
     // be: the incoming side of a switch), playback advances to the next survivor or stops.
     // `undoable` false: a removal the user didn't make (a watched folder's link whose file is gone, Web/FolderWatch.cs): the
-    // items are deleted (LibraryService.Delete: a link is unlinked, its target never touched) with no Undo to offer.
+    // items are deleted (LibraryService.Delete / DeleteLink: a link is unlinked, its target never touched) with no Undo to offer.
     // `failed` (when given) collects the items that couldn't be removed: an item's saved entry in the trash couldn't be written
     // or its folder couldn't be moved there (LibraryService.Trash), so it stays in the library with its files and the route's
     // answer names it.
-    // `sourceGone`: the watch's own removal; every other one is the user's, whose files no watched folder brings in again.
+    // `sourceGone`: the watch's own removal, of links alone (LibraryService.DeleteLink); every other one is the user's,
+    // whose files no watched folder brings in again.
     // Guard: scripts/test-folder-import.sh § watch "every way out"
     // `client`: the page that asked (its X-Liascape-Client), null for none: every other page hears `playlist-changed` for each
     // bar that lost an item. Guards: scripts/test-item-actions.sh § bars told, probe-hidden bar:elsewhere
@@ -998,7 +999,7 @@ public static class AppOps
         string batchDir = Path.Combine(LibraryService.TrashPath, Guid.NewGuid().ToString("N")[..8]);
         lock (_filling) _filling.Add(batchDir);
         var forgotten = sourceGone ? [] : FolderImportOps.Forget(items);
-        try { return TrashInto(batchDir, items, undoable, failed, client); }
+        try { return TrashInto(batchDir, items, undoable, sourceGone, failed, client); }
         finally { FolderImportOps.Remember(forgotten); lock (_filling) { _filling.Remove(batchDir); Monitor.PulseAll(_filling); } }
     }
 
@@ -1007,7 +1008,7 @@ public static class AppOps
     private static readonly HashSet<string> _filling = new(StringComparer.Ordinal);
     private static void WaitFilled(string batchDir) { lock (_filling) while (_filling.Contains(batchDir)) Monitor.Wait(_filling); }
 
-    private static string TrashInto(string batchDir, List<LibraryItem> items, bool undoable, List<LibraryItem>? failed, string? client)
+    private static string TrashInto(string batchDir, List<LibraryItem> items, bool undoable, bool linksOnly, List<LibraryItem>? failed, string? client)
     {
         List<LibraryItem> done = [], inBatch = []; // what left the library, and what of it this trash holds for its Undo
         var shown = ShownOrIncoming();
@@ -1025,7 +1026,8 @@ public static class AppOps
         {
             try
             {
-                if (!undoable) { LibraryService.Delete(item); done.Add(item); }
+                if (linksOnly) { if (LibraryService.DeleteLink(item)) done.Add(item); else failed?.Add(item); }
+                else if (!undoable) { LibraryService.Delete(item); done.Add(item); }
                 else if (LibraryService.Trash(item, batchDir, () => _leaving[item.VideoPath] = 0)) { done.Add(item); inBatch.Add(item); }
                 // Another delete has it (this one was asked while that one ran, or by a page still showing it): its step is the
                 // Undo, with its places on the bars, which that one takes it off. A step here would come first and bring back

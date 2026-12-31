@@ -223,6 +223,8 @@ export LIASCAPE_WATCH_DEBOUNCE_MS=300 LIASCAPE_WATCH_STABLE_MS=600
 export LIASCAPE_TEST_ITEMS_PASS_HOLD=$T/passhold # while this file is there a look waits at its end (§ files changed)
 # the delete of `slo` takes this long (§ undo fails: a bar saved while a delete runs)
 export LIASCAPE_TEST_TRASH_SLOW=slo=4000
+# the library's own copy, downloaded again, waits this long before it is put in place (§ incomplete)
+export LIASCAPE_TEST_REDOWNLOAD_SWAP=940000003=2000
 (cd /tmp && exec "$DOTNET" "$DLL" serve >> "$LOG" 2>&1) & BP=$!
 for _ in $(seq 1 300); do [ -s "$XDG_CONFIG_HOME/liascape/serve.port" ] && break; kill -0 $BP 2>/dev/null || break; sleep 0.1; done
 [ -s "$XDG_CONFIG_HOME/liascape/serve.port" ] || { bad "backend didn't start"; tail -15 "$LOG"; exit 1; }
@@ -590,6 +592,35 @@ if [ -n "${LIASCAPE_STEAM_CLIENT_LIB:-}" ]; then
   check "…/library: no longer download incomplete" "$(item "empty scene" | jq -c .downloadIncomplete)" false
   got=""; for _ in $(seq 1 30); do got=$(jq -c --arg p "$ES" 'select(.type == "library-item-changed" and .payload.path == $p) | .payload' "$T/events.jsonl" 2>/dev/null | head -1); [ -n "$got" ] && break; sleep 0.1; done
   check "…every page told: library-item-changed {path, downloadIncomplete:false}" "$got" "$(jq -nc --arg p "$ES" '{path: $p, downloadIncomplete: false}')"
+  # the library's own copy: the download takes the place of the very folder that was found incomplete, and of nothing else.
+  # What happens in between is done while the swap is held (LIASCAPE_TEST_REDOWNLOAD_SWAP)
+  OC=$LIB/workshop/940000003; cp -a "$OC" "$T/oc.empty"
+  mkdir -p "$WE/template-940000003"; printf '{"type":"scene","file":"scene.json","title":"empty copy"}' > "$WE/template-940000003/project.json"
+  head -c 4000 /dev/urandom > "$WE/template-940000003/scene.pkg"
+  waits() { grep -c "test: LIASCAPE_TEST_REDOWNLOAD_SWAP" "$LOG"; }
+  between() { # WHAT…: a redownload with WHAT done before its swap → HELD, "<status> <its error or message>"
+    local n rp; n=$(waits); : > "$WE/refetch-940000003"
+    curl -s -m 40 -o "$T/oc.body" -w '%{http_code}' -H "X-Liascape-Token: $TOKEN" -H 'Content-Type: application/json' -X POST "$U/library/redownload" \
+      -d "$(jq -nc --arg p "$EC" '{path: $p}')" > "$T/oc.code" & rp=$!
+    for _ in $(seq 1 150); do [ "$(waits)" -gt "$n" ] && break; sleep 0.1; done
+    [ "$(waits)" -gt "$n" ] || bad "the download isn't held before its swap — proved nothing"
+    "$@"; wait "$rp"; HELD="$(cat "$T/oc.code") $(jq -r '.error // .message' "$T/oc.body")"
+  }
+  ocsum() { (cd "$OC" 2>/dev/null && find . -type f -print0 | sort -z | xargs -0 -r sha1sum) | sha1sum | cut -c1-12; }
+  left() { find "$LIB/.trash" -maxdepth 1 \( -name 'redl-*' -o -name 'copy-*' \) | wc -l; }
+  mine() { printf '{"type":"scene","file":"scene.json","title":"empty copy"}' > "$OC/project.json"; head -c 5000 /dev/urandom > "$OC/scene.pkg"; WAS=$(ocsum); }
+  another() { rm -r "$OC"; mkdir "$OC"; mine; }
+  KEPT="409 It changed in your library while it was downloaded again. Yours was kept, and the download dropped."
+  between another
+  check "own copy: a whole folder in its place before the swap stays, the download goes" "$HELD $(ocsum) $(left)" "$KEPT $WAS 0"
+  rm -r "$OC"; cp -a "$T/oc.empty" "$OC"; between mine
+  check "own copy: the same folder with other files by then stays too" "$HELD $(ocsum) $(left)" "$KEPT $WAS 0"
+  rm -r "$OC"; cp -a "$T/oc.empty" "$OC"; between rm -r "$OC"
+  check "own copy: gone from the library by then, it doesn't come back" "$HELD $([ -e "$OC" ] && echo there) $(left)" "409 It isn't in the library any more.  0"
+  cp -a "$T/oc.empty" "$OC"; between true
+  check "own copy: left alone, it is whole again" "$HELD $(cmp -s "$OC/scene.pkg" "$WE/template-940000003/scene.pkg" && echo whole) $(item "empty copy" | jq -c .downloadIncomplete) $(left)" \
+    "200 Downloaded again whole false 0"
+  rm -rf "${WE:?}/940000003" "$WE/template-940000003"
 else
   echo "SKIP  redownload through the Steam app — no C compiler for the fake steamclient.so"
 fi
@@ -693,6 +724,7 @@ sleep 2; newer red "after a trash: another item's rewritten preview is told"
 postc /library/undo '{}' > /dev/null; postc /library/delete "$(item goes)" > /dev/null # nothing of it stays for the sections below
 if [ -n "${LIASCAPE_STEAM_CLIENT_LIB:-}" ]; then
   stopbe; startbe; listen; hears "a new start: a rewritten preview is told"
+  : > "$LIB/workshop/940000003/project.json"; : > "$LIB/workshop/940000003/scene.pkg" # empty again (§ incomplete made it whole)
   mkdir -p "$WE/template-940000003"; printf '{"type":"scene","file":"scene.json","title":"empty copy"}' > "$WE/template-940000003/project.json"
   head -c 4000 /dev/urandom > "$WE/template-940000003/scene.pkg"; : > "$WE/refetch-940000003"
   check "the library's own copy is downloaded again" "$(postc /library/redownload "$(jq -nc --arg p "$EC" '{path: $p}')") $(cmp -s "$LIB/workshop/940000003/scene.pkg" "$WE/template-940000003/scene.pkg" && echo whole)" "200 whole"

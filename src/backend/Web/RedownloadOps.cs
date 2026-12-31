@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Liascape.Helpers;
@@ -46,6 +47,8 @@ public static class RedownloadOps
         var id = meta?.WorkshopId ?? loc.Key;
         if (!WorkshopSubOps.ValidId(id)) throw new Refused("Only a Workshop item in the library can be downloaded again.");
         if (!Directory.Exists(dir)) throw new Refused("It isn't in the library any more.");
+        bool owned = !LibraryService.IsSymlink(dir);
+        string judged = owned ? StateOf(dir) : ""; // before the judgement: what changes from here on is another state
         if (!LibraryService.IsIncompleteWorkshopItem(path)) throw new Refused("Its download is complete: nothing to download again.");
         var s = SettingsService.Load();
         if (WorkshopDownloader.Blocked(s, WorkshopDownloader.WorkshopAction.Download) is { } blocked) throw new Refused(blocked);
@@ -55,8 +58,7 @@ public static class RedownloadOps
             EventBus.Broadcast("download-progress", new Events.DownloadProgress(page, Math.Max(0, t.Item1), t.Item2)));
         try
         {
-            bool owned = !LibraryService.IsSymlink(dir);
-            Result r = owned ? await OwnCopyAsync(id, dir, s, progress, ct) : await SteamFolderAsync(id, meta?.Title, path, s, progress, ct);
+            Result r = owned ? await OwnCopyAsync(id, loc.Source, dir, judged, s, progress, ct) : await SteamFolderAsync(id, meta?.Title, path, s, progress, ct);
             if (r.Done)
             {
                 Console.WriteLine($"workshop: {id}: downloaded again — whole");
@@ -102,22 +104,33 @@ public static class RedownloadOps
     }
 
     // The library's own copy: fetched again the one-off's way, its files swapped in for the empty ones.
-    static async Task<Result> OwnCopyAsync(string id, string dir, Models.AppSettings s, IProgress<(double, string)> progress, CancellationToken ct)
+    static async Task<Result> OwnCopyAsync(string id, string source, string dir, string judged, Models.AppSettings s, IProgress<(double, string)> progress, CancellationToken ct)
     {
         var got = await WorkshopDownloader.AcquireOneOffAsync(id, s, progress, ct);
         try
         {
             if (LibraryService.DownloadIncomplete(got.Dir)) throw new InvalidOperationException("Steam's copy of it is incomplete too.");
-            ReplaceFiles(dir, got.Dir);
+            ReplaceFiles(source, dir, judged, got.Dir);
         }
         finally { if (got.Subscribed) WorkshopDownloader.LetGoOfOneOff(id); }
         return new(true, false, "Downloaded again");
     }
 
+    // which folder it is, and every file in it (path, size, time)
+    static string StateOf(string dir)
+    {
+        var all = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = false, AttributesToSkip = FileAttributes.ReparsePoint };
+        return LibraryFactsOps.InodeOf(dir) + "\n" + string.Join('\n', new DirectoryInfo(dir).EnumerateFiles("*", all)
+            .Select(f => $"{Path.GetRelativePath(dir, f.FullName)}\0{f.Length}\0{f.LastWriteTimeUtc.Ticks}").Order(StringComparer.Ordinal));
+    }
+
     // The copy is made in a staging folder under the trash (CopyToTrash), then swapped in at the item's path; the empty folder
     // goes. While the path holds nothing the two are redl-… and redl-old-…, which no start clears. Throws with the old folder
-    // in place when the copy can't be made.
-    static void ReplaceFiles(string dir, string from)
+    // in place when the copy can't be made. The download took minutes: the folder is looked at again under the index lock, which
+    // a delete, an Undo and a restore hold for their move, and only the very one that was found incomplete (`judged`: StateOf)
+    // is replaced. Anything else by its name stays, and the download goes.
+    // Guard: scripts/test-item-actions.sh § incomplete "own copy"
+    static void ReplaceFiles(string source, string dir, string judged, string from)
     {
         var tag = Guid.NewGuid().ToString("N")[..8];
         var stage = Path.Combine(LibraryService.TrashPath, "redl-" + tag);
@@ -125,9 +138,29 @@ public static class RedownloadOps
         var copy = LibraryService.CopyToTrash(from);
         try { Directory.Move(copy, stage); }
         catch { LibraryService.TryDeleteDir(copy); throw; }
-        Directory.Move(dir, old);
-        try { Directory.Move(stage, dir); }
-        catch { try { Directory.Move(old, dir); } catch { } LibraryService.TryDeleteDir(stage); throw; }
+        LibraryService.TestPause("LIASCAPE_TEST_REDOWNLOAD_SWAP", Path.GetFileName(dir));
+        try
+        {
+            string? why = null;
+            if (!LibraryStore.UpdateIndex(source, _ =>
+            {
+                if (!LibraryTrash.There(dir)) why = "It isn't in the library any more.";
+                else if (LibraryService.IsSymlink(dir) || StateOf(dir) != judged) why = "It changed in your library while it was downloaded again. Yours was kept, and the download dropped.";
+                else
+                {
+                    Directory.Move(dir, old);
+                    try { Directory.Move(stage, dir); }
+                    catch { try { Directory.Move(old, dir); } catch { } throw; }
+                }
+                return false;
+            })) why = "Your library's index can't be read, so nothing was replaced.";
+            if (why != null)
+            {
+                Console.WriteLine($"workshop: {Path.GetFileName(dir)}: downloaded again, not put in place: {why}");
+                throw new InvalidOperationException(why);
+            }
+        }
+        catch { LibraryService.TryDeleteDir(stage); throw; }
         LibraryService.TryDeleteDir(old);
     }
 }

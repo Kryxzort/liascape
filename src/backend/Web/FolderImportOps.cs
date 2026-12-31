@@ -582,10 +582,12 @@ public static class FolderImportOps
                     foreach (var k in released) if (i.TryGetValue(k, out var m)) m.WatchedFrom = null;   // its SourceSig stays: Other
                     return true;
                 });
-            if (links.Count > 0) AppOps.Trash(links, undoable: false, sourceGone: true);
-            if (links.Count + released.Count > 0)
+            var stayed = new List<LibraryItem>(); // a copy has its place since: the next pass lets it go as one
+            if (links.Count > 0) AppOps.Trash(links, undoable: false, failed: stayed, sourceGone: true);
+            int left = links.Count - stayed.Count;
+            if (left + released.Count > 0)
             {
-                Console.WriteLine($"watch: {root}: gone: {links.Count} link(s) left the library, {released.Count} copy(ies) kept");
+                Console.WriteLine($"watch: {root}: gone: {left} link(s) left the library, {released.Count} copy(ies) kept");
                 changed = true;
             }
         }
@@ -622,8 +624,7 @@ public static class FolderImportOps
         string? linkFile = null;
         if (!linkDir)
         {
-            try { linkFile = Directory.GetFiles(itemDir, key + ".*").FirstOrDefault(f => LibraryService.IsSymlink(f) && Path.GetFileName(f) != key + ".jpg"); } // not the thumbnail; a linked still (<key>.still.jpg) is the media
-            catch { }
+            linkFile = LibraryService.LinkedFile(itemDir, key);
             if (linkFile == null) return null;
         }
         if (meta.IsScene) return itemDir;

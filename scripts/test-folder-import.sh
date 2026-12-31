@@ -196,7 +196,7 @@ hasnt() { [ "$(item "$1")" = null ]; }
 idle() { [ "$(api "$U/library/ops" | jq '[.ops[] | select(.id == "import")] | length')" = 0 ]; }
 meta() { jq -c --arg k "$1" '.[$k] // null' "$IMP/index.json" 2>/dev/null; }
 
-startbe LIASCAPE_WATCH_DEBOUNCE_MS=300 LIASCAPE_WATCH_STABLE_MS=800 LIASCAPE_WATCH_RESCAN_MS=60000
+startbe LIASCAPE_WATCH_DEBOUNCE_MS=300 LIASCAPE_WATCH_STABLE_MS=800 LIASCAPE_WATCH_RESCAN_MS=60000 LIASCAPE_TEST_LINK_GONE=swapin=2500
 
 echo "== first import: a folder into a library that has no imported/ yet"
 # a library no file import has filled: the folder import makes imported/ itself, linked or copied
@@ -473,6 +473,19 @@ check "…its files are where the user put them" "$([ -f "$T/moved-out/project.j
 cp "$T/m2.mp4" "$W/m2.mp4"
 if wait_for 8 has m2; then ok "…and a later file comes in too"; else bad "…and a later file comes in too"; fi
 rm "$W/m1.mp4" "$W/m2.mp4"
+# a link whose place a folder with the wallpaper's own files takes (an Undo, a restore) after the pass judged it and before it
+# goes (held there): the folder stays, with its entry and its place on the playlist
+vid "$W/swapin.mp4"; wait_for 8 has swapin || bad "the file to be taken away didn't come in (proved nothing)"
+cp "$W/swapin.mp4" "$T/swapin.mp4"
+post /playlist/state "$(jq -nc --arg a "$IMP/a/a.mp4" --arg s "$IMP/swapin/swapin.mp4" '{videoPaths: [$a, $s]}')" > /dev/null
+rm "$W/swapin.mp4"
+if wait_for 10 grep -q "test: LIASCAPE_TEST_LINK_GONE swapin" "$LOG"; then rm -r "$IMP/swapin"; mkdir "$IMP/swapin"; cp "$T/swapin.mp4" "$IMP/swapin/swapin.mp4"
+else bad "the pass isn't held before the link's removal (proved nothing)"; fi
+wait_for 8 grep -q "imported/swapin stays" "$LOG" || sleep 1
+check "a link whose place a folder with files took before its removal: the folder stays, listed, on the playlist" \
+  "$(cmp -s "$T/swapin.mp4" "$IMP/swapin/swapin.mp4" && echo whole) $(item swapin | jq -r .videoPath) $(api "$U/playlist/state" | jq -c '.videoPaths')" \
+  "whole $IMP/swapin/swapin.mp4 [\"$IMP/a/a.mp4\",\"$IMP/swapin/swapin.mp4\"]"
+post /playlist/state "$(jq -nc --arg a "$IMP/a/a.mp4" '{videoPaths: [$a]}')" > /dev/null
 # offline: the folder gone, or reads as empty (an unmounted drive's mount point), removes nothing
 # (the moved folder's watcher still hears it: a file written there runs a pass of the missing folder; an edit of the
 # listed folder runs one of the empty folder in its place)

@@ -44,6 +44,10 @@ trash and what Undo does: `library.md` § Trash, delete and Delete from Source.
 - A delete takes the index lock, not `Restoring`. So whoever writes an entry from a record, or drops or changes the record,
   judges it and moves its folder inside one hold of that source's index lock (`LibraryStore.UpdateIndex`); a verdict from
   before the lock may be a running delete's. Guard: `scripts/test-trash-view.sh` § list during a delete, § delete during an Undo.
+- What the app removes for good on its own is judged again where it goes, under that lock, or a restore in between loses its
+  files: a watched folder's link (`LibraryService.DeleteLink`), the incomplete copy a new download replaces
+  (`RedownloadOps.ReplaceFiles`: the same folder with the same files). Anything else there stays. Guard:
+  `scripts/test-folder-import.sh` § watch, `scripts/test-item-actions.sh` § incomplete.
 - A batch's `places.json` holds where its items were on the bars, used while a bar is still the same: by its playlist's name, or
   for an unnamed one by what else was on it (`BarPlaces.Same`), in the run that deleted them too. An Undo uses them as
   well while the bar is the same, and the step's own numbers on another bar (`AppOps.PutBack`). `Order` is the bar's whole order with the ones deleted before, so restores in any order put each back

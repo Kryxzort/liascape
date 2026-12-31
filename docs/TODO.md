@@ -539,12 +539,7 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       gone. Bringing it back under a free name ("wall (1)") needs every place that names a wallpaper by its path to
       tell the two apart first (saved playlists, hidden, recent, the sessions and bars of each screen, the player's
       resume points: `docs/decisions.md` § Library).
-- [ ] Two removals of a wallpaper's own files judge the folder first and delete it later, without looking again, so one
-      restored in between could be deleted for good. "Download again" of an incomplete copy: its old folder goes once the
-      download is there, minutes later, whatever has its place by then (`RedownloadOps.ReplaceFiles`). A watched folder's
-      link whose file is gone: `LibraryService.Delete` removes what has its name by then, a folder too. Look again under
-      the index lock right before, and put aside what isn't the folder that was judged.
-- [ ] A wallpaper removed for good (a watched folder's link whose file is gone, `POST /library/delete`: `LibraryService.Delete`) with
+- [ ] A wallpaper removed for good (a watched folder's link whose file is gone, `POST /library/delete`: `LibraryService.DeleteLink`, `Delete`) with
       the app killed between its folder's removal and its index entry's leaves that entry behind: the Library doesn't show the
       wallpaper, yet an import of the same file says "Already in your library". Read in the code, not reproduced.
 - [ ] When Wallpaper Engine moves to another Steam library, the wallpapers that link to its old Workshop folder disappear from

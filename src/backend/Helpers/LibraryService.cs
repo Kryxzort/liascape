@@ -1504,7 +1504,11 @@ public static class LibraryService
     // tests only: `<name>=<key>=<ms>` in the environment makes that item's delete or restore wait there (`*`: every item's)
     internal static void TestPause(string name, string key)
     {
-        if (Environment.GetEnvironmentVariable(name)?.Split('=') is [var held, var ms] && (held == key || held == "*") && int.TryParse(ms, out var pause)) System.Threading.Thread.Sleep(pause);
+        if (Environment.GetEnvironmentVariable(name)?.Split('=') is [var held, var ms] && (held == key || held == "*") && int.TryParse(ms, out var pause))
+        {
+            Console.WriteLine($"test: {name} {key}"); // the test may act now
+            System.Threading.Thread.Sleep(pause);
+        }
     }
 
     // Whether what holds a trashed item's name in the library is that same item, come back meanwhile. local/ and workshop/ name
@@ -1590,6 +1594,42 @@ public static class LibraryService
         if (Directory.Exists(assetDir) || IsSymlink(assetDir)) TryDeleteDir(assetDir); // a link whose target is gone too
         LibraryStore.Remove(item.VideoPath);
         ForgetCrashedKept(item.VideoPath);
+    }
+
+    // The library's link to a file that is gone (a watched folder's), for good → whether it went. Judged where it is removed,
+    // under the index lock that every restore and Undo moves its folder in: by now a folder with the wallpaper's own files may
+    // have the name, and that one stays with its entry. Guard: scripts/test-folder-import.sh § watch "a link whose place"
+    public static bool DeleteLink(LibraryItem item)
+    {
+        if (LibraryStore.Locate(item.VideoPath) is not { } loc) return false;
+        var dir = LibraryStore.ItemDir(loc);
+        bool gone = false;
+        TestPause("LIASCAPE_TEST_LINK_GONE", loc.Key);
+        if (!LibraryStore.UpdateIndex(loc.Source, idx =>
+        {
+            if (LibraryTrash.There(dir))
+            {
+                if (!IsSymlink(dir) && LinkedFile(dir, loc.Key) == null)
+                {
+                    Console.WriteLine($"library: {loc.Source}/{loc.Key} stays: it has files of its own by now");
+                    return false;
+                }
+                TryDeleteDir(dir);
+                if (LibraryTrash.There(dir)) return false;
+            }
+            gone = true;
+            return LibraryStore.DropEntry(idx, loc.Key);
+        })) throw new IOException($"its library index ({loc.Source}/index.json) can't be read: nothing removed");
+        if (gone) ForgetCrashedKept(item.VideoPath);
+        return gone;
+    }
+
+    // the media file of an imported item's own folder when it is a link to its source, else null
+    internal static string? LinkedFile(string dir, string key)
+    {
+        // not the thumbnail; a linked still (<key>.still.jpg) is the media
+        try { return Directory.GetFiles(dir, key + ".*").FirstOrDefault(f => IsSymlink(f) && Path.GetFileName(f) != key + ".jpg"); }
+        catch { return null; }
     }
 
     // Every item of every source, for good → the sources it cleared. The items go before their entries, so a clear cut short
