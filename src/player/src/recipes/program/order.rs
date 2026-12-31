@@ -275,10 +275,11 @@ impl Order {
         Some(self.step(pick, StepWhy::Random, st))
     }
 
-    /// An explicit play of `items[index]` (the session starts there, its history `[item]`). `None` for an empty order; the index is clamped.
-    pub fn plan_play(&self, index: usize) -> Option<Step> {
-        let idx = index.min(self.items.len().checked_sub(1)?);
-        let path = self.items[idx].clone();
+    /// An explicit play of the item `path` (the session starts at its place in the play order, which isn't its place
+    /// in the bar; its history `[item]`). `None` when the order hasn't it.
+    pub fn plan_play(&self, path: &str) -> Option<Step> {
+        let idx = self.items.iter().position(|p| p == path)?;
+        let path = path.to_string();
         let st = OrderState {
             items: None,
             idx,
@@ -703,7 +704,7 @@ mod tests {
         assert!(o.current().is_none());
         assert!(o.plan_next(&none, &mut rng).is_none());
         assert!(o.plan_back(&none).is_none());
-        assert!(o.plan_play(0).is_none());
+        assert!(o.plan_play("a").is_none());
     }
 
     #[test]
@@ -789,11 +790,11 @@ mod tests {
         let mut rng = Rng::new(1);
         let mut o = Order::new(v(&["a", "b", "c"]), 0, false);
         next(&mut o, &mut rng);
-        let s = o.plan_play(2).unwrap();
+        let s = o.plan_play("c").unwrap();
         assert_eq!((s.path.as_str(), s.why), ("c", StepWhy::Play));
         o.commit(s);
         assert_eq!(o.history(), (&v(&["c"])[..], 0));
         assert_eq!(next(&mut o, &mut rng), "a");
-        assert_eq!(o.plan_play(99).unwrap().path, "c", "clamped");
+        assert!(o.plan_play("x").is_none(), "not in the order");
     }
 }

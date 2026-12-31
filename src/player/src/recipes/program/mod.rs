@@ -1211,8 +1211,9 @@ impl Prog {
             let path = src_str(g, &shown, "path");
             self.held = false;
             if self.index_of(&path) >= 0 {
-                // an item: it becomes current (the cursor re-seats there)
-                if let Some(step) = self.order.plan_play(self.index_of(&path) as usize) {
+                // an item: it becomes current (the cursor re-seats there). Guard: the unit
+                // `another_clients_switch_to_an_item_takes_its_place_in_the_shuffle`
+                if let Some(step) = self.order.plan_play(&path) {
                     self.pending = Some(Pending {
                         corr: None,
                         b: None,
@@ -3277,6 +3278,32 @@ mod store_tests {
         }
         set_items(&mut ps, &mut g, &[("a", false), ("b", false), ("c", false), ("d", true)]);
         assert_eq!(started(&tick(&mut ps, &mut g, 40_000, &[], &[])), Some(("c", Align::Now, Reason::Timer)));
+    }
+
+    /// Another client switches to an item of the shuffled list: that item is the current one, at its own
+    /// place in the shuffled order, so what comes next is what follows it there.
+    #[test]
+    fn another_clients_switch_to_an_item_takes_its_place_in_the_shuffle() {
+        for (to, next) in [("a", "b"), ("c", "d"), ("d", "a")] {
+            let (mut g, mut ps, src) = setup();
+            g.set(&PropPath("prog:main.order".into()), PropValue::Str("shuffle".into())).unwrap();
+            ps.configure("prog:main", &mut g);
+            g.create(NodeKind::Output, Some("out:DP-1".into()), Map::new()).unwrap();
+            let content = PropPath("lay:DP-1:main.content".into());
+            g.set(&content, PropValue::Str(src.clone())).unwrap();
+            // played in the order c, d, a, b: b shows, the cycle's last
+            ps.restore("prog:main", &def(&["c", "d", "a", "b"], 3), Some(&snap(5)), 5, Some(src), &mut g);
+            assert!(tick(&mut ps, &mut g, 0, &[], &[]).is_empty());
+            let props = json!({ "path": to }).as_object().unwrap().clone();
+            let other = g.create(NodeKind::Source, None, props).unwrap();
+            g.set(&content, PropValue::Str(other)).unwrap();
+            assert!(tick(&mut ps, &mut g, 10, &[], &[]).is_empty());
+            let st = ps.status().remove(0);
+            assert_eq!((st.phase, st.path.as_deref()), (ProgPhase::Playing, Some(to)));
+            assert_eq!(st.upcoming.first().map(String::as_str), Some(next), "after {to}");
+            let acts = ps.verb("next", "prog:main", Duration::ZERO, &|_| None).unwrap();
+            assert_eq!(started(&acts), Some((next, Align::Now, Reason::Next)), "after {to}");
+        }
     }
 
     #[test]

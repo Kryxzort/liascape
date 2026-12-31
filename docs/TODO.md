@@ -417,9 +417,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       paused media player whose stream is still open, one app playing, many streams at once (a VR streamer). For each: the
       graph's quantum, wakes per thread, CPU, and whether our captures (`src/player/src/audio/sysmon.rs`) keep the graph
       running or shorten its quantum with nothing playing. Only the test's set-up does it: delete this item.
-- [ ] A shuffled playlist takes the wrong item as its place when another client (`liascape ctl`) switches to a wallpaper of
-      its list: the place in the list as written is used as the place in the shuffled order (`index_of` → `plan_play` in
-      `src/player/src/recipes/program/mod.rs`), so what comes next, and Previous, go on from another item.
 - [ ] The nightly player run can fail `tests/scene.rs::transport_meets_the_spike_budget` ("load: compositor update CPU
       5.94 %") while the test passes alone (33 s): its worker-CPU check says "MACHINE, NOT WORK" and skips for load when
       the per-frame work is within budget, but the compositor-update check beside it has no such branch, so a busy
