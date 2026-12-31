@@ -5,7 +5,8 @@
 # player has no surface there; back in use, the screen shows what its group shows. Around it: a video shared with the
 # other screen (it keeps its frames, position and gain), many toggles at once and in a row, a held mouse button, a
 # layer set meanwhile, off in a transition, while paused and while a scene loads, unplugged and replugged, the last
-# screen in use, a crash restore. And a screen in use that gets another scale or place.
+# screen in use, a crash restore. And a screen in use that gets another scale or place, and what a screen unplugged and
+# back shows with no app to put it right: its fit (a restart in between too), its own playlist.
 # Hermetic: a temp HOME / XDG dirs, its own Sway (WLR_BACKENDS=headless) and player socket, no audio (`--ao null`), the
 # fake VRAM probe, synthetic scenes (no LWE, no assets). Never the desktop's compositor or player. Takes the test lock.
 #
@@ -55,6 +56,13 @@ for c in green blue; do
     -f lavfi -i "sine=frequency=440" -t 60 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac "$T/$c.mp4" \
     || { echo "ABORT: ffmpeg can't make the clips"; exit 2; }
 done
+# pictures, not clips, where a colour or an edge is measured: RGB all the way, so every channel is 0 or 255 on the screen
+still() { # <name> <0xrrggbb> <WxH>
+  ffmpeg -nostdin -loglevel error -y -f lavfi -i "color=c=$2:size=$3,format=rgb24" -frames:v 1 "$T/$1.png" \
+    || { echo "ABORT: ffmpeg can't make the pictures"; exit 2; }
+}
+still square 0x00ff00 360x360
+still green 0x00ff00 640x360; still yellow 0xffff00 640x360; still blue 0x0000ff 640x360; still cyan 0x00ffff 640x360
 scene() { # <dir> <load ms> <r,g,b>: a synthetic scene of one colour (src/player/src/scene/synthetic.rs)
   echo '{"type":"scene","title":"unused","file":"scene.json","preview":"preview.png"}' > "$T/$1/project.json"
   head -c 16 /dev/zero > "$T/$1/scene.pkg"
@@ -102,6 +110,36 @@ wait_shown() { local s="" end=$((SECONDS + ${3:-8})); while :; do s=$(shown "$1"
 sees() { check "$1" "$(wait_shown "$2" "$3" "${4:-8}")" "$3"; }   # <name> <output> <colour> [s]
 stays() { # <name> <output> <colour>: for 1.5 s, every picture
   local s i; for i in 1 2 3 4 5 6 7 8 9 10; do s=$(shown "$2"); [ "$s" = "$3" ] || { bad "$1: $s, want $3 all along"; return; }; sleep 0.15; done; ok "$1"; }
+# How the green 360x360 picture lies on the 640x360 output $1, measured on three rows. Under `fit` its scale is
+# min(640/360, 360/360) = 1: columns 140 to 499, 140 px of black on each side; under `fill` it covers all 640. An edge may
+# be 1 px off; a channel up to 40 (of the 255 between any two colours here). Else the measured widths.
+framed() {
+  grim -o "$1" -t ppm "$T/shot.ppm" 2>/dev/null || { echo "no picture"; return; }
+  python3 -I - "$T/shot.ppm" <<'PY'
+import re, sys
+d = open(sys.argv[1], "rb").read()
+m = re.match(rb"P6\s+(\d+)\s+(\d+)\s+255\s", d)
+w, h = int(m[1]), int(m[2])
+near = lambda c, want: all(abs(a - b) <= 40 for a, b in zip(c, want))
+rows = []
+for y in (4, h // 2, h - 5):
+    row = [tuple(d[m.end() + 3 * (y * w + x):][:3]) for x in range(w)]
+    kind = "".join("g" if near(c, (0, 255, 0)) else "k" if near(c, (0, 0, 0)) else "?" for c in row)
+    runs = [(r[0][0], len(r[0])) for r in re.finditer(r"g+|k+|\?+", kind)]
+    ends = kind.find("g"), kind.rfind("g")
+    good = w == 640 and re.fullmatch(r"k+\??g+\??k+", kind) and abs(ends[0] - 140) <= 1 and abs(ends[1] - 499) <= 1
+    says = {"g": "green", "k": "black", "?": "other"}
+    odd = next((f" ({row[x]} at x={x})" for x in range(w) if kind[x] == "?"), "")
+    rows.append("between its bars" if good else f"y={y}: " + ", ".join(f"{says[k]} {n} px" for k, n in runs[:8]) + odd)
+print(rows[0] if len(set(rows)) == 1 and rows[0] == "between its bars" else "; ".join(rows))
+PY
+}
+barred() { # <name> <output> [s]: the square with its bars, and still so 1 s later
+  local s="" end=$((SECONDS + ${3:-8}))
+  while :; do s=$(framed "$2"); [ "$s" = "between its bars" ] && break; [ $SECONDS -ge $end ] && break; sleep 0.1; done
+  [ "$s" != "between its bars" ] || { sleep 1; s=$(framed "$2"); }
+  check "$1" "$s" "between its bars"
+}
 # the layers of the surfaces the player has on output $1 now, from what it told the compositor since it started
 # (WAYLAND_DEBUG: libwayland's own log of its requests; Sway lists no layer surfaces). Never a bare `[]` unless the log
 # names the output and shows a surface made in this run: anything else is "blind: …", which no check expects.
@@ -136,6 +174,17 @@ clip() { echo "{\"path\":\"$T/$1.mp4\",\"loop\":true}"; }
 moving() { ctl state | jq '.transitions | length'; }
 wait_for() { local _; for _ in $(seq 1 $(( ${2:-8} * 10 ))); do eval "$1" && return 0; sleep 0.1; done; return 1; }   # <condition> [s]
 has() { [ "$(ctl state | jq --arg o "$1" '[.outputs[] | select(.name == $o)] | length')" = "$2" ]; }   # <output> <0|1>
+# A real unplug and replug: the player's own `output.removed` / `output.added` for it, not only Sway's word. (Sway's
+# `output … unplug` can't stand in: `create_output` makes a new name, never the same connector again.)
+last_event() { ctl logs '{"kind_prefix":"output.","limit":10000}' | jq --arg k "$1" --arg o "out:$2" '[.events[] | select(.kind == $k and .output == $o) | .t_mono_ms] | last // 0'; }
+unplug() { # <output>
+  local t; t=$(last_event output.removed "$1"); swaymsg output "$1" disable >/dev/null
+  wait_for "has $1 0" && [ "$(last_event output.removed "$1")" != "$t" ] || bad "$1 never went (no output.removed): proves nothing"
+}
+plug() { # <output>
+  local t; t=$(last_event output.added "$1"); swaymsg output "$1" enable >/dev/null
+  wait_for "has $1 1" && [ "$(last_event output.added "$1")" != "$t" ] || bad "$1 never came back (no output.added): proves nothing"
+}
 start() { # [args…]: the player, up
   WAYLAND_DEBUG=client "$T/bin/liascape-player" serve --clock real --ao null --no-supervise "$@" >> "$T/player.log" 2> "$T/wayland.log" & PP=$!
   wait_for 'ctl hello >/dev/null 2>&1' 20 || { echo "ABORT: the player didn't come up: $(grep -v "^\[" "$T/wayland.log" | tail -3)"; exit 2; }
@@ -329,5 +378,72 @@ check "the player has no surface there" "$(surfaces $B)" '[]'
 check "and never drew one" "$(ctl probe '{"name":"frames"}' | jq -c --arg a $A --arg b $B '[(.outputs | map({(.name): .totals.presents}) | add) | (.[$a] > 0), (.[$b] // 0)]')" '[true,0]'
 use $B true; sees "$B back in use shows it too" $B green
 no_trouble "nothing went wrong after the restore"
+
+echo "== the fit of a screen that comes back"
+# No app runs here to set it again. $A shows the same picture under `fill`: a screen back without its fit looks as $A does.
+play 'out:*' "{\"path\":\"$T/square.png\"}" 300
+wait_for '[ "$(moving)" = 0 ]' || bad "the switch never ended"
+fit_b() { # each part starts from a screen that has its bars, whatever the part before left
+  put "lay:$B:main.fit" '"fit"' || bad "the fit was refused"
+  barred "$B set to fit has its bars" $B; sees "$A fills" $A green
+}
+crash() { kill -KILL "$PP"; wait "$PP" 2>/dev/null; PP=""; }
+fit_b
+unplug $B; sees "$A goes on without it" $A green
+plug $B
+barred "$B unplugged and back still has its bars" $B
+fit_b
+unplug $B
+sleep 3   # the snapshot (written within 2 s of the last change)
+no_trouble "nothing went wrong around the fit"
+crash; start --restore
+sees "restarted while $B is unplugged: $A shows the picture" $A green 15
+has $B 0 || bad "$B was there at the restart: proves nothing"
+plug $B
+barred "$B, back after a restart without it, has its bars" $B
+fit_b
+sleep 3
+crash
+swaymsg output $B disable >/dev/null
+wait_for '[ "$(swaymsg -t get_outputs | jq --arg o $B "[.[] | select(.name == \$o and .active)] | length")" = 0 ]' || bad "$B is still on: proves nothing"
+start --restore
+sees "$B unplugged while no player ran: $A shows the picture" $A green 15
+has $B 0 || bad "$B was there at the restart: proves nothing"
+plug $B
+barred "$B, gone since before the restart, has its bars" $B
+
+echo "== two playlists, and the screen that went first is back first"
+# $A: green, yellow; $B, in a group of its own: blue, cyan. A long interval, so nothing moves on by itself meanwhile.
+playlist() { # <id> <group> <picture…>
+  local id=$1 g=$2; shift 2
+  ctl create "$(jq -nc --arg id "$id" --arg g "outs:$g" --arg d "$T" '{kind: "program", id: $id, props: {outputs: $g, mode: "timer",
+    interval_ms: 600000, seed: 1, items: [$ARGS.positional[] | {path: "\($d)/\(.).png"}]}}' --args "$@")" >/dev/null \
+    && ctl program.play "{\"id\":\"$id\"}" >/dev/null || bad "the playlist $id was refused"
+}
+goes_on() { # <name> <id> <output> <colour>: its own timer, cut to 4 s, brings the next picture
+  put "prog:$2.interval_ms" 4000 || bad "the interval of $2 was refused"
+  sees "$1" "$3" "$4" 12
+  put "prog:$2.interval_ms" 600000 || bad "the interval of $2 was refused"
+}
+unplug $C   # out of use it would come into use for the last one to go
+put "lay:$B:main.fit" '"fill"'; put "out:$B.group" '"s1"' || bad "the group was refused"
+playlist prog:main all green yellow; playlist prog:s1 s1 blue cyan
+sees "$A plays its playlist" $A green; sees "$B plays its own" $B blue
+THEIRS=$(get "lay:$B:main.content")
+unplug $A; stays "$A gone, $B keeps its picture" $B blue
+unplug $B
+GONE=$(ctl state | jq -c '[(.outputs | length), .parked]')
+[ "$GONE" = "[0,$THEIRS]" ] || bad "outputs left and the wallpaper kept: $GONE, want [0,$THEIRS]: proves nothing"
+sleep 1
+plug $A
+sees "$A, first gone and first back, shows its own picture" $A green
+stays "and keeps it" $A green
+goes_on "its playlist goes on" main $A yellow
+plug $B
+sees "$B, back after it, shows its own" $B blue
+stays "and keeps it" $B blue
+goes_on "its playlist goes on too" s1 $B cyan
+sees "$A is still on its own" $A yellow
+no_trouble "nothing went wrong around the playlists"
 echo "RESULT pass=$PASS fail=$FAIL"
 [ "$FAIL" = 0 ]
