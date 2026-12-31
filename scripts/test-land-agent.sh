@@ -474,8 +474,8 @@ echo '// x' >> "$M2/src/backend/Web/LibraryFactsOps.cs"; o=$(probes_of)
 [ "$o" = "probe-libops.js~libops:combined|libops:single " ] || bad "LibraryFactsOps.cs selected: '$o'"
 echo '// x' >> "$M2/src/backend/Web/LibraryOps.cs"; o=$(probes_of)
 [ "$o" = "probe-libops.js " ] && ok "a probe one arm wants whole stays whole beside another arm's cells" || bad "libops: '$o'"
-# the same with the other direction of a changed pair: ContextMenu.tsx names probe-hidden.js's `same:` and `unsub:` cells (and the steam probe's),
-# HiddenItems.cs wants it whole; together the hidden probe is named alone, with no selector, the steam probe keeps its cells
+# two arms that each name cells of one probe: ContextMenu.tsx names probe-hidden.js's `same:` and `unsub:` cells (and the steam probe's),
+# HiddenItems.cs its `hide:` ones; together the hidden probe is named once with both, the steam probe keeps its cells
 mkdir -p "$M2/src/backend/Helpers"; echo '// hidden' > "$M2/app/shell/probe-hidden.js"; echo '// steam' > "$M2/app/shell/probe-steam.js"
 echo 'export {};' > "$M2/app/ui/src/components/ContextMenu.tsx"; echo 'class H {}' > "$M2/src/backend/Helpers/HiddenItems.cs"
 git -C "$M2" add app src; git -C "$M2" -c user.name=t -c user.email=t@t.invalid commit -qm hidden
@@ -483,7 +483,7 @@ echo '// x' >> "$M2/app/ui/src/components/ContextMenu.tsx"; o=$(probes_of)
 steamre='probe-steam.js~steam:sub:keepMenu|side:unsub:|side:resub|side:oneOff:menu|steam:subMerge:labels'
 [ "$o" = "probe-hidden.js~same:|unsub:(undo|failed) $steamre " ] || bad "ContextMenu.tsx selected: '$o'"
 echo '// x' >> "$M2/src/backend/Helpers/HiddenItems.cs"; o=$(probes_of)
-[ "$o" = "probe-hidden.js $steamre " ] && ok "a probe wanted whole by one changed file and by cells by another is named whole, the other probes keep their cells" || bad "hidden: '$o'"
+[ "$o" = "probe-hidden.js~same:|unsub:(undo|failed)|hide: $steamre " ] && ok "a probe two changed files name cells of is named once with both, the other probes keep their cells" || bad "hidden: '$o'"
 # the landing runs them: a branch that changes only Welcome.tsx and the item files' watcher runs the first-run and logo
 # probes' named cells and the sidebar probe's named cell, and no matrix cell
 W=$R/.claude/worktrees/agent-w; mkagent agent-w
@@ -669,13 +669,13 @@ case "$f" in
 X
 o=$(python3 -I "$ROOT/scripts/arm-cell-counts.py" "$M4" 2>&1 | awk -F'\t' '{ printf "%s %s", $1, $2 }')
 [ "$o" = "15 layout=9 plbar=4 presence=2" ] && ok "the PlaylistBar.tsx arm counts the real probes' lists: 9 + 4 + 2" || bad "PlaylistBar.tsx arm on the real probes: '$o' (want 15 layout=9 plbar=4 presence=2)"
-# five arms have a cap of their own, a little over what they run now: the hidden cards' and the background operations' probes run
-# whole for the file they guard, the item sidebar's cells sit in five probes and the playlist bar's edits in three, and the screen
+# four arms have a cap of their own, a little over what they run now: the background operations' probe runs whole for the file it
+# guards, the item sidebar's cells sit in five probes and the playlist bar's edits in three, and the screen
 # carousel is most of what probe-screens tests
-o=$(python3 -I "$ROOT/scripts/arm-cell-counts.py" --check 20 --allow src/backend/Helpers/HiddenItems.cs=34 \
-    --allow src/backend/Web/LibraryOps.cs=26 --allow app/ui/src/components/ItemSide.tsx=23 --allow app/ui/src/store/playlistBar.ts=24 \
+o=$(python3 -I "$ROOT/scripts/arm-cell-counts.py" --check 20 --allow src/backend/Web/LibraryOps.cs=26 \
+    --allow app/ui/src/components/ItemSide.tsx=23 --allow app/ui/src/store/playlistBar.ts=24 \
     --allow app/ui/src/components/ScreenCarousel.tsx=23 "$ROOT" 2>&1) \
-  && ok "no arm of matrix-cells-for.sh runs more than 20 cells of other probes (five: their own cap), each named cell exists" || bad "arms over the cap: $o"
+  && ok "no arm of matrix-cells-for.sh runs more than 20 cells of other probes (four: their own cap), each named cell exists" || bad "arms over the cap: $o"
 
 # the landing runs both: the --changed cells and each other probe's cells
 G2=$R/.claude/worktrees/agent-g2; mkagent agent-g2

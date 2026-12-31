@@ -261,7 +261,7 @@ for f in $FILES; do
     app/ui/src/hooks/usePresence.ts) add "$CARD|$PL|browse:" "$f (+ --probe probe-presence.js; probe-plbar.js; probe-layout.js tabs:keep, tabs:browse, perf:tabs)"; runs probe-presence.js 'lib:trash|bar:remove|browse:filter'; runs probe-plbar.js bar:leave; runs probe-layout.js 'tabs:keep|tabs:browse' ;;
     # the hidden cards: their file has its own script, the menu, Hide / Undo / Unhide and the Hidden row their probe
     scripts/test-saved-playlists.sh) echo "  $f → nothing (its own script — run it)" >&2 ;;
-    src/backend/Helpers/HiddenItems.cs|scripts/test-hidden.sh) echo "  $f → nothing in the matrix (bash scripts/test-hidden.sh; --probe probe-hidden.js)" >&2; runs probe-hidden.js ;;
+    src/backend/Helpers/HiddenItems.cs|scripts/test-hidden.sh) echo "  $f → nothing in the matrix (bash scripts/test-hidden.sh; --probe probe-hidden.js hide:)" >&2; runs probe-hidden.js 'hide:' ;;
     # the deleted wallpapers' and playlists' list in Settings and their way back
     src/backend/Helpers/LibraryTrash.cs|src/backend/Helpers/TrashedPlaylists.cs|app/ui/src/components/TrashDialog.tsx|app/ui/src/components/trashEntries.ts|scripts/test-trash-view.sh)
       echo "  $f → nothing in the matrix (bash scripts/test-trash-view.sh, test-saved-playlists.sh; --probe probe-hidden.js --only trash:)" >&2; runs probe-hidden.js 'trash:' ;;
