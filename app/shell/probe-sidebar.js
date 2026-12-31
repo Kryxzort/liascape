@@ -104,6 +104,7 @@
 //                        Reset all refused after the slider moved on: that value stays too
 //   lib:propsStale       s1's Scene properties: an answer older than the newest shown is dropped (the first change's answer held
 //                        until the second's has landed: the checkbox keeps the second's value, the count and the saved file agree)
+//   lib:propsColor       s1's colour picker keeps the colour being dragged while its save is under way (never white)
 //   lib:propsHead        once a property is changed ("Reset all" shows) at the usual sidebar width (1400 px window, ~364 px), the
 //                        head keeps "Scene properties" and its count each on one line, in the box, the button an icon with its
 //                        name as tooltip and label; a wide head keeps the word. Shot side-props-head.png
@@ -2410,6 +2411,34 @@ app.whenReady().then(async () => {
         if (late?.on !== c1.on) v.push(`the older answer landed last and the checkbox shows ${late?.on}, want the newest value ${c1.on}`);
         if (saved !== c1.on) v.push(`the saved clock is ${J(saved)}, want ${c1.on} (proved nothing)`);
         if (h?.count !== "· 3") v.push(`the count reads ${J(h?.count)}, want "· 3"`);
+      } finally { await post("/library/scene-props", { path: SC[0], reset: true }).catch(() => {}); await loadUi(); }
+      return v;
+    });
+
+    // lib:propsColor — a colour dragged in s1's picker stays in the picker until its save has answered (the save held back
+    // here): the picker's own value, which an open colour dialog follows, is the user's last pick; then the saved one's
+    await cell("lib:propsColor", async () => {
+      const v = [], J = JSON.stringify;
+      try {
+        await post("/library/scene-props", { path: SC[0], reset: true });
+        await page(`localStorage.removeItem("${FOLD_KEY}");`); await loadUi();
+        await page(`await m.closeAll(); await m.openSide("s1");`);
+        await waitProps("s1"); await sleep(500);
+        const got = await page(`let go; const held = new Promise((r) => { go = r; }); window.__sets = 0;
+          const f0 = window.fetch; window.fetch = (u, o) => o?.method === "POST" && String(u).endsWith("/library/scene-props") && String(o.body).includes('"value"')
+            ? (window.__sets++, f0(u, o).then((r) => held.then(() => r))) : f0(u, o);
+          const e = () => m.side().querySelector('[data-scene-prop="color"] input[type=color]'); if (!e()) return null;
+          const out = { start: e().value, drag: [] };
+          for (const c of ["#00ff00", "#0000ff"]) { m.setValue(e(), c); await m.sleep(60); out.drag.push(e().value); }
+          for (let i = 0; i < 100 && !window.__sets; i++) await m.sleep(50);
+          await m.sleep(100); out.sets = window.__sets; out.held = e().value; go(); await m.sleep(500); out.end = e().value; return out;`);
+        const saved = (await http("GET", "/library/scene-props?path=" + encodeURIComponent(SC[0]))).json?.props?.find((x) => x.name === "color")?.value;
+        console.log(`        colour: ${J(got)}, saved ${J(saved)}`);
+        if (!got) return ["s1 has no colour picker — proved nothing"];
+        if (got.start !== "#ff0000" || got.sets !== 1) v.push(`started at ${got.start} with ${got.sets} save(s), want #ff0000 and 1 — proved nothing`);
+        if (J(got.drag) !== J(["#00ff00", "#0000ff"])) v.push(`while dragged to #00ff00, then #0000ff the picker read ${J(got.drag)}`);
+        if (got.held !== "#0000ff") v.push(`with its save under way the picker read ${got.held}, want #0000ff`);
+        if (got.end !== "#0000ff" || saved !== "0 0 1") v.push(`saved: the picker reads ${got.end}, the file ${J(saved)}, want #0000ff and "0 0 1"`);
       } finally { await post("/library/scene-props", { path: SC[0], reset: true }).catch(() => {}); await loadUi(); }
       return v;
     });

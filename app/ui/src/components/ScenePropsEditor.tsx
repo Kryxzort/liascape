@@ -19,7 +19,9 @@ import { glideFlip, snapFlip, softSpring, type FlipSnap } from "./flipGlide";
 // answer is the new list (overridden flags, condition visibility). Unmount flushes pending persists. A picture slot
 // (scenetexture) takes a file from the shell's picker (`SceneFileView`).
 
+// a saved colour ("r g b", 0..1), or the one being dragged as the input gave it, "#rrggbb". Guard: probe-sidebar lib:propsColor
 const toHex = (v: unknown) => {
+  if (typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v)) return v;
   const c = String(v ?? "1 1 1").trim().split(/\s+/).map(Number);
   const b = (x: number) => Math.round(Math.min(1, Math.max(0, Number.isFinite(x) ? x : 1)) * 255).toString(16).padStart(2, "0");
   return `#${b(c[0])}${b(c[1])}${b(c[2])}`;
