@@ -2001,10 +2001,14 @@ fn crash_while_the_next_loads(sup: &mut Sup, id: &str, conn: &str, scenes: &[&st
     });
     let before = program(&st, id);
     let (old, next) = (before["path"].clone(), before["next"].clone());
+    let mut history = before["history"].as_array().unwrap().clone();
+    history.push(next.clone());
     let snap = sup.wait_snapshot(SNAPSHOT_WAIT, |sn| {
         let src = sn["outputs"][conn]["content"].as_str().unwrap_or("");
-        // this switch's own source: a snapshot of when the same item came up earlier holds another
-        sn["sources"][src]["path"] == next && st["graph"][src]["path"] == next
+        // this switch's own snapshot, which holds the program as the switch leaves it: one of when the same item came
+        // up earlier can still be the newest on disk, with a source the graph hasn't dropped yet
+        let saved = sn["programs"].as_array().and_then(|ps| ps.iter().find(|p| p["id"] == id));
+        sn["sources"][src]["path"] == next && saved.is_some_and(|p| p["history"] == json!(history))
     });
     let src = snap["outputs"][conn]["content"].as_str().unwrap();
     assert_eq!(snap["sources"][src]["transition_target"], json!(true), "{snap}");
