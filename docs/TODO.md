@@ -479,6 +479,24 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       (up to 3.3/s, once 15.8/s) and the present intervals' p95 (up to 2.3× their p50, the bound 1.6×). The nightly full
       suite watches for it; investigate the next sighting from that run's log (what else ran, which frame was held).
 
+- [ ] What a screen shows when it comes back (found by reading the code; each has its sequence, none has a test yet):
+      - Two screens, each with one wallpaper of its own (no playlist), the app closed: the monitors sleep and disconnect,
+        and only the wallpaper of the last one to go is kept. The other comes back blank, or with the last one's, until
+        the app opens. The player drops a wallpaper with its last screen (`Runtime::output_removed`) and can keep one
+        (`Parked`); keep what a gone screen shows as data (`snapshot::SourceSnap`, no decoder), in the snapshot too, show
+        it when its connector is back with the same monitor, and forget it at a stop. Two missing screens at a restart
+        lose one the same way (`snapshot.dropped`), and a playlist whose screen and the parked wallpaper's are both gone
+        at a restart comes back stopped (`Runtime::restore_programs` compares it with the other's parked wallpaper).
+      - The same screen unplugged and back so fast that the backend looks once, after both: it sees the screens it knows
+        (`LiascapePlayerScreens.SyncNow`, `moved`) and doesn't put the wallpaper back, so the screen stays blank with the
+        app open. An `output.added` since the last look has to count as moved.
+      - "Don't use this screen" on one of two, the app closed, the other one unplugged: the unused one stands in
+        (`Runtime::keep_one_in_use`, and the first one back in `output_added`), and stays in use once the other is back,
+        after a restart too, until the app opens. The player has to know it only stands in: out of use again when a screen
+        in use is back, which takes over what it shows, and saved as out of use.
+      - Another monitor on a connector at a restart shows the wallpaper and the fit of the one before it
+        (`Runtime::restore_snapshot` checks the monitor only for the output's own properties), not what All shows.
+
 ## Backend structure
 - [ ] The library's own copy of a Workshop wallpaper stays when its item is subscribed (again), so it is on disk twice, and
       "Replace direct downloads with Workshop copies" has no row and does nothing (its saved value is kept). Bring the swap
