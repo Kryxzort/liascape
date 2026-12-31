@@ -45,7 +45,8 @@
 #         lists as whole and every open page hears `library-item-changed {downloadIncomplete: false, filesVersion}` without a
 #         read of the library, and a preset of it its reason gone; a whole one's preview.gif rewritten → a new `filesVersion`
 #         alone, and so does one whose files/ can't be listed. /still answers a URL carrying `fv` as it answers one
-#         without, the new picture.
+#         without, the new picture. An item that comes, is read by a page and has its preview rewritten while a look is
+#         under way (held after it listed the folders) is told as well.
 #         Web/ItemFilesWatch.cs, LibraryService.FilesVersionOf.
 #  trash fails: POST /library/trash of two items where one's saved entry in the trash can't be written (its name is 250
 #         bytes, so `<key>.meta.json` is over the file-name limit): the other is trashed, the failed one stays in /library and
@@ -216,6 +217,7 @@ startbe() {   # …and again after a stopbe
 rm -f "$XDG_CONFIG_HOME/liascape/serve.port"
 # the item folders' watcher (Web/FolderWatch.cs): a short debounce and stable time, so § files changed hears a change soon
 export LIASCAPE_WATCH_DEBOUNCE_MS=300 LIASCAPE_WATCH_STABLE_MS=600
+export LIASCAPE_TEST_ITEMS_PASS_HOLD=$T/passhold # while this file is there a look waits at its end (§ files changed)
 (cd /tmp && exec "$DOTNET" "$DLL" serve >> "$LOG" 2>&1) & BP=$!
 for _ in $(seq 1 300); do [ -s "$XDG_CONFIG_HOME/liascape/serve.port" ] && break; kill -0 $BP 2>/dev/null || break; sleep 0.1; done
 [ -s "$XDG_CONFIG_HOME/liascape/serve.port" ] || { bad "backend didn't start"; tail -15 "$LOG"; exit 1; }
@@ -618,6 +620,22 @@ got=""; for _ in $(seq 1 50); do got=$(evt "$NS"); [ -n "$got" ] && break; sleep
 NV1=$(item "new copy" | jq -r .filesVersion)
 check "an item the watcher saw before its index entry came: its rewritten preview told too" \
   "$([ "${#NV0}" -ge 8 ] && [ "$NV1" != "$NV0" ] && echo new) $(jq -c 'del(.path)' <<< "${got:-null}")" "new {\"filesVersion\":\"$NV1\"}"
+# a copy that comes while a look is under way, after it listed the folders: the pages read it before that look ends. Its
+# preview is rewritten before the look is let go, so the next one, which nothing here can time, always finds the new file
+touch "$T/passhold"; touch "$LIB/workshop/.look" # any write there asks for a look
+for _ in $(seq 1 100); do [ -e "$T/passhold.in" ] && break; sleep 0.1; done
+mkdir -p "$LIB/workshop/940000010"
+printf '{"type":"scene","file":"scene.json","title":"mid-look copy"}' > "$LIB/workshop/940000010/project.json"; head -c 16 /dev/zero > "$LIB/workshop/940000010/scene.pkg"
+cp "$T/still0.jpg" "$LIB/workshop/940000010/preview.jpg"
+jq -c '. + {"940000010":{"title":"mid-look copy","isScene":true,"workshopId":"940000010"}}' "$LIB/workshop/index.json" > "$T/wsidx" && mv "$T/wsidx" "$LIB/workshop/index.json"
+MI=$(item "mid-look copy"); MS=$(jq -r .videoPath <<< "$MI"); MV0=$(jq -r .filesVersion <<< "$MI")
+ffmpeg -nostdin -loglevel error -y -f lavfi -i "color=c=blue:s=48x48" -frames:v 1 "$LIB/workshop/940000010/preview.jpg"
+held=$([ -e "$T/passhold.in" ] && echo held || echo "no look was held (proved nothing)")
+rm -f "$T/passhold" "$LIB/workshop/.look"
+got=""; for _ in $(seq 1 50); do got=$(evt "$MS"); [ -n "$got" ] && break; sleep 0.1; done
+MV1=$(item "mid-look copy" | jq -r .filesVersion)
+check "an item that came in the middle of the watcher's look: its rewritten preview told too" \
+  "$held $([ "${#MV0}" -ge 8 ] && [ "$MV1" != "$MV0" ] && echo new) $(jq -c 'del(.path)' <<< "${got:-null}")" "held new {\"filesVersion\":\"$MV1\"}"
 api -o "$T/still1.jpg" -w '%{http_code}' "$U/still?u=$WQ&w=64&fv=$WV1" > "$T/code"
 api -o "$T/still2.jpg" "$U/still?u=$WQ&w=64"
 check "/still with fv: answered as without it, the new picture" \

@@ -88,10 +88,24 @@ public static class ItemFilesWatch
                     if (changed) Changed(was, item);
                 }
             }
-            foreach (var gone in _seen.Keys.Where(k => !alive.Contains(k)).ToList()) _seen.TryRemove(gone, out _);
-            foreach (var gone in _served.Keys.Where(k => !alive.Contains(k)).ToList()) _served.TryRemove(gone, out _);
+            HoldForTest();
+            // not listed isn't gone: a folder that came after the listing may be on the pages already (Served), and what they
+            // hold is what the next pass has to compare its files with
+            bool Gone(string dir) => !alive.Contains(dir) && !Directory.Exists(dir);
+            foreach (var gone in _seen.Keys.Where(Gone).ToList()) _seen.TryRemove(gone, out _);
+            foreach (var gone in _served.Keys.Where(Gone).ToList()) _served.TryRemove(gone, out _);
             return unsettled;
         }
+    }
+
+    // tests only: while the file `LIASCAPE_TEST_ITEMS_PASS_HOLD` names exists (20 s at most), a pass waits here, its folders
+    // listed and looked at, with `<file>.in` there as long as it does: an item can come in the middle of a pass on purpose
+    static void HoldForTest()
+    {
+        if (Environment.GetEnvironmentVariable("LIASCAPE_TEST_ITEMS_PASS_HOLD") is not { Length: > 0 } hold || !File.Exists(hold)) return;
+        File.WriteAllText(hold + ".in", "");
+        for (int i = 0; i < 1000 && File.Exists(hold); i++) System.Threading.Thread.Sleep(20);
+        File.Delete(hold + ".in");
     }
 
     // what an open page hears: the fields that changed, or a whole re-read when the item's play path or kind changed. Only what
