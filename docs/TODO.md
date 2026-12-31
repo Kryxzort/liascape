@@ -657,6 +657,11 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 - [ ] "Pause behind windows" has only the pause action; Wallpaper Engine's "Mute" and "Stop" variants aren't built. Design,
       waiting for the owner's answers to its two questions before any building:
       `docs/superpowers/specs/2026-12-30-behind-windows-mute-stop.md`.
+- [ ] Sound and pause faults found by reading, not fixed yet:
+      - (owner) "Volume keys change: Auto": a wallpaper's own volume that reaches the global one on a key press stops being its
+        own, and the next press moves the global, so every other wallpaper's. Keep the keys on the wallpaper until it changes?
+      - A wallpaper given exactly the global volume (or speed) for every screen keeps no value of its own, so on a screen with
+        its own volume it goes back to that screen's (`LibraryService.SaveVolumeOverride`, `SaveSpeedOverride`).
 - [ ] The command queue's stall breaker tripped 6× in ~25 min of `src/player/tests/onmachine/speedstorm.py` while every
       verb answered in < 3 ms; not reproduced in a 25 min re-run. The next trip: read its `no reply to … (waited …; gen2
       GCs …, thread-pool queue …)` log line first.
