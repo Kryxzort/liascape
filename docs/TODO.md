@@ -397,6 +397,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       (`src/player/src/bin/liascape-switcher/main.rs` `single_instance`, `app.rs` `close`). It should open again. A fix is on
       the branch `w5-switcher-reopen` (the process executes itself again and hands on its lock and the pick), its window
       checks not run; look for a smaller one first.
+- [ ] The warning colour is hard to read as text in the light theme: Catppuccin Latte's `Warn` (`#df8e1d`,
+      `src/backend/Helpers/ThemeService.cs`) has a contrast of 2.2:1 on a dialog, where small text wants 4.5:1. It is every
+      `--warn` text's (a refused restore's reason, the Steam password's message, `.s-warn-text`), so fix the shared colour, or
+      mix its text uses towards `--text` as `.st-hold-text` does, and look at each in light and dark.
 
 ## liascape-player
 - [ ] For 0.1.0 if ordinary defaults show it too: auto-mute (on by default) may cost far more than it should while no other

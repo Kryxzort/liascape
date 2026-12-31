@@ -814,7 +814,7 @@ app.whenReady().then(async () => {
     const trashBack = async () => { await undoAll(); const items = (await trashList()).map(({ batch, source, key }) => ({ batch, source, key })); if (items.length) await http("POST", "/library/trash/restore", { items }); };
     const rows = () => js(`[...document.querySelectorAll("${TD} .trash-row:not([data-leaving])")].map((r) => ({ t: r.dataset.title, blocked: "blocked" in r.dataset, off: r.querySelector("input").disabled,
       on: r.querySelector("input").checked, why: r.querySelector("[data-trash-why]")?.textContent ?? null, meta: r.querySelector(".trash-meta").textContent, pic: !!r.querySelector("img:not([hidden])")?.naturalWidth }))`);
-    const openButton = () => js(`(() => { const b = document.querySelector("[data-trash-open]"); if (!b) return null; const shown = [...b.querySelectorAll(".xfade > :not([data-off])")].map((x) => x.textContent).join("|"); return { n: +b.dataset.trashN, off: b.disabled, shown }; })()`);
+    const openButton = () => js(`(() => { const b = document.querySelector("[data-trash-open]"); if (!b) return null; const shown = [...b.querySelectorAll(".xfade > :not([data-off])")].map((x) => x.textContent).join("|"); return { n: +b.dataset.trashN, off: b.disabled, shown, said: b.getAttribute("aria-label") }; })()`);
     const openTrash = async (n) => {
       await tab("Settings");
       const b = await waitFor(async () => { const x = await openButton(); return x?.n === n ? x : null; }, 5000);
@@ -846,7 +846,7 @@ app.whenReady().then(async () => {
         await setSettings({ liveWallpaperBehindAllTabs: true });
         await load();
         const b = await openTrash(2);
-        if (b.off || b.shown !== "Show 2 wallpapers") v.push(`the button says "${b.shown}", off ${b.off}`);
+        if (b.off || b.shown !== "Show 2" || b.said !== "Show 2 wallpapers") v.push(`the button is ${J(b)}, want "Show 2", read out as "Show 2 wallpapers"`);
         const list = await waitFor(async () => { const r = await rows(); return r.length === 2 && r.every((x) => x.pic) ? r : null; }, 5000) ?? await rows();
         console.log(`        rows ${J(list)}`);
         if (J(list.map((r) => r.t).sort()) !== J(["k1", "k2"])) v.push(`the list shows ${J(list.map((r) => r.t))}`);
@@ -963,7 +963,7 @@ app.whenReady().then(async () => {
         await shot("trash-unread");
         await mode(null);
         await page(`document.querySelector("[data-trash-open]").click();`);
-        await says("Show 1 wallpaper", false, "read again by a click");
+        await says("Show 1", false, "read again by a click");
         if (await js(`!!document.querySelector("${TD}")`)) v.push("the click that read again opened the dialog too");
         return v;
       } finally { await mode(null); await trashBack(); }
@@ -995,7 +995,7 @@ app.whenReady().then(async () => {
           await setSettings({ morphs: on, liveWallpaperBehindAllTabs: true });
           await load();
           const b = await openTrash(2);
-          if (b.shown !== "Show 1 wallpaper and 1 playlist") v.push(`the button says "${b.shown}"`);
+          if (b.shown !== "Show 2" || b.said !== "Show 1 wallpaper and 1 playlist") v.push(`the button is ${J(b)}, want "Show 2", read out as "Show 1 wallpaper and 1 playlist"`);
           const order = await js(`[...document.querySelectorAll("${TD} .trash-row")].map((r) => r.dataset.kind)`);
           if (J(order) !== J(["wallpaper", "playlist"])) v.push(`the rows are ${J(order)}, want the newest first`);
           const row = await plRow("Probe Evening");
@@ -1029,14 +1029,17 @@ app.whenReady().then(async () => {
           await page(`document.querySelector('.playlist-bar-head [title="Load playlist"]').click();`);
           if (!(await waitFor(() => js(`!!${DEL}`), 4000))) return [...v, "the restored playlist isn't in the Load playlist dialog: its live delete proved nothing"];
           await tab("Settings");
-          const n = async (want) => { if (!(await waitFor(async () => (await openButton())?.shown === want, 5000))) v.push(`the button says ${J(await openButton())}, want "${want}"`); };
-          await n("Show 1 wallpaper");
+          const n = async (when, want) => { if (!(await waitFor(async () => { const x = await openButton(); return x?.said === want && x.shown === `Show ${x.n}`; }, 5000)))
+            v.push(`${when}: the button is ${J(await openButton())}, want its count, read out as "${want}" (${(await rig.deleted()).length} playlist(s) in the trash, ${(await http("GET", "/library/undo-depth")).json?.depth} Undo steps)`); };
+          await n("restored in the dialog", "Show 1 wallpaper");
           await js(`window.__noReload = true; ${DEL}.click(); true`);
           if (!(await waitFor(async () => (await rig.deleted()).length === 1, 4000))) v.push("the page's delete never reached the trash: proved nothing");
-          await n("Show 1 wallpaper and 1 playlist");
+          await n("deleted from the page", "Show 1 wallpaper and 1 playlist");
           const u = await waitFor(undoBtn, 3000);
           if (!u) v.push("no Undo for the playlist's delete");
-          else { await clickAt(u.x, u.y); await n("Show 1 wallpaper"); }
+          else {
+            // by script, as the delete: the Load playlist dialog's backdrop still lies over the window and would take a real click
+            await js(`document.querySelector('.topbar button[aria-label="Undo"]').click(); true`); await n("undone", "Show 1 wallpaper"); }
           if (!(await js(`window.__noReload === true`))) v.push("the page was loaded again meanwhile: proved nothing");
           return v;
         } finally {

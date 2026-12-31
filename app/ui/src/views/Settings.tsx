@@ -264,15 +264,15 @@ function DeletedWallpapers() {
   useEffect(() => { void read(); }, [read, library, undoDepth]);
   const close = useCallback(() => setOpen(false), []);
   const n = items?.length ?? 0;
-  const count = trashCount(items ?? NO_TRASH);
-  const [shownCount, setShownCount] = useState(count);
-  if (n > 0 && count !== shownCount) setShownCount(count); // follow during render: the "Show" face rolls out with its last count
+  const [shownN, setShownN] = useState(n);
+  if (n > 0 && n !== shownN) setShownN(n); // follow during render: the "Show" face rolls out with its last count
   const face = n > 0 ? "show" : failed ? "failed" : items ? "none" : "reading";
-  const words = { show: `Show ${shownCount}`, failed: "Unreadable, retry", none: "Nothing deleted", reading: "Reading…" };
+  // the number alone: "Show 3 wallpapers and 2 playlists" wraps to two lines; the dialog's top line and a screen reader say which
+  const words = { show: `Show ${shownN}`, failed: "Unreadable, retry", none: "Nothing deleted", reading: "Reading…" };
   return (
     <Row label="Deleted wallpapers and playlists" hint="a wallpaper or saved playlist you delete stays in the library's trash, where you can bring it back, also after a restart.">
       <button className="btn ghost" data-trash-open data-trash-n={n} disabled={face === "none" || face === "reading"} onClick={() => { if (n > 0) setOpen(true); else void read(); }}
-        aria-label={words[face]}>
+        aria-label={face === "show" ? `Show ${trashCount(items ?? NO_TRASH)}` : words[face]}>
         <span className="xfade">
           {TRASH_FACES.map((f) => <span key={f} data-off={f === face ? undefined : ""} aria-hidden>{words[f]}</span>)}
         </span>
