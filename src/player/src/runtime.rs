@@ -361,6 +361,12 @@ pub(crate) struct Parked {
     pub connector: Option<String>,
 }
 
+/// Parking `id` ends the wait of what is parked now: there is one place, and a source nobody will show
+/// again would keep its decoder or scene worker for the rest of the session. → the one to retire.
+fn displaced(parked: Option<&Parked>, id: &str) -> Option<String> {
+    parked.filter(|pk| pk.id != id).map(|pk| pk.id.clone())
+}
+
 /// An `align: end` transition requested while no output exists — its
 /// B already replaced the parked wallpaper; its handoff is reported when an output comes
 /// back and shows it (the parked A is paused, so its end can't come before), or it is
@@ -5754,6 +5760,10 @@ impl Runtime {
             // Parked = silent; unpark ramps it in from −96.
             self.anim.cancel_target(&p(&format!("{id}.gain.anticlick")));
         }
+        if let Some(old) = displaced(self.parked.as_ref(), id) {
+            self.retire(&old); // `parked` is free again
+            self.finish_parked_req(id);
+        }
         let flowing_gate = self.pause_gates.get(id).is_some_and(PauseGate::flowing);
         self.abandon_pause_gate(id);
         self.onsets.cancel(id);
@@ -7946,4 +7956,27 @@ pub fn serve(opts: ServeOpts) -> Result<(), ServeError> {
     }
     drop(socket_file);
     fatal.map_or(Ok(()), |m| Err(ServeError::Runtime(m)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parked(id: &str) -> Parked {
+        Parked {
+            id: id.into(),
+            resume_paused: false,
+            settle_at: None,
+            armed: true,
+            connector: Some("DP-2".into()),
+        }
+    }
+
+    /// The last output goes while another one's wallpaper waits for its connector: that one makes room.
+    #[test]
+    fn a_second_park_names_the_first() {
+        assert_eq!(displaced(Some(&parked("src3")), "src7").as_deref(), Some("src3"));
+        assert_eq!(displaced(Some(&parked("src7")), "src7"), None, "itself");
+        assert_eq!(displaced(None, "src7"), None);
+    }
 }

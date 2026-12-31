@@ -1191,6 +1191,25 @@ fn a_park_for_a_connector_is_not_taken_by_another_group() {
     assert_eq!(json!(content(&st, "VIRTUAL-3")), parked, "{st}");
 }
 
+/// A wallpaper parked for a connector that is gone, then the last output goes too: what that showed
+/// is parked, and the first one isn't left behind with nothing to show it.
+#[test]
+fn a_second_park_leaves_nothing_behind() {
+    let Some(sup) = crashed_with_a_third(&[], "s3") else {
+        return;
+    };
+    let mut c = sup.client();
+    let green = c.state()["parked"].as_str().expect("precondition: green is parked").to_string();
+    let red = c.create(json!({"kind": "color", "color": [255, 0, 0]}));
+    c.ok("set", json!({"path": "lay:*:main.content", "value": red}));
+    for o in ["VIRTUAL-1", "VIRTUAL-2"] {
+        c.ok("headless.remove_output", json!({ "name": o }));
+    }
+    let st = wait_state(&mut c, Duration::from_secs(2), |st| st["graph"].get(&green).is_none());
+    assert_eq!(st["parked"], json!(red), "{st}");
+    assert_eq!(sources(&st).len(), 1, "{st}");
+}
+
 /// Restored with only outputs out of use connected: the one put in use shows the wallpaper of its
 /// group that the missing output had, never a blank screen.
 #[test]
