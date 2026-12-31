@@ -934,6 +934,15 @@ PY
   ten=$(for k in $(seq 1 10); do printf 'Many %02d,' "$k"; done); ten=${ten%,}
   many() { printf 'Many %02d' "$1"; }
   sel() { evs '.ev == "selected"' | tail -1 | jq -r .title; }
+  # the wheel moves the cards under a still pointer: the one hovered is the one that came under it, never the one that
+  # glided away (layout.rs `Pointer`)
+  open; ev '.ev == "shown"' 10 >/dev/null; sleep 0.8
+  ptr move $((W / 2)) "$MID"; sleep 0.2
+  h0=$(after '.ev == "hover"' ptr move $((W / 2 + CW * 9 / 10)) "$MID" | jq -r .title)
+  check "drive: the wheel under a still pointer: the card that came under it is the hovered one" \
+    "$h0, $(after '.ev == "hover"' ptr wheel 1 | jq -r .title), $(sel)" "Many 02, Many 03, Many 02"
+  ptr move 5 5; key Escape; gone >/dev/null
+
   open; ev '.ev == "shown"' 10 >/dev/null; sleep 0.5
   t0=$(ms); key Down
   v=$(ev '.ev == "view"' 3); gs=$(ev '.ev == "grid_shown"' 3)

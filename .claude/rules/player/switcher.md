@@ -100,7 +100,8 @@ layer-shell client". Guard for everything below: `scripts/test-switcher.sh`.
   glow on/off, motion (the carousel's `--spring-soft` glide and staggered rise, the grid's rise staggered from the
   picked card, its row scroll and the tabs' underline gliding, the search box gliding between the strip and the grid,
   the grid's highlight gliding to the card moved to while that card lifts and grows on the same spring, a hovered card
-  lifting and glowing as a Library card does: `anim::LIFT_PX`, `HOVER_MS`, `SHADOW_MS`, `app/grid.rs` `Lift`, a card's
+  lifting and glowing as a Library card does (none while the cards move under a still pointer, then the one that came
+  under it; none once it leaves: `layout::Pointer`): `anim::LIFT_PX`, `HOVER_MS`, `SHADOW_MS`, `app/grid.rs` `Lift`, a card's
   lift dropped the frame it isn't drawn (`grid::retire`: nothing else steps it); a click hits a card where the last
   frame drew it, lifted and grown, and only in the view coming in (`layout::topmost`; its slot answers only before a frame
   drew that view, `layout::hit_drawn`) and the search box where it is drawn mid-glide (`app.rs` `search_hit`); a still or
@@ -154,7 +155,7 @@ layer-shell client". Guard for everything below: `scripts/test-switcher.sh`.
   and `stills`, and the previews' cost on the loop by part, `tiles.rs` `Cost`: `pump_ms`, `render_ms`, `first_ms`,
   `free_ms`, `target_ms`; the grid's drawing `grid_ms`, the swap `swap_ms`, the titles rasterized `labels_made`),
   `still` (a grid card's picture uploaded: its `title`, size `w` `h`, `file`, `src_w` `src_h`),
-  `selected` (with the grid's `scroll`), `ring` (the grid's highlight while it glides), `backdrop` (the background's
+  `selected` (with the grid's `scroll`), `hover` (the `title` of the card the pointer came over, null: none), `ring` (the grid's highlight while it glides), `backdrop` (the background's
   `mode`, what it `shows`, `dim`, `sigma`), `desktop` (KWin's picture: its `size`, or the `error`, and `took_ms`), `pick`,
   `picked`, `look`, `close`); the test drives and times the switcher by them. Rename one only
   with the test.

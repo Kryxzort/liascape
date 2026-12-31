@@ -31,7 +31,7 @@ use smithay_client_toolkit as sctk;
 use crate::anim::{self, Spring, ease_out, progress, spring_soft_at};
 use crate::data::{self, Listing, Look};
 use crate::ime::Ime;
-use crate::layout::{Geo, REACH, Rect, hit_drawn};
+use crate::layout::{Geo, Pointer, REACH, Rect, hit_drawn};
 use crate::model::{Early, Model, Step, Tab, View};
 use crate::render::{Card, Renderer, Texture, delete_texture, hex, pm, texture, texture_of};
 use crate::stills::Stills;
@@ -204,8 +204,7 @@ pub struct App {
     last_frame: Option<f64>,
     /// The loop's work on the previews' frames since the last frame (ms): the trace's `frame` counts it with the frame's own.
     tiles_ms: f64,
-    hover: Option<usize>,
-    pub ptr: Option<(f64, f64)>,
+    pub ptr: Pointer,
     wheel: f64,
 
     pub capture: Capture,
@@ -317,8 +316,7 @@ impl App {
             tab_rects: [None; 2],
             last_frame: None,
             tiles_ms: 0.0,
-            hover: None,
-            ptr: None,
+            ptr: Pointer::default(),
             wheel: 0.0,
             capture,
             enter_at: None,
@@ -723,7 +721,7 @@ impl App {
             self.view_at = Some(now);
             self.swap_at = None;
             self.swap_from = None;
-            self.hover = None;
+            self.ptr.cards_move();
             self.error = None;
             self.pos.snap(sel as f64);
             let g = self.geo().grid();
@@ -781,6 +779,7 @@ impl App {
             self.ring_r.snap((m.sel / g.cols) as f64);
             self.swap_at = Some(now);
             self.swap_from = Some(from);
+            self.ptr.cards_move();
             self.error = None;
         } else if m.sel != before.1 {
             if grid {
@@ -788,6 +787,9 @@ impl App {
                 self.pos.snap(m.sel as f64);
                 let to = g.follow(m.sel, self.grid_y.target as f32) as f64;
                 let (c, r) = ((m.sel % g.cols) as f64, (m.sel / g.cols) as f64);
+                if to != self.grid_y.target {
+                    self.ptr.cards_move();
+                }
                 if self.motion() {
                     // the highlight glides to the card moved to (Guard: scripts/test-switcher.sh § drive "the grid:
                     // …the highlight glides")
@@ -805,13 +807,16 @@ impl App {
                     self.swap_at = Some(now);
                     self.swap_from = Some(from);
                 }
-            } else if self.motion() {
-                self.pos.target = m.sel as f64;
             } else {
-                // motion off: no glide; the strip cross-fades to where it now stands
-                self.pos.snap(m.sel as f64);
-                self.swap_at = Some(now);
-                self.swap_from = Some(from);
+                self.ptr.cards_move();
+                if self.motion() {
+                    self.pos.target = m.sel as f64;
+                } else {
+                    // motion off: no glide; the strip cross-fades to where it now stands
+                    self.pos.snap(m.sel as f64);
+                    self.swap_at = Some(now);
+                    self.swap_from = Some(from);
+                }
             }
         } else {
             return;
@@ -889,12 +894,27 @@ impl App {
 
     /// The pointer moved to (`x`, `y`) logical px: hover the card under it.
     pub fn pointer_at(&mut self, x: f64, y: f64) {
-        self.ptr = Some((x, y));
-        let hover = self.card_at(x, y);
-        if hover != self.hover {
-            self.hover = hover;
+        let card = self.card_at(x, y);
+        if self.ptr.over((x, y), card) {
+            self.trace_hover();
             self.dirty = true;
         }
+    }
+
+    /// The pointer left the switcher, or its mouse is gone: no card stays lifted.
+    pub fn pointer_left(&mut self) {
+        if self.ptr.left() {
+            self.trace_hover();
+            self.dirty = true;
+        }
+    }
+
+    fn trace_hover(&self) {
+        let title = self.model.as_ref().and_then(|m| {
+            let item = *m.shown.get(self.ptr.card()?)?;
+            Some(m.items[item].title.clone())
+        });
+        self.trace("hover", json!({ "title": title }));
     }
 
     fn card_at(&self, x: f64, y: f64) -> Option<usize> {
@@ -1169,7 +1189,7 @@ impl App {
                         // the grid coming in: the strip sinks away under it (motion on), fading
                         r.y += rise + if motion { grid_in * 24.0 * s } else { 0.0 };
                         let centre = d.abs() < 0.5;
-                        let hovered = current && self.hover == Some(i) && !centre;
+                        let hovered = current && self.ptr.card() == Some(i) && !centre;
                         // a hovered card lifts and glows as a Library card does
                         let (_, hl, hg) = if current {
                             self.lifts
@@ -1601,7 +1621,12 @@ impl App {
 
         // a card that rests unpicked and unhovered needs no state
         grid::retire(&mut self.lifts, now);
-        self.frames.drawn(self.animating(now));
+        let moving = self.animating(now);
+        self.frames.drawn(moving);
+        // at rest: the card now under a pointer the cards moved under is the hovered one
+        if !moving && let Some((x, y)) = self.ptr.cards_rest() {
+            self.pointer_at(x, y);
+        }
 
         // the frame callback rides on the swap's commit
         let surface = self.layer.wl_surface().clone();

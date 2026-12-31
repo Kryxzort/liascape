@@ -51,6 +51,47 @@ pub fn hit_drawn<V: PartialEq>(
     if drawn.iter().any(|(v, _, _)| *v == view) { topmost(drawn, view, px, py) } else { slot() }
 }
 
+/// The pointer over the switcher and the card it hovers (an index into the cards shown). The compositor speaks only when
+/// the pointer moves, so what the cards do under a still one is told here: while they glide or change none is hovered,
+/// and once they rest the one that came under it is. Guard: tests::a_hover_never_outlives_what_the_pointer_is_over
+#[derive(Debug, Default)]
+pub struct Pointer {
+    /// Where it is (logical px), while it is over the switcher.
+    at: Option<(f64, f64)>,
+    card: Option<usize>,
+    /// The cards moved under it since it was last placed.
+    moved_under: bool,
+}
+
+impl Pointer {
+    pub fn card(&self) -> Option<usize> {
+        self.card
+    }
+
+    /// It is at `at`, over `card`: whether another card is hovered now.
+    pub fn over(&mut self, at: (f64, f64), card: Option<usize>) -> bool {
+        self.at = Some(at);
+        std::mem::replace(&mut self.card, card) != card
+    }
+
+    /// It left the switcher (or its mouse went): whether a card was hovered.
+    pub fn left(&mut self) -> bool {
+        self.at = None;
+        self.card.take().is_some()
+    }
+
+    /// The cards move or change under it.
+    pub fn cards_move(&mut self) {
+        self.card = None;
+        self.moved_under = true;
+    }
+
+    /// The cards rest: where to look for the card under it again, once a move.
+    pub fn cards_rest(&mut self) -> Option<(f64, f64)> {
+        std::mem::take(&mut self.moved_under).then_some(self.at).flatten()
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Slot {
     pub rect: Rect,
@@ -272,6 +313,26 @@ mod tests {
         h: 1080.0,
         s: 1.0,
     };
+
+    #[test]
+    fn a_hover_never_outlives_what_the_pointer_is_over() {
+        let mut p = Pointer::default();
+        assert!(p.over((10.0, 10.0), Some(4)) && !p.over((11.0, 10.0), Some(4)));
+        // out over another monitor, or off the switcher's edge: the card it was on drops
+        assert!(p.left(), "a frame shows it");
+        assert_eq!(p.card(), None);
+        assert!(!p.left());
+        // the wheel: the grid scrolls under a still pointer, card 4 glides away from it
+        p.over((10.0, 10.0), Some(4));
+        p.cards_move();
+        assert_eq!(p.card(), None, "card 4 is somewhere else now");
+        assert_eq!(p.cards_rest(), Some((10.0, 10.0)), "looked for again where the pointer is");
+        assert_eq!(p.cards_rest(), None, "once");
+        // gone meanwhile: nothing to look for
+        p.cards_move();
+        p.left();
+        assert_eq!(p.cards_rest(), None);
+    }
 
     #[test]
     fn seven_cards_fit_the_screen_and_shrink_outwards() {

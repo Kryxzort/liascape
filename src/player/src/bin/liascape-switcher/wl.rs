@@ -230,7 +230,7 @@ impl App {
                 }
                 p.release();
             }
-            self.ptr = None;
+            self.pointer_left();
         }
         let other = self.seats.seats().find(|s| {
             s != seat
@@ -314,7 +314,7 @@ impl PointerHandler for App {
                     self.pointer_at(x, y);
                 }
                 PointerEventKind::Leave { .. } => {
-                    self.ptr = None;
+                    self.pointer_left();
                 }
                 PointerEventKind::Motion { .. } => self.pointer_at(x, y),
                 PointerEventKind::Press { button: BTN_LEFT, .. } => self.click(x, y),

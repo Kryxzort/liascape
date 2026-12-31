@@ -239,7 +239,7 @@ impl App {
                     continue;
                 }
                 let picked = current && i == sel;
-                let hovered = current && !picked && self.hover == Some(i);
+                let hovered = current && !picked && self.ptr.card() == Some(i);
                 // the card picked lifts and grows on the soft spring, a hovered one lifts as a Library card does
                 let (pk, hl, hg) = if current {
                     self.lifts
