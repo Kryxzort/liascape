@@ -19,6 +19,8 @@
 #     stop or by the signal its own ffmpeg gets with it (a systemd unit's stop signals both at once): nothing is cached and
 #     no temporary stays, and the next ask, after a new start, serves the trimmed gif. An ffmpeg that fails by itself still
 #     leaves the untrimmed gif (better than none).
+#  6. "hiccup": a gif whose first download breaks half-way, or gets a 503, is asked for once more and its card has its still
+#     and gif; a 404 isn't, and a CDN that keeps failing is asked twice, not for ever.
 # Never touches ~/.config/liascape, ~/.cache or the real library; everything it started is stopped on exit.
 #
 # Usage: scripts/test-card-pictures.sh [--no-build]   LIASCAPE_BACKEND_DLL=<dll>: another backend build (a RED run).
@@ -227,6 +229,22 @@ for step in blackdetect palettegen; do
   [ "$got" = untrimmed ] && [ "$f" = "$(uhash "$u").gif " ] && ok "an ffmpeg that fails by itself ($step): the untrimmed gif, kept" \
     || bad "an ffmpeg that fails by itself ($step): served $got, cached: $f (want the untrimmed gif, kept)"
 done
+
+echo "== 6. a hiccup of the CDN: asked once more"
+still() { curl -s -o /dev/null -w '%{http_code}' -m 40 "$MEDIA/still?u=$(jq -rn --arg u "$1" '$u|@uri')&w=640&token=$TOKEN"; }
+gets() { stats | jq ".gets[\"/ugc/$1/plain.gif\"] // 0"; }
+hiccup() { # $1 = the CDN's number for it, $2 = label, $3 = the still's answer, $4 = downloads
+  local got; got=$(still "$CDN/ugc/$1/plain.gif")
+  [ "$got $(gets "$1")" = "$3 $4" ] && ok "hiccup, $2: the still answers $3 after $4 download(s)" \
+    || bad "hiccup, $2: the still answered $got after $(gets "$1") download(s) (want $3 after $4)"
+}
+hiccup 901 "the connection breaks half-way" 200 2
+anim "$CDN/ugc/901/plain.gif" > "$T/served.gif"
+[ "$(stat -c %s "$T/served.gif") $(gets 901)" = "$(stat -c %s "$T/cdn/plain.gif") 2" ] && ok "hiccup: its gif whole, from the same download" \
+  || bad "hiccup: its gif has $(stat -c %s "$T/served.gif") of $(stat -c %s "$T/cdn/plain.gif") bytes, $(gets 901) downloads"
+hiccup 903 "a 503" 200 2
+hiccup 905 "a 404" 502 1
+hiccup 907 "a CDN that keeps failing" 502 2
 
 stopbe
 grep -E "error|Exception" "$LOG" | head -5

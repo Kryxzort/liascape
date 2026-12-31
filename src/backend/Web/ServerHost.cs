@@ -477,13 +477,25 @@ public static class ServerHost
         // never holds the cards waiting for it
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(30));
-        using var msg = new HttpRequestMessage(HttpMethod.Get, u);
-        msg.Headers.TryAddWithoutValidation("User-Agent", FirefoxUA);
-        using var resp = await Http.SendAsync(msg, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
-        resp.EnsureSuccessStatusCode();
-        var mt = resp.Content.Headers.ContentType?.MediaType ?? "image/gif";
-        var ext = mt.Contains("webp") ? ".webp" : mt.Contains("png") ? ".png" : mt.Contains("jpeg") ? ".jpg" : ".gif";
-        var bytes = await resp.Content.ReadAsByteArrayAsync(deadline.Token);
+        async Task<(byte[] Bytes, string Ext)> Fetch()
+        {
+            using var msg = new HttpRequestMessage(HttpMethod.Get, u);
+            msg.Headers.TryAddWithoutValidation("User-Agent", FirefoxUA);
+            using var resp = await Http.SendAsync(msg, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+            resp.EnsureSuccessStatusCode();
+            var mt = resp.Content.Headers.ContentType?.MediaType ?? "image/gif";
+            return (await resp.Content.ReadAsByteArrayAsync(deadline.Token),
+                mt.Contains("webp") ? ".webp" : mt.Contains("png") ? ".png" : mt.Contains("jpeg") ? ".jpg" : ".gif");
+        }
+        byte[] bytes; string ext;
+        try { (bytes, ext) = await Fetch(); }
+        // a broken connection (no status) or a server's own error says nothing about the picture, and a card whose picture
+        // failed stays empty (the page asks once): once more, in the same 30 s. Guard: scripts/test-card-pictures.sh "hiccup"
+        catch (Exception e) when (e is IOException or HttpRequestException { StatusCode: null or >= HttpStatusCode.InternalServerError })
+        {
+            await Task.Delay(1000, deadline.Token);
+            (bytes, ext) = await Fetch();
+        }
         f.Raw.TrySetResult((bytes, ext)); // the still's frames, before the trim below
         var part = $"{key}.{Guid.NewGuid():N}.part{ext}";
         try
