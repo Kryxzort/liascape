@@ -320,6 +320,7 @@ const { withToken, authHeaders } = require("./api-auth"); // the backend's API t
 const MO = require("./motion-off"); // motion off: only opacity changes, nothing moves, appear / leave fade
 const PXC = require("./pixel-centre"); // a glyph centred in its own drawn box, in pixels
 const OUT = E.LIASCAPE_OUT;
+const { warnReads } = require("./warn-contrast"); // every warning readable in every theme
 const ONLY = require("./cell-filter")(E); // --only, and on a parallel stack its share of the cells (cell-filter.js)
 const BS = require("./browse-source"); // Browse's sources: the /browse/many shim over this probe's /browse stub, only(name)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -716,6 +717,7 @@ app.whenReady().then(async () => {
       if (r.signOut) v.push("a Sign out button on a rejected sign-in");
       if (!r.warnColor) v.push("no warning text");
       await page(`const el = document.querySelector("[data-steam-state]"), sc = el.closest(".scroll"); sc.scrollTop += el.getBoundingClientRect().top - innerHeight / 2;`); await sleep(900); await shot("row-rejected");
+      v.push(...await warnReads(win, "steam-signed-out", { "the row's words": "[data-steam-state] .s-warn-text" }));
       return v;
     });
     await cell("steam:row:signedIn", async () => {
@@ -1164,6 +1166,7 @@ app.whenReady().then(async () => {
         next: p?.querySelector('[data-st="next"]')?.textContent.trim(), use: !!p?.querySelector('[data-st="use-steam-app"]'), msg: p?.querySelector("[data-st-msg]")?.textContent ?? null };`);
       console.log(`        last: ${J(last)}`);
       if (last.step !== "Unsubscribe in Steam · 5 of 5" || last.next !== "Done" || last.use || !/couldn't be reached/.test(last.msg ?? "")) v.push(`at 1 remaining: ${J(last)}`);
+      v.push(...await warnReads(win, "steam-todo", { "the to-do panel's message": "[data-steam-todo] [data-st-msg]" }));
       // finished → gone (after its exit)
       await ev("steam-todo", { finished: true }); await sleep(600);
       if (await panel()) v.push("the panel stayed after a finished event");
@@ -3459,6 +3462,7 @@ app.whenReady().then(async () => {
         if (r.color !== warn) v.push(`its words are ${r.color} (want the warn colour ${warn})`);
         if (r.role !== "status") v.push(`role ${r.role} (want status)`);
         if (motion) {
+          v.push(...await warnReads(win, "steam-cooldown", { "Browse's cooldown words": `${COOL_NOTE} .wsl-text` }));
           const ops = f.filter((x) => x).map((x) => x[0]), ys = f.filter((x) => x).map((x) => x[1]);
           console.log(`        in: opacity ${J(ops.slice(0, 10).map((o) => +o.toFixed(2)))} y ${J(ys.slice(0, 10).map((o) => +o.toFixed(1)))}`);
           if (between(ops, 0.05) < 2) v.push("the notice popped in (no in-between opacity frames)");
@@ -3970,6 +3974,9 @@ app.whenReady().then(async () => {
       await clickSel(`${SEC} [data-ws-post-btn]`); await sleep(400);
       const e = await js(`document.querySelector("${SEC} [data-ws-post-error]")?.textContent ?? null`);
       if (!/too fast/.test(e ?? "")) v.push(`a refused post shows ${J(e)}`);
+      const under = await page(`const e = document.querySelector("${SEC} [data-ws-post-error]"), l = document.querySelector("${SEC} .ws-list"); return e && l ? l.getBoundingClientRect().top - e.getBoundingClientRect().bottom : null;`);
+      if (under === null || under < 0) v.push(`the refusal lies over the comments, or one of them is missing (${under} px above them)`);
+      v.push(...await warnReads(win, "comment-refused", { "a refused comment's reason": `${SEC} [data-ws-post-error]` }));
       return v;
     });
 

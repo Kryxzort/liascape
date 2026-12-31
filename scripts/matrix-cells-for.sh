@@ -274,6 +274,10 @@ for f in $FILES; do
     app/shell/outside-links.js) echo "  $f → nothing in the matrix (--probe probe-sidebar.js --only preview:ytLink)" >&2; runs probe-sidebar.js preview:ytLink ;;
     # the window's opening: only a page the shell opens with ?intro plays it, so no matrix cell sees it
     app/ui/src/components/Intro.tsx|app/ui/public/logo-lavender.svg|app/ui/public/favicon.svg) echo "  $f → nothing in the matrix (--probe probe-intro.js; --probe probe-logo.js)" >&2; runs probe-intro.js 'intro:plays|intro:once|intro:absent|intro:firstFrame|intro:click|intro:key|intro:off|intro:reduced|intro:cards|intro:scroll|intro:wait:fit'; runs probe-logo.js logo:welcome ;;
+    # the themes are colours alone: picking one, the warnings' contrast in each
+    src/backend/Helpers/ThemeService.cs) add "appear:theme" "$f (+ --probe probe-health.js 'the warnings read')"; runs probe-health.js 'the warnings read' ;;
+    # the warnings' contrast the probes share: the cells that call it
+    app/shell/warn-contrast.js) echo "  $f → nothing in the matrix (--probe probe-health.js, probe-hidden.js, probe-layout.js, probe-sidebar.js, probe-steam.js: the cells that call warnReads)" >&2; runs probe-health.js 'the warnings read'; runs probe-hidden.js 'trash:taken$'; runs probe-layout.js 'look:vramHold$'; runs probe-sidebar.js 'lib:preset:needsBase$|lib:incomplete$'; runs probe-steam.js 'steam:row:rejected|steam:todo$|cool:browse$|ws:commentPost' ;;
     # the motion-off judge the probes share: the matrix's appear:morphs + every probe's motion-off cells
     # the pixel-centre judge for round icon buttons: the probes that call it
     app/shell/pixel-centre.js) echo "  $f → nothing in the matrix (--probe probe-icons.js --only icon:centre, probe-sidebar.js --only look:iconCentre, probe-filters.js --only wf:emblem:centre)" >&2; runs probe-icons.js icon:centre; runs probe-sidebar.js look:iconCentre; runs probe-filters.js wf:emblem:centre ;;

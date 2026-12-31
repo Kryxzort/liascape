@@ -134,6 +134,7 @@ const { withToken, authHeaders } = require("./api-auth"); // the backend's API t
 const MO = require("./motion-off"); // motion off: only opacity changes, nothing moves, appear / leave fade
 const K = JSON.parse(E.LIASCAPE_CLIPS);
 const OUT = E.LIASCAPE_OUT;
+const { warnReads } = require("./warn-contrast"); // every warning readable in every theme
 const ONLY = require("./cell-filter")(E); // --only, and on a parallel stack its share of the cells (cell-filter.js)
 const BS = require("./browse-source"); // Browse's sources: the /browse/many shim over this probe's /browse stub, only(name)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -1325,6 +1326,7 @@ app.whenReady().then(async () => {
         }
         if (Math.abs(on.bar - bar0) > 0.5) v.push(`1400 px: the playlist bar's head's height moved with the notice (${bar0} → ${on.bar})`);
         await barShot("mocha");
+        v.push(...await warnReads(win, "vram-hold", { "the notice's words": ".st-hold-text", "the notice's glyph": ".st-hold-ico" }));
         const ng = await page(`document.documentElement.classList.add("no-glow"); await m.sleep(60); const r = (() => { ${HOLD_READ} })(); document.documentElement.classList.remove("no-glow"); return r;`);
         if (ng.glow !== "none") v.push(`no-glow: the pill still glows (${ng.glow})`);
         if (ng.icoGlow !== "none") v.push(`no-glow: the glyph still glows (${ng.icoGlow})`);

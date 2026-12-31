@@ -403,10 +403,13 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       runs outside the index lock); a delete's folder that can't be read is left out of the list without a word; and a
       Workshop item that comes into the other Workshop folder during its restore, or is there as an index entry alone, is
       then in the library twice.
-- [ ] The warning colour is hard to read as text in the light theme: Catppuccin Latte's `Warn` (`#df8e1d`,
-      `src/backend/Helpers/ThemeService.cs`) has a contrast of 2.2:1 on a dialog, where small text wants 4.5:1. It is every
-      `--warn` text's (a refused restore's reason, the Steam password's message, `.s-warn-text`), so fix the shared colour, or
-      mix its text uses towards `--text` as `.st-hold-text` does, and look at each in light and dark.
+- [ ] The green and red words are hard to read in the light themes: on a dialog `Success` has a
+      contrast of 2.2 to 3.9:1 in seven of the eight ("… is back" in the deleted wallpapers' list, "In your library" when
+      importing) and `Danger` 2.9 to 4.5:1 in all eight, where small words want 4.5:1. Darken them in
+      `src/backend/Helpers/ThemeService.cs` like `Warn`, and measure with `app/shell/warn-contrast.js`.
+- [ ] In a light theme Settings' words are hard to read over a dark wallpaper: its cards are half see-through on purpose, and
+      over black Latte's own text has a contrast of 1.6:1 (the warnings the same). Needs the owner's eye: a denser card in
+      light themes, or a shadow behind the words.
 
 ## liascape-player
 - [ ] For 0.1.0 if ordinary defaults show it too: auto-mute (on by default) may cost far more than it should while no other

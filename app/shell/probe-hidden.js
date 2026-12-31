@@ -125,6 +125,7 @@ const E = process.env;
 const U = E.LIASCAPE_URL;
 const { withToken, authHeaders } = require("./api-auth"); // the backend's API token (.claude/rules/backend/api.md § Security)
 const OUT = E.LIASCAPE_OUT;
+const { warnReads } = require("./warn-contrast"); // every warning readable in every theme
 const ONLY = require("./cell-filter")(E); // --only, and on a parallel stack its share of the cells (cell-filter.js)
 const BS = require("./browse-source"); // Browse's sources: the /browse/many shim over this probe's /browse stub, only(name)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -893,7 +894,7 @@ app.whenReady().then(async () => {
     await cell("trash:taken", async () => {
       const v = [], lib = (await http("GET", "/library")).json, pathOf = (t) => lib.find((x) => x.title === t)?.videoPath;
       const file = pathOf("k1"), dir = path.dirname(file);
-      let held = false;
+      let held = false, held2 = null;
       try {
         await trashBack();
         const theirs = fs.readFileSync(pathOf("k3"));
@@ -908,12 +909,22 @@ app.whenReady().then(async () => {
         const on = (await rows()).filter((r) => r.on).map((r) => r.t);
         if (J(on) !== J(["k2"])) v.push(`Select all ticked ${J(on)}, want k2`);
         await shot("trash-taken");
+        // k2's name taken once it is ticked: the restore is refused, on the row and in the dialog's line
+        const dir2 = path.dirname(pathOf("k2"));
+        fs.mkdirSync(dir2); held2 = dir2; fs.writeFileSync(path.join(dir2, path.basename(pathOf("k2"))), theirs);
+        await inDialog("[data-trash-restore]");
+        if (!(await waitFor(() => js(`!!document.querySelector("${TD} [data-trash-note].refused")`), 6000))) v.push("a refused restore isn't said in the dialog's line");
+        await sleep(300);
+        v.push(...await warnReads(win, "trash", { "a refused restore's reason": `${TD} .trash-why.refused`, "the dialog's refusal": `${TD} [data-trash-note].refused` }));
+        fs.rmSync(dir2, { recursive: true, force: true }); held2 = null;
+        await load(); await openTrash(2); await inDialog(".trash-all");
         await inDialog("[data-trash-restore]");
         if (!(await waitFor(async () => J((await rows()).map((r) => r.t)) === J(["k1"]), 6000))) v.push(`left: ${J(await rows())}`);
         if (!fs.readFileSync(file).equals(theirs)) v.push("the wallpaper in the library under k1's name was changed");
         return v;
       } finally {
         if (held) fs.rmSync(dir, { recursive: true, force: true });
+        if (held2) fs.rmSync(held2, { recursive: true, force: true });
         await trashBack();
       }
     });

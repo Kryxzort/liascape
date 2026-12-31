@@ -228,6 +228,7 @@ const MO = require("./motion-off"); // motion off: only opacity changes, nothing
 const K = JSON.parse(E.LIASCAPE_CLIPS);
 const SC = JSON.parse(E.LIASCAPE_SCENES || "[]");
 const OUT = E.LIASCAPE_OUT;
+const { warnReads } = require("./warn-contrast"); // every warning readable in every theme
 const ONLY = require("./cell-filter")(E); // --only, and on a parallel stack its share of the cells (cell-filter.js)
 const BS = require("./browse-source"); // Browse's sources: the /browse/many shim over this probe's /browse stub, only(name)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -4428,7 +4429,10 @@ app.whenReady().then(async () => {
         if (!note.crashBlock) v.push("the notice isn't the crash notice's block");
         if (note.ico !== note.warn || note.ico === note.tx) v.push(`its glyph is ${note.ico}, want --warn ${note.warn} (not the text's ${note.tx})`);
         if (note.btn !== "Download it again" || note.kind !== "one-off" || note.off) v.push(`pp1's button: ${J(note)}, want "Download it again", a one-off, enabled`);
-        if (mode === "on") await shot("needsbase-side");
+        if (mode === "on") {
+          await shot("needsbase-side");
+          v.push(...await warnReads(win, "preset-notice", { "the notice's glyph": ".side-panel [data-preset-note] .side-crash-ico svg" }));
+        }
         // a click on the greyed card: nothing plays, the status bar says why
         await page(`await m.closeAll();`);
         const th = await page(`const t = m.thumb("pp1"); t.scrollIntoView({ block: "center" }); await m.sleep(300); return m.rect(t);`);
@@ -4440,7 +4444,10 @@ app.whenReady().then(async () => {
         if (applied.length) v.push(`a click on greyed pp1 posted /apply ${applied.length}×`);
         if (st !== "Can't play pp1: it needs its base scene") v.push(`the status bar says ${J(st)}`);
         if ((await current()) !== cur0) v.push(`the playing wallpaper changed (${T(await current())})`);
-        if (mode === "on") await shot("needsbase-cards");
+        if (mode === "on") {
+          await shot("needsbase-cards");
+          v.push(...await warnReads(win, "preset-card", { "the card's glyph": `.card.lib:has([data-title="pp1"]) .warn.preset.on svg` }));
+        }
         // pp2, a subscribed preset: a plain download; pp1 with no one-off route: a plain download too
         await page(`await m.openSide("pp2"); await m.sleep(500);`);
         const k2 = await page(`return m.side().querySelector("[data-preset-get]")?.dataset.presetGet ?? null;`);
@@ -4463,8 +4470,9 @@ app.whenReady().then(async () => {
         console.log(`        pp2's click sent ${J(sent)}`);
         if (J(sent) !== J([{ id: PRE.base, oneOff: false, apply: false }])) v.push(`pp2's click signed out under "subscribe" sent ${J(sent)}, want one plain download of ${PRE.base}, not applied`);
         // answered: the base's button is free again for pp1 (one download per base)
-        await page(`window.__dlGo?.(); window.__dlGo = null; window.__dl = []; await m.sleep(300);`);
-        const free = await page(btnState);
+        await page(`window.__dlGo?.(); window.__dlGo = null; window.__dl = [];`);
+        let free; // on again once the page has the answer, however busy the machine; 5 s = never
+        for (let i = 0; i < 100; i++) { free = await page(btnState); if (free.kind === "download" && !free.off && !free.dis) break; await sleep(50); }
         if (free.kind !== "download" || free.off || free.dis) v.push(`pp2's button isn't back on after its download was answered: ${J(free)}`);
         await js(`window.__fakeWs("steam-status", ${J(IN)})`);
         await page(`window.__oneOff = { route: "subscribe", missing: null }; await m.closeAll(); await m.openSide("pp1"); await m.sleep(600);`);
@@ -4606,7 +4614,10 @@ app.whenReady().then(async () => {
         if (c1 && (Math.abs(c1.dx) > 1 || !c1.inside)) v.push(`the words aren't centred on the picture: ${J(c1)}`);
         const warn = await page(`const d = document.createElement("div"); d.style.color = "var(--warn)"; document.body.appendChild(d); const c = getComputedStyle(d).color; d.remove(); return c;`);
         if (c1 && c1.color !== warn) v.push(`the words are ${c1.color}, want --warn ${warn}`);
-        if (mode === "on") await shot("incomplete-card");
+        if (mode === "on") {
+          await shot("incomplete-card");
+          v.push(...await warnReads(win, "incomplete-card", { "the card's words": CHIP, "their glyph": `${CHIP} svg` }));
+        }
         // a click plays nothing, the status bar says why
         const th = await page(`const t = m.thumb("pb"); t.scrollIntoView({ block: "center" }); await m.sleep(300); return m.rect(t);`);
         const n1 = await reqMark();

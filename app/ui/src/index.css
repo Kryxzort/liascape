@@ -654,7 +654,7 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
   padding: 2px 9px 2px 7px; border-radius: 8px; font-size: 12px; line-height: 15px; color: var(--text);
   box-shadow: 0 0 12px -4px var(--warn); animation: hold-in var(--spring-soft-dur) var(--spring-soft) both; }
 .st-hold-ico { flex: none; color: var(--warn); filter: drop-shadow(0 0 3px color-mix(in srgb, var(--warn) 60%, transparent)); }
-.st-hold-text { white-space: nowrap; color: color-mix(in srgb, var(--warn) 75%, var(--text)); font-weight: 600; }
+.st-hold-text { white-space: nowrap; color: var(--warn); font-weight: 600; }
 @container status (max-width: 100px) { .st-hold-text { display: none; } .st-hold { padding-inline: 7px; } }
 .st-held-rest { flex: 0 1 auto; min-width: 0; margin-left: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .st-layer.out .st-hold { animation: hold-out .2s ease-in forwards; }
@@ -705,7 +705,9 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 /* a scene where scenes are off for the screen a click would put it on (LibraryCard `blocked`): dimmed in its own colours, a
    lock beside its type. Guard: probe-screens screens:pop:scenes */
 .card.lib.blocked .thumb-wrap > .thumb { filter: brightness(.5); }
-.warn.preset { color: var(--warn); filter: drop-shadow(0 0 4px var(--warn)); opacity: 0; scale: .7; pointer-events: none;
+/* its chip (.card-incomplete's fill; the margin keeps the glyph in its place): a light theme's dark --warn reads on a dark picture */
+.warn.preset { margin: -3px; padding: 3px; border-radius: 6px; background: color-mix(in srgb, var(--bg-crust) 90%, transparent);
+  color: var(--warn); filter: drop-shadow(0 0 4px var(--warn)); opacity: 0; scale: .7; pointer-events: none;
   transition: opacity .22s ease, scale .3s var(--spring-soft, ease); }
 .warn.preset.on { opacity: 1; scale: 1; pointer-events: auto; }
 :root.no-motion .warn.preset { scale: 1; transition: opacity var(--fade-dur) linear; }
@@ -2422,7 +2424,8 @@ button.side-pill.fav-pill[data-ws-fav=loading] svg { opacity: .55; }
 .ws-c-time { color: var(--muted); font-size: 11px; }
 .ws-c-text { margin: 2px 0 0; font-size: 12.5px; line-height: 1.4; color: var(--subtext); white-space: pre-line; overflow-wrap: anywhere; user-select: text; }
 .ws-note { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 4px 0 8px; font-size: 12px; color: var(--subtext); }
-.ws-note.warn { color: var(--warn); margin: 0; }
+/* never `.warn`: that is the card's crash mark, placed on its picture. Guard: probe-steam ws:commentPost */
+.ws-note.refused { color: var(--warn); margin: 0; }
 /* signed out, the comment box's place: the item's page in the Steam app, rising in with the comments (motion off: the
    side panel's fade, below). Guard: probe-steam ws:comments, ws:commentsOff */
 .ws-steam-comment { width: 100%; justify-content: center; margin: 2px 0 8px; animation: ws-c-in .26s cubic-bezier(.2, .9, .3, 1) both; }

@@ -437,7 +437,7 @@ export function CommentsSection({ workshopId, authorId }: { workshopId: string; 
           <button type="submit" className="btn accent ico ws-post-btn" disabled={posting || !text.trim()} data-ws-post-btn>
             {posting ? <LoaderCircle size={14} className="side-sub-spin" /> : <Send size={14} />} Post
           </button>
-          {postErr && <span className="ws-note warn" role="alert" data-ws-post-error>{postErr}</span>}
+          {postErr && <span className="ws-note refused" role="alert" data-ws-post-error>{postErr}</span>}
         </form>
       )}
       {total === 0 && <p className="ws-note" data-ws-empty>No comments yet</p>}

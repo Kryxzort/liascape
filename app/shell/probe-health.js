@@ -25,6 +25,7 @@ const fs = require("fs");
 const path = require("path");
 
 const E = process.env;
+const { warnReads } = require("./warn-contrast"); // every warning readable in every theme
 const ONLY = require("./cell-filter")(E); // --only (cell-filter.js)
 // shards: one stack
 const U = E.LIASCAPE_URL;
@@ -266,6 +267,10 @@ app.whenReady().then(async () => {
       for (const id of ["transitions", "vram", "ffmpeg"]) if (!want.includes(id)) v.push(`${id} should be in use in this stack (inUse ${byId(f2, id)?.inUse})`);
       return v;
     });
+    await cell("missing: the warnings read in every theme — a row's glyph, the summary's head and its glyph", async () => [
+      ...await warnReads(win, "health-summary", { "the summary's words": ".health-sum-head", "the summary's glyph": ".health-sum-head svg" }),
+      ...await warnReads(win, "health-row", { "a row's glyph": ".settings [data-feature-warn] svg" }),
+    ]);
   } catch (e) {
     results.push({ name: "setup", v: [e.message] });
     console.log(`ERROR setup: ${e.message}`);
