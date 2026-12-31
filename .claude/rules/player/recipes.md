@@ -100,7 +100,9 @@ scene specifics in [scenes.md](scenes.md); the backend's rotation contract in
   `tests/supervise.rs::a_playlist_goes_on_after_its_first_item_is_lost_in_a_crash`. A failed armed switch never cuts
   the video it waited on short: the next item is armed for that end. Guard: unit `a_failed_armed_switch_waits_for_the_videos_end`.
 - Neither the ladder nor a broken item's move-on cuts off another client's switch on its way to any of the program's
-  outputs, and a break held for one waits for the program's own `align: now` switch too. Guards:
+  outputs, and a broken item's move-on waits for the program's own `align: now` switch (what the user asked for, or a
+  rule) too: it goes on only once that fails or is cancelled. Guards: the unit
+  `a_break_leaves_the_switch_on_its_way_alone`,
   `tests/supervise.rs::a_dead_playlist_item_leaves_a_slow_switch_alone`,
   `tests/program.rs::a_break_waits_for_a_switch_of_another_output`, `a_held_break_leaves_the_users_own_switch_alone`.
 - A restored program is on its item with a stand-in shown (`ProgramSnap::stand_in`) or with the item standing by behind

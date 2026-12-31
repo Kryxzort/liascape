@@ -38,6 +38,9 @@ and output removal stash the outbox instead of dropping it.
 - **Breaks:** an `Error` from the current item → the next playable item at once (`align: now`), reason `vram`
   for a VRAM stop (not marked), else `broken` (marked and passed over). Nothing else playable: its last frame stays
   until something is, which then comes at once (`Prog::stuck`: the error comes once, and it has no end to wait for).
+  With a switch on its way (the program's own `align: now` one: a Random, a Previous, a picked item, the timer's; or
+  another client's), the last frame stays until that B shows, and the next item comes at once only if it can't
+  (`Prog::broke_held`).
 - **Low video memory:** under the low-VRAM hold's `switch` mode, the runtime asks `Programs::vram_next` for the
   next playable item that fits (never the shown one), reason `low_vram`, the one switch a hold starts
   ([scene-gpu-budget.md](scene-gpu-budget.md) § The low-VRAM rule).

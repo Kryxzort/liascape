@@ -417,10 +417,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       paused media player whose stream is still open, one app playing, many streams at once (a VR streamer). For each: the
       graph's quantum, wakes per thread, CPU, and whether our captures (`src/player/src/audio/sysmon.rs`) keep the graph
       running or shorten its quantum with nothing playing. Only the test's set-up does it: delete this item.
-- [ ] Random, Previous or a picked playlist item is lost when the playing scene breaks, or is stopped for its video memory,
-      while the picked one is still loading: the playlist's next item plays instead (`src/player/src/recipes/program/mod.rs`,
-      the break step cancels the program's own switch; another client's is already waited for with `broke_held`). Hold the
-      break while a switch the user asked for loads, and move on only if that one fails.
 - [ ] A shuffled playlist takes the wrong item as its place when another client (`liascape ctl`) switches to a wallpaper of
       its list: the place in the list as written is used as the place in the shuffled order (`index_of` → `plan_play` in
       `src/player/src/recipes/program/mod.rs`), so what comes next, and Previous, go on from another item.
