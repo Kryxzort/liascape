@@ -81,6 +81,30 @@ pub struct Look {
     pub background: Background,
 }
 
+impl Default for Look {
+    /// The app's own defaults (`ThemeService.Default`, Catppuccin Mocha): what a failed listing says its reason in.
+    fn default() -> Look {
+        let c = |s: &str| s.to_string();
+        Look {
+            theme: Theme {
+                bg_crust: c("#11111b"),
+                surface0: c("#313244"),
+                surface1: c("#45475a"),
+                surface2: c("#585b70"),
+                text_color: c("#cdd6f4"),
+                subtext: c("#a6adc8"),
+                muted: c("#6c7086"),
+                accent: c("#89b4fa"),
+                danger: c("#f38ba8"),
+            },
+            glows: true,
+            motion: true,
+            translucent: false,
+            background: Background::default(),
+        }
+    }
+}
+
 /// What shows behind the switcher (`AppSettings.SwitcherBackground`, `SwitcherBlurPx`, `SwitcherDim`).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -216,7 +240,9 @@ pub fn fetch(opened: Option<Opened>) -> Result<Listing, String> {
     let args: &[&str] = if opened.is_some() { &["switcher-list", "--opened-on", "-"] } else { &["switcher-list"] };
     let (ok, out, err) = run_told(args, Duration::from_secs(10), opened)?;
     if !ok {
-        return Err(format!("liascape-backend switcher-list failed: {}", err.trim()));
+        // on one line: the switcher shows it
+        let why = err.split_whitespace().collect::<Vec<_>>().join(" ");
+        return Err(format!("liascape-backend switcher-list failed: {why}"));
     }
     parse(&out)
 }

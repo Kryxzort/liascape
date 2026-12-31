@@ -757,6 +757,15 @@ PY
   sleep 0.05; shot fade
   key Escape; gone >/dev/null
 
+  # a listing that fails: the switcher says why, in the default look (nothing named one), and Esc closes it
+  printf '#!/bin/sh\necho "the library disk is gone" >&2\nexit 1\n' > "$T/bin/broken-backend"; chmod +x "$T/bin/broken-backend"
+  LIASCAPE_BACKEND=$T/bin/broken-backend open
+  ev '.ev == "shown"' 10 >/dev/null; sleep 0.6; shot listfail
+  red=$(ppm near "$T/listfail.ppm" "#f38ba8" $((W / 2 - 100)) $((W / 2 + 100)) $((MID + 2)) $((MID + 22)))
+  if [ "${red:-0}" -ge 3 ]; then ok "drive: a listing that fails → the reason on screen ($red % of its line's box in the theme's red)"
+  else bad "drive: a listing that fails: no reason on screen ($red % red where it goes)"; fi
+  key Escape; check "drive: …Esc closes it" "$(gone)" "exit 0"
+
   # an input method (zwp_text_input_v3): the fixture is the IME (zwp_input_method_v2) the headless Sway relays to
   jq -c '.forest.title = "日本の森"' "$LIB/index.json" > "$LIB/index.json.tmp" && mv "$LIB/index.json.tmp" "$LIB/index.json"
   mkfifo "$T/im.in" "$T/im.out"

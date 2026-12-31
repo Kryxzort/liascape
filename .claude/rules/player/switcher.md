@@ -52,6 +52,8 @@ layer-shell client". Guard for everything below: `scripts/test-switcher.sh`.
   finds only its own cards; the strip and the Library tab search the library. A held Up stops at the top row and a
   held Esc never closes after closing the grid. Text from outside the keys (an input method's commit) goes through
   `App::typed`, as a key's. A key pressed before the list is in is kept and done as it opens (`Early`), Esc at once.
+- A listing that fails still opens the switcher, saying the CLI's reason in the app's default look (`app.rs` `look_drawn`);
+  Esc or a click closes it.
 - Enter fades it out and gives the keyboard back at once, then waits for the pick: a pick that fails brings it back
   with the CLI's reason. One switcher at a time (`$XDG_RUNTIME_DIR/liascape-switcher.lock`); running it again closes it.
 - Open the lock without following a link, and without `XDG_RUNTIME_DIR` only in a folder of this user's own that no one

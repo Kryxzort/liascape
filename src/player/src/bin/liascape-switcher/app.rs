@@ -1076,7 +1076,7 @@ impl App {
         let grid_in = self.grid_amount(now);
         let strip_in = 1.0 - grid_in;
         let mut grid_focus = None;
-        if showing && let Some(look) = self.look.clone() {
+        if showing && let Some(look) = look_drawn(self.look.as_ref(), self.list_err.is_some()) {
             let t = &look.theme;
             let opened = self.opened_at.unwrap_or(now);
             let open_p = progress(now, opened, if entrance { anim::OPEN_MS } else { anim::FADE_MS });
@@ -1614,9 +1614,6 @@ impl App {
             }
             self.more_tiles =
                 want.iter().any(|(i, f)| !f.is_empty() && self.tiles.get(*i).is_none()) || self.tiles.unstarted(&want);
-        } else if showing {
-            // the list failed to parse its look: plain dim
-            self.r.backdrop(gl, None, 0.0, pm([0.0, 0.0, 0.0, 1.0], 0.6), 1.0);
         }
 
         // a card that rests unpicked and unhovered needs no state
@@ -1955,6 +1952,12 @@ fn is_picture(path: &str) -> bool {
     )
 }
 
+/// The look a frame is drawn with. The listing brings it; one that failed brought none, and its reason has to be read all
+/// the same, so it is drawn in the app's default one. Guard: tests::a_failed_listing_still_has_a_look_to_say_why_in
+fn look_drawn(look: Option<&Look>, list_failed: bool) -> Option<Look> {
+    look.cloned().or_else(|| list_failed.then(Look::default))
+}
+
 /// Motion (the glide and rise) only once the desktop's preference is known to allow it: until it is read the entrance
 /// fades, so a late "reduce" never follows a rise that already started.
 pub fn motion_on(reduce: Option<bool>, look: Option<&Look>) -> bool {
@@ -2012,6 +2015,22 @@ mod motion_tests {
             0.58,
             "an unknown mode is blur, translucency's dim"
         );
+    }
+
+    #[test]
+    fn a_failed_listing_still_has_a_look_to_say_why_in() {
+        let drawn = look_drawn(None, true).expect("a frame with nothing on it: the reason is never seen");
+        // every colour one the renderer reads (a bad one draws magenta)
+        let t = &drawn.theme;
+        for c in [
+            &t.bg_crust, &t.surface0, &t.surface1, &t.surface2, &t.text_color, &t.subtext, &t.muted, &t.accent, &t.danger,
+        ] {
+            assert_ne!(hex(c), hex("bad"), "{c}");
+        }
+        assert!(look_drawn(None, false).is_none(), "nothing to draw before the list is in");
+        // the listing's own look wins (settings.json changed while it says why)
+        let mine = crate::data::parse(include_str!("testdata/listing.json")).unwrap().look;
+        assert_eq!(look_drawn(Some(&mine), true).unwrap().theme.accent, mine.theme.accent);
     }
 
     #[test]
