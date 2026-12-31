@@ -395,6 +395,20 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       `docs/superpowers/plans/2026-10-29-game-running-signal-DRAFT.md` (cases to compose with). Settled: general-purpose
       enough for intricate setups the built-in triggers / actions can't express, scripting as the way out for advanced
       users, and no default action for "a game is running" (it is the user's rule).
+- [ ] The quick switcher's smaller bugs, found by reading it (`src/player/src/bin/liascape-switcher/`), worst first:
+      - On a turned monitor (portrait) the blurred desktop behind it is sideways: a screencopy comes in the output's own
+        orientation and nothing turns it back (`wl.rs` `surface_enter` has the output's `transform`, `app.rs`
+        `blur_desktop` ignores it). See it first on a headless Sway with `output … transform 90`; KWin's own picture
+        comes upright.
+      - Its shortcut pressed while a pick is still starting does nothing: the faded-out switcher holds the lock until the
+        CLI answers (up to seconds when no app runs) and takes the signal as a second close (`main.rs` `single_instance`,
+        `app.rs` `close`). It should open again.
+      - Closed (Esc, the shortcut again) just before its list comes in, it can still flash up as it goes: `after_dispatch`
+        opens without asking whether it is closing.
+      - A search of only spaces is no search to the list but one to the rest: the header says "Library · N matches" over
+        the playlist, and the card moved to is forgotten when the space is deleted (`model.rs` `select`, `app.rs` `draw`).
+      - In the grid's Library tab, Ctrl+Tab and then Esc on a card the new playlist doesn't hold: the strip stands at the
+        old playlist's place in the new one, not at its start (`model.rs` `strip_sel`).
 
 ## liascape-player
 - [ ] For 0.1.0 if ordinary defaults show it too: auto-mute (on by default) may cost far more than it should while no other
