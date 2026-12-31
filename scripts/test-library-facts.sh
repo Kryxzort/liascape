@@ -26,7 +26,7 @@
 #     An item trashed before it has any index entry (it arrived after the background pass) comes back on Undo too.
 #  9. an index.json that isn't JSON (a syntax error, a top-level array): set aside whole as index.json.bad-<time> before a
 #     fresh index starts, never written over; the log and /health/features name the set-aside file. A scene-slot pick that a
-#     kept entry (8) or a set-aside file (9) names stays through the scene-files sweep.
+#     kept entry (8) or a set-aside file (9) names stays when a scene that names it too is reset.
 # 10. an index.json that can't be read for another reason than its content (an IO error): no write replaces it (a field-level
 #     write, the background pass, a trash of one of its items: refused, the item stays), the log and /health/features name it.
 # 11. a slow GET /library logs one line naming the step it spent its time in (LibraryTiming): an index file, one item's
@@ -194,8 +194,16 @@ lib() { api "$U/library"; }
 item() { lib | jq -c --arg k "$1" '[.[] | select(.videoPath | contains("/" + $k + "/") or endswith("/" + $k))][0]'; }
 tags() { item "$1" | jq -c '.tags'; }
 asks() { grep -c "steam-cm: GetDetails" "$LOG"; }
-# the scene-files sweep at serve start ran: $1, a pick folder nothing names, is gone (else the check after it proves nothing)
-swept() { for _ in $(seq 1 200); do [ -d "$SF/$1" ] || return 0; sleep 0.1; done; bad "the scene-files sweep never ran ($1 still there): proved nothing"; }
+# the scene 910000004 names the picks $1 and $2 (its entry written as another process would, under the index's lock) and is
+# reset, which deletes the copies nothing else names → which of the two are left
+pick() { mkdir -p "$SF/$1"; echo pic > "$SF/$1/p.png"; }
+reset4() {
+  local f=$LIB/local/index.json
+  flock "$f.lock" sh -c 'jq --arg a "$2/$3/p.png" --arg b "$2/$4/p.png" ".[\"910000004\"].sceneProps = {a: \$a, b: \$b}" "$1" > "$1.t" && mv "$1.t" "$1"' _ "$f" "$SF" "$1" "$2"
+  [ "$(idx local 910000004 '.sceneProps | length')" = 2 ] || bad "910000004 names no picks: proved nothing"
+  api -X POST "$U/library/scene-props" -d "$(jq -nc --arg p "$LIB/local/910000004" '{path: $p, reset: true}')" >/dev/null || bad "POST /library/scene-props reset"
+  local d; for d in "$1" "$2"; do [ -d "$SF/$d" ] && echo kept || echo deleted; done | paste -sd' '
+}
 idx() { jq -c --arg k "$2" ".[\$k]$3" "$LIB/$1/index.json"; }
 
 echo "== 1. Steam's tags, asked once"
@@ -288,12 +296,12 @@ stopbe
 echo "== 8. an index entry this build can't read"
 # ibad: an imported item whose entry has a field of the wrong type (an ISO date where addedAt holds Unix seconds), in a
 # shape no serializer writes (its spacing, a field this build doesn't know): its bytes must survive every write as they are
-# its scene-slot pick (a folder in scene-files) stays while the entry does: the sweep at serve start reads kept entries too
+# its scene-slot pick (a folder in scene-files) stays while the entry does: a release of the copy reads kept entries too
 SF=$XDG_DATA_HOME/liascape/scene-files
 BADRAW='{"title":"ibad",  "addedAt":"2026-01-01T00:00:00Z","futureField":[1, 2],"sceneProps":{"tex":"'"$SF"'/aaaaaaaaaaa1/p.png"}}'
-mkdir -p "$SF/aaaaaaaaaaa1" "$SF/aaaaaaaaaaa0"; : > "$SF/aaaaaaaaaaa1/p.png"; : > "$SF/aaaaaaaaaaa0/p.png"
+pick aaaaaaaaaaa1; pick aaaaaaaaaaa0
 BADRAW2='{"addedAt": true, "sceneProps": {"tex": "'"$SF"'/ccccccccccc1/p.png"}}'
-mkdir -p "$SF/ccccccccccc1"; : > "$SF/ccccccccccc1/p.png"
+pick ccccccccccc1
 mkdir -p "$LIB/imported/ibad" "$LIB/imported/ibad2"; vid "$LIB/imported/ibad/ibad.mp4" 320x180; vid "$LIB/imported/ibad2/ibad2.mp4" 320x180
 jq '.i720.volume = 55' "$LIB/imported/index.json" > "$T/i.json" && mv "$T/i.json" "$LIB/imported/index.json"
 python3 -I -c '
@@ -302,8 +310,7 @@ p, raw, raw2 = sys.argv[1], sys.argv[2], sys.argv[3]
 s = open(p).read(); i = s.index("{")
 open(p, "w").write(s[:i + 1] + "\n  \"ibad\": " + raw + ",\n  \"ibad2\": " + raw2 + "," + s[i + 1:])' "$LIB/imported/index.json" "$BADRAW" "$BADRAW2"
 start run8
-swept aaaaaaaaaaa0
-check "the pick a kept entry names stays through the sweep" "$([ -d "$SF/aaaaaaaaaaa1" ] && echo kept || echo deleted)" kept
+check "a scene reset: the pick a kept entry names too stays, the one only it named goes" "$(reset4 aaaaaaaaaaa1 aaaaaaaaaaa0)" "kept deleted"
 check "the other entries still read: i720's volume override" "$(item i720 | jq -c .volumeOverride)" 55
 check "…i4k's frame size" "$(item i4k | jq -c .resolution)" '"3840 x 2160"'
 api -X POST "$U/library/volume" -d "$(jq -nc --arg p "$(item i4k | jq -r .videoPath)" '{path: $p, intValue: 30}')" >/dev/null || bad "POST /library/volume"
@@ -320,11 +327,9 @@ api -X POST "$U/library/delete" -d "$(item ibad)" >/dev/null || bad "POST /libra
 check "a delete drops the kept entry" "$(jq -c 'has("ibad")' "$LIB/imported/index.json")" false
 api -X POST "$U/library/trash" -d "$(jq -nc --argjson i "$(item ibad2)" '{items: [$i]}')" >/dev/null || bad "POST /library/trash"
 check "a trash drops the kept entry" "$(jq -c 'has("ibad2")' "$LIB/imported/index.json")" false
-# a sweep meanwhile (a scene's reset runs one) keeps the pick its saved entry names, for the Undo
-mkdir -p "$SF/ccccccccccc0"; : > "$SF/ccccccccccc0/p.png"
-api -X POST "$U/library/scene-props" -d "$(jq -nc --arg p "$LIB/local/910000004" '{path: $p, reset: true}')" >/dev/null || bad "POST /library/scene-props reset"
-swept ccccccccccc0
-check "…a sweep while it's in the trash keeps its pick" "$([ -d "$SF/ccccccccccc1" ] && echo kept || echo deleted)" kept
+# a release meanwhile keeps the pick its saved entry names, for the Undo
+pick ccccccccccc0
+check "…a scene reset while it's in the trash: its pick stays" "$(reset4 ccccccccccc1 ccccccccccc0)" "kept deleted"
 # its Undo brings the item back with the kept entry byte for byte (the trash saved it as it was); trashed again after
 api -X POST "$U/library/undo" >/dev/null || bad "POST /library/undo"
 check "…Undo brings its folder back" "$([ -f "$LIB/imported/ibad2/ibad2.mp4" ] && echo back || echo gone)" back
@@ -364,11 +369,10 @@ done
 check "the write after it lands: i720's volume" "$(idx imported i720 .volume)" 45
 check "feature health names the set-aside files" "$(api "$U/health/features" | jq -c '[.features[] | select(.id == "library-index") | [.ok, (.reason // "" | contains("imported/index.json.bad-") and contains("local/index.json.bad-"))]][0]')" '[false,true]'
 stopbe
-# a pick only the set-aside file names stays through the next start's sweep: put back fixed, its entry needs it
-mkdir -p "$SF/bbbbbbbbbbb1" "$SF/bbbbbbbbbbb0"; : > "$SF/bbbbbbbbbbb1/p.png"; : > "$SF/bbbbbbbbbbb0/p.png"
+# a pick the set-aside file names stays when a scene that names it too is reset: put back fixed, its entry needs it
+pick bbbbbbbbbbb1; pick bbbbbbbbbbb0
 start run9b
-swept bbbbbbbbbbb0
-check "the pick a set-aside index names stays through the sweep" "$([ -d "$SF/bbbbbbbbbbb1" ] && echo kept || echo deleted)" kept
+check "the pick a set-aside index names stays" "$(reset4 bbbbbbbbbbb1 bbbbbbbbbbb0)" "kept deleted"
 stopbe
 
 echo "== 10. an index.json that can't be read"
@@ -476,7 +480,7 @@ cp -a "$A/$BOTH" "$B/$BOTH"
 OWN=920000010; mkdir -p "$T/mine/$OWN"; WE=$B; we_item $OWN video '["Anime"]' 320x180 arrival; cp -a "$B/$OWN/." "$T/mine/$OWN/"
 ln -s "$T/mine/$OWN" "$LIB/imported/mine"
 printf '{"mine":{"title":"mine","workshopId":"%s","sourceUrl":"import:%s","volume":12}}' $OWN "$T/mine/$OWN" > "$LIB/imported/index.json"
-PICK=$SF/ddddddddddd1; mkdir -p "$PICK" "$SF/ddddddddddd0"; : > "$PICK/p.png"; : > "$SF/ddddddddddd0/p.png"
+PICK=$SF/ddddddddddd1; pick ddddddddddd1
 jq -n --arg pick "$PICK/p.png" --arg s $S --arg v $V '
   def e(t): {title: t, tags: ["Video", "Everyone", "1920 x 1080", "Anime"], trailerCheckedAt: 4102444800};
   reduce ("920000003", "920000004", "920000005", "920000006", "920000007", "920000008", "920000011", "920000012", "920000013") as $k ({}; .[$k] = e("named-" + $k) + {workshopId: $k, volume: 33})
@@ -509,7 +513,6 @@ mkdir -p "$B/$HALF"; mv "$A/$HALF/project.json" "$B/$HALF/"; : > "$B/$HALF/v.mp4
 mv "$A/$GONE" "$T/gone"; mv "$T/steam-c" "$T/steam-c.away"
 SUM=$(steams)
 start run12b
-swept ddddddddddd0
 within 20 follows $V b:$V
 check "moved while the app was closed: the next start lists it again" "$(listed $V) $(item $V | jq -c '[.volumeOverride, .speedOverride, .isWhitelisted]')" '["My name"] [40,1.25,true]'
 check "…its link, a scene's and a preset's follow to the new library" "$(to $V) $(to $S) $(to $P)" "b:$V b:$S b:$P"

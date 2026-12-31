@@ -20,7 +20,9 @@
 #     files: a picture (or, where the scene takes one, a video) the user picks for a slot is copied into Liascape's own
 #     folder and saved as that card's tweak (a preset's image stays its default), sent to the player, replaced (the old
 #     copy deleted), reset; a file that can't load in a scene says why; a trashed card keeps its copy for its Undo;
-#     a saved entry, an index or a source's folder the sweep can't read deletes no copy.
+#     with a saved entry, an index or a source's folder that can't be read no copy is deleted. Only the copies a change takes
+#     out of its own item go, never one because nothing names it: a library, or one source of it, on a drive that isn't
+#     mounted, at a start and while another scene's slot is set and reset. No two items share a copy.
 #  3. the base trashed: its presets read "Needs its base scene" and the WebSocket says `library-synced`; Undo makes them
 #     playable again (playing them: the adapter IT § presets).
 # Runs in its own network namespace (`unshare -rnm` + `scripts/test-netns.sh`) with a temp HOME + XDG dirs and a private backend whose Steam servers
@@ -497,15 +499,15 @@ check "a video picked for a scene that takes one (general.supportsvideo) → 200
   "$st $(basename "$VF") $(cmp -s "$VF" "$PK/clip.mp4" && echo same) $(prop "$VB" newproperty '[.file.kind, (.accepts | join(","))]')" \
   '200 clip.mp4 same ["video","png,jpg,jpeg,gif,mp4,m4v,webm,mkv,mov"]'
 st=$(api -o "$T/body" -w '%{http_code}' -X POST "$U/library/trash" -d "$(jq -nc --argjson i "$(item "$VB")" '{items: [$i]}')")
-# a saved entry or an index the sweep can't read may name any pick: it deletes nothing until it can
+# a saved entry or an index that can't be read may name any pick: nothing is deleted while one can't
 META=$(find "$LIB/.trash" -name '*.meta.json' | head -1); cp "$META" "$T/meta.keep"; echo '{' > "$META"
 setp "$IB" custom "\"$PK/blue.png\"" >/dev/null; P3F=$(picked workshop 3354740764 custom)
-check "a trashed item's saved entry the sweep can't read: a pick replaced meanwhile deletes nothing" \
+check "a trashed item's saved entry that can't be read: a pick replaced meanwhile deletes nothing" \
   "$([ -n "$META" ] && echo meta) $([ -e "$VF" ] && echo kept || echo gone) $([ -e "$P2F" ] && echo kept || echo gone)" "meta kept kept"
 cat "$T/meta.keep" > "$META"
 NIX=$LIB/motionbgs/index.json; mkdir -p "${NIX%/*}"; [ -e "$NIX" ] && cp "$NIX" "$T/nix.keep"; echo '{' > "$NIX"
 setp "$IB" custom "\"$PK/blink.gif\"" >/dev/null; P4F=$(picked workshop 3354740764 custom)
-check "another source's index the sweep can't read: the same" \
+check "another source's index that can't be read: the same" \
   "$([ -e "$VF" ] && echo kept || echo gone) $([ -e "$P2F" ] && echo kept || echo gone) $([ -e "$P3F" ] && echo kept || echo gone)" "kept kept kept"
 rm "$NIX"; [ -e "$T/nix.keep" ] && mv "$T/nix.keep" "$NIX"
 # a source's folder the backend can't read at all (its index may name any pick; File.Exists says "none" for it): a folder
@@ -515,22 +517,24 @@ for d in /root /proc/1/fd; do ls "$d" >/dev/null 2>&1 || { UNR=$d; break; }; don
 if [ -n "$UNR" ]; then
   ln -s "$UNR" "$MB"
   code=$(setp "$IB" custom "\"$PK/blue.png\""); PN=$(picked workshop 3354740764 custom)
-  check "a source's index folder the sweep can't read: a pick replaced meanwhile deletes nothing" \
+  check "a source's index folder that can't be read: a pick replaced meanwhile deletes nothing" \
     "$code $([ -f "$PN" ] && [ "$PN" != "$P3F" ] && echo new) $([ -e "$P2F" ] && echo kept || echo gone) $([ -e "$P3F" ] && echo kept || echo gone)" "200 new kept kept"
   rm "$MB"
   # a folder on the index's way it can't enter (the source's own folder under one): Directory.Exists says "none" too
   ln -s "$UNR/liascape-unreachable" "$MB"
   code=$(setp "$IB" custom "\"$PK/blink.gif\""); PN2=$(picked workshop 3354740764 custom)
-  check "a source's folder under one the sweep can't enter: a pick replaced meanwhile deletes nothing" \
+  check "a source's folder under one that can't be entered: a pick replaced meanwhile deletes nothing" \
     "$code $([ -f "$PN2" ] && [ "$PN2" != "$PN" ] && echo new) $([ -e "$P2F" ] && echo kept || echo gone) $([ -e "$P3F" ] && echo kept || echo gone) $([ -e "$PN" ] && echo kept || echo gone)" "200 new kept kept kept"
   rm "$MB"
 else bad "no unreadable folder could be made here (proved nothing)"; fi
 mv "$T/mb.keep" "$MB"
+OWNP=$(picked workshop 3354740764 custom)
 resetp "$IB" custom >/dev/null
-check "…both readable again: the next sweep deletes every pick nothing names" "$(find "$SF" -type f) $([ -e "$P4F" ] && echo kept || echo gone)" "$VF gone"
+check "…both readable again: a reset deletes its own copy, and none of those left before" \
+  "$([ -f "$VF" ] && echo kept || echo gone) $([ -e "$OWNP" ] && echo kept || echo gone) $([ -e "$P3F" ] && echo kept || echo gone)" "kept gone kept"
 : > "$T/loudness-calls"; estimate "$IB"
 check "a trashed item keeps its pick (Undo brings the override back); reset of the other: its copy deleted, the map empty" \
-  "$st $([ -e "$VF" ] && echo kept) $([ -e "$P2F" ] && echo kept || echo gone) $(sp workshop 3354740764) $(sort -u "$T/loudness-calls")" \
+  "$st $([ -e "$VF" ] && echo kept) $([ -e "$OWNP" ] && echo kept || echo gone) $(sp workshop 3354740764) $(sort -u "$T/loudness-calls")" \
   "200 kept gone null $IB {}"
 check "…Undo: the trashed item's pick is its value again" \
   "$(api -X POST "$U/library/undo" | jq -c .ok) $(prop "$VB" newproperty '[.value, .file.missing]')" "true $(jq -nc --arg v "$VF" '[$v, false]')"
@@ -545,8 +549,81 @@ check "a preset's slots set to the scene's own defaults → 200, saved as they a
   "\"$OWNF\" 200 materials/skin.png 200 $T/elsewhere/out.png"
 : > "$T/loudness-calls"; estimate "$OWN"
 check "…the player's map: the scene's texture by its name, a full path the scene names never" "$(sort -u "$T/loudness-calls")" "$IB {\"skin\":\"materials/skin.png\",\"skin2\":\"\"}"
+state() { local f; for f in "$@"; do [ -e "$f" ] && echo kept || echo gone; done | paste -sd' '; }
+# no two items share a copy: one picked from Liascape's own folder in the file dialog is copied again
+setp "$IB" custom "\"$PK/blue.png\"" >/dev/null; S1F=$(picked workshop 3354740764 custom)
+st=$(setp "$F1" custom "\"$S1F\""); S2F=$(picked workshop 3583880694 custom)
+check "another item's copy picked for a preset's slot: a copy of its own" \
+  "$st $([ "$S1F" != "$S2F" ] && echo own || echo shared) $(cmp -s "$S1F" "$S2F" && echo same)" "200 own same"
+resetp "$F1" custom >/dev/null
+check "…its reset deletes that one, never the other item's" "$(state "$S1F" "$S2F") $(picked workshop 3354740764 custom)" "kept gone $S1F"
+# one item's two slots may name the same copy
+setp "$IB" customtabimage "\"$S1F\"" >/dev/null
+check "the item's own copy sent for its second slot: saved as it is" "$(picked workshop 3354740764 customtabimage)" "$S1F"
+resetp "$IB" custom >/dev/null
+check "…the first slot's reset keeps it, the second's deletes it" \
+  "$(state "$S1F") $(resetp "$IB" customtabimage) $(state "$S1F")" "kept 200 gone"
+# "Set per screen", another picture there, "Same everywhere", a reset, then its Undo: the older entry's pictures are there
+perscreen() { api -X POST "$U/library/per-screen" -d "$(jq -nc --arg p "$IB" --argjson on "$1" '{path: $p, on: $on}')" >/dev/null; }
+setp "$IB" custom "\"$PK/blue.png\"" >/dev/null; A1F=$(picked workshop 3354740764 custom)
+perscreen true
+api -X POST "$U/library/scene-props" -d "$(jq -nc --arg p "$IB" --arg v "$PK/blink.gif" '{path: $p, name: "custom", value: $v, place: "all"}')" >/dev/null
+A2F=$(jq -r '.["3354740764"].screens.all.sceneProps.custom // "none"' "$LIB/workshop/index.json")
+perscreen false; resetp "$IB" custom >/dev/null
+check "a wallpaper's pictures from before Same everywhere stay for its Undo, a reset after it too" \
+  "$([ "$A1F" != "$A2F" ] && basename "$A2F") $(state "$A1F" "$A2F") $(picked workshop 3354740764 custom)" "blink.gif kept kept none"
+check "…Undo: the older entry's pictures are its values again" \
+  "$(api -X POST "$U/library/undo" | jq -c .ok) $(state "$A1F" "$A2F") $(picked workshop 3354740764 custom)" "true kept kept $A1F"
+api -X POST "$U/library/scene-props" -d "$(jq -nc --arg p "$IB" '{path: $p, name: "custom", reset: true, place: "all"}')" >/dev/null
+check "…a reset on one screen deletes its picture alone" "$(state "$A1F" "$A2F") $(picked workshop 3354740764 custom)" "kept gone $A1F"
+resetp "$IB" custom >/dev/null
+check "…a reset on every screen deletes the other" "$(state "$A1F" "$A2F")" "gone gone"
+check "the restored item's pick is still there after all that" "$(state "$VF")" kept
 check "the picked files themselves are untouched" "$(ls "$PK" | tr '\n' ' ')" "blink.gif blue.png clip.mp4 folder.png notes.png pic.webp "
 stopbe
+# the library on a drive that isn't mounted: each start is judged alone, the pick put back in between (the old way of
+# deleting what no index names took it at each)
+cp -a "$(dirname "$VF")" "$T/pick.keep"
+putback() { [ -e "$VF" ] || cp -a "$T/pick.keep" "$(dirname "$VF")"; }
+start3() { startbe; for _ in $(seq 1 30); do [ -e "$VF" ] || break; sleep 0.1; done; }   # serve's start-up passes had 3 s
+mv "$LIB" "$T/lib.drive"; mkdir "$LIB"   # the mount point, empty
+start3; stopbe
+check "started with the library's drive away: the pick stays" "$(state "$VF")" kept
+putback
+WE2=$T/we-synced/431960; mk_base "$WE2/900000098" "From Steam"
+jqset "$SETTINGS" '.WorkshopFolder = $w | .AutoAddWeWallpapersToLibrary = true' --arg w "$WE2"
+startbe
+for _ in $(seq 1 100); do jq -e 'has("900000098")' "$LIB/local/index.json" >/dev/null 2>&1 && break; sleep 0.1; done
+stopbe; putback
+check "…the auto-import writes an index into the empty folder" "$(jq -c keys "$LIB/local/index.json")" '["900000098"]'
+start3; stopbe
+check "…and the next start keeps the pick just the same" "$(state "$VF")" kept
+putback
+jqset "$SETTINGS" '.WorkshopFolder = $w | .AutoAddWeWallpapersToLibrary = false' --arg w "$WE"
+mv "$LIB" "$T/lib.mountpoint"; mv "$T/lib.drive" "$LIB"
+# one source alone on such a drive (the pick's), while an item of another source names a pick of its own
+SC2=$LIB/imported/slots; mk_base "$SC2" "Slots"
+cp "$IB/project.json" "$SC2/project.json"; idx imported '.slots = {title: "Slots", isScene: true}'
+startbe
+setp "$SC2" custom "\"$PK/blue.png\"" >/dev/null; O1F=$(picked imported slots custom)
+stopbe
+mv "$LIB/workshop" "$T/workshop.drive"; mkdir "$LIB/workshop"
+start3
+check "one source's drive away, another source names a pick: a start keeps both" "$(state "$VF" "$O1F")" "kept kept"
+putback
+st=$(setp "$SC2" custom "\"$PK/blink.gif\""); O2F=$(picked imported slots custom)
+check "…a new pick for the other source's scene deletes the copy it replaces alone" "$st $(state "$VF" "$O1F" "$O2F")" "200 kept gone kept"
+putback
+st=$(resetp "$SC2" custom)
+check "…its reset, the only pick any index names: its copy alone" "$st $(state "$VF" "$O2F")" "200 kept gone"
+putback; stopbe
+mv "$LIB/workshop" "$T/workshop.mountpoint"; mv "$T/workshop.drive" "$LIB/workshop"
+startbe
+check "…mounted again: the item's pick is its value still" "$(prop "$VB" newproperty '[.value, .file.missing]')" "$(jq -nc --arg v "$VF" '[$v, false]')"
+resetp "$VB" newproperty >/dev/null
+check "…and its reset deletes it" "$(state "$VF")" gone
+stopbe
+rm -r "$SC2"; idx imported 'del(.slots)'
 
 # ---- 3. the base trashed (no player: the library's side) ----------------------------------------------------------------
 echo "== 3. the base trashed: its presets need it again (the WS tells the Library); Undo makes them playable"
@@ -596,6 +673,17 @@ check "undo → the base is back, both presets playable again" \
 for _ in $(seq 1 30); do [ "$(synced)" -gt "$w1" ] && break; sleep 0.1; done
 check "…the WS says library-synced again" "$([ "$(synced)" -gt "$w1" ] && echo seen || echo none)" seen
 kill "$WSP" 2>/dev/null
+stopbe
+
+echo "== clear library: the pictures picked for its scenes go, a trashed item's and one nobody took out stay"
+startbe
+setp "$VB" newproperty "\"$PK/clip.mp4\"" >/dev/null; TRF=$(picked workshop 2388299037 newproperty)
+api -o /dev/null -X POST "$U/library/trash" -d "$(jq -nc --argjson i "$(item "$VB")" '{items: [$i]}')"
+setp "$IB" custom "\"$PK/blue.png\"" >/dev/null; CLF=$(picked workshop 3354740764 custom)
+st="$(state "$TRF" "$CLF" "$P3F") $(api -o /dev/null -w '%{http_code}' -X POST "$U/library/clear" -d '{}')"
+check "clear library: the copy its scene named goes, no other" "$st $(state "$TRF" "$CLF" "$P3F")" "kept kept kept 200 kept gone kept"
+check "…Undo of the delete before it: the trashed item's pick is its value again" \
+  "$(api -X POST "$U/library/undo" | jq -c .ok) $(prop "$VB" newproperty '[.value, .file.missing]')" "true $(jq -nc --arg v "$TRF" '[$v, false]')"
 stopbe
 
 echo "RESULT pass=$PASS fail=$FAIL"

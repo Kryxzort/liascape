@@ -1822,7 +1822,7 @@ public static class LiascapePlayerSelfTest
         Console.WriteLine($"scene properties corpus: {scenes} project.json, {n} properties, {conds} conditions — all parsed");
     }
 
-    // ---- a file the user picks for a scene's picture slot (SceneFiles: the store, its checks, its sweep; SceneProperties'
+    // ---- a file the user picks for a scene's picture slot (SceneFiles: the store, its checks, its release; SceneProperties'
     // scenetexture values) -------------------------------------------------------------------------------------------------
     private static void SceneFileAssertions(List<string> fails)
     {
@@ -1948,18 +1948,23 @@ public static class LiascapePlayerSelfTest
             if (ownRow.GetProperty("kind").GetString() != "scene" || ownRow.GetProperty("path").ValueKind != JsonValueKind.Null)
                 fails.Add($"Describe's scene-own texture: {ownRow}");
 
-            // the sweep keeps what an item names and deletes the rest; a link in the store is never followed
+            // a release deletes the copies it is given, unless something names them still or that can't be told; a copy it
+            // isn't given stays though nothing names it, and a link in the store is never followed
             var outLink = Path.Combine(store, "outlink00000");
             Directory.CreateSymbolicLink(outLink, picks);
-            int swept = SceneFiles.SweepRoot(store, new HashSet<string> { tint });
-            var left = Directory.GetFileSystemEntries(store).Select(Path.GetFileName).OrderBy(x => x, StringComparer.Ordinal);
-            var wantLeft = new[] { Path.GetFileName(tintDir), "loose.png", "outlink00000" }.OrderBy(x => x, StringComparer.Ordinal);
-            if (!left.SequenceEqual(wantLeft) || !File.Exists(P("tint.png")) || !File.Exists(tint))
-                fails.Add($"SweepRoot left {string.Join(",", left)} (swept {swept}), want {string.Join(",", wantLeft)} and the picked files untouched");
+            string gone = SceneFiles.Take(P("tint.png"), false).Path!, unused = SceneFiles.Take(P("tint.png"), false).Path!;
+            var before = Directory.GetFileSystemEntries(store).ToHashSet();
+            int none = SceneFiles.Release([gone, tint], () => null) + SceneFiles.Release([], () => []);
+            if (none != 0 || !before.SetEquals(Directory.GetFileSystemEntries(store)))
+                fails.Add("Release deleted a copy while who names it couldn't be told, or one it wasn't given");
+            int released = SceneFiles.Release([gone, tint, P("tint.png"), Path.Combine(outLink, "tint.png"), Path.Combine(store, "loose.png")], () => [tint]);
+            before.Remove(Path.GetDirectoryName(gone)!);
+            if (released != 1 || !before.SetEquals(Directory.GetFileSystemEntries(store)) || !File.Exists(tint) || !File.Exists(unused) || !File.Exists(P("tint.png")))
+                fails.Add($"Release([gone, tint, …]) with tint still named deleted {released}, left {string.Join(",", Directory.GetFileSystemEntries(store).Select(Path.GetFileName))}: want only gone's folder deleted");
 
-            // a trash or its Undo landing while the sweep reads keeps the pick: each moves the item's override in two
+            // a trash or its Undo landing while a release reads keeps the pick: each moves the item's override in two
             // steps (LibraryService.Trash: the trash's saved entry, then out of the index; RestoreBatch: back in the
-            // index, then the batch deleted), either step after any of the sweep's reads
+            // index, then the batch deleted), either step after any of the release's reads
             foreach (var undo in new[] { false, true })
                 for (int a = 0; a <= 3; a++)
                     for (int b = a; b <= 3; b++)
@@ -1977,9 +1982,9 @@ public static class LiascapePlayerSelfTest
                         if (a == 0) { if (undo) inIndex = true; else inTrash = true; }
                         if (b == 0) { if (undo) inTrash = false; else inIndex = false; }
                         if (SceneFiles.Referenced(() => (0L, 0L), Index, Trash)?.Contains(tint) != true)
-                            fails.Add($"the sweep loses a pick when {(undo ? "an Undo" : "a trash")} lands after its read {a} (first step) and {b} (second)");
+                            fails.Add($"a release loses a pick when {(undo ? "an Undo" : "a trash")} lands after its read {a} (first step) and {b} (second)");
                     }
-            // more moves than that (an Undo, then a trash again, between the reads) can hide it from every read: a sweep
+            // more moves than that (an Undo, then a trash again, between the reads) can hide it from every read: a release
             // any trash or Undo overlapped deletes nothing (LibraryService.Moves), nor one that starts during one
             {
                 bool inIndex = false, inTrash = true;
@@ -1994,13 +1999,13 @@ public static class LiascapePlayerSelfTest
                 IEnumerable<string> Index() { var r = inIndex ? new[] { tint } : []; Moved(); return r; }
                 IEnumerable<string> Trash() { var r = inTrash ? new[] { tint } : []; Moved(); return r; }
                 if (SceneFiles.Referenced(() => (started, done), Index, Trash) is { } kept && !kept.Contains(tint))
-                    fails.Add("the sweep loses a pick when an Undo and then a trash again land between its reads");
+                    fails.Add("a release loses a pick when an Undo and then a trash again land between its reads");
                 if (SceneFiles.Referenced(() => (1L, 0L), () => [], () => []) != null)
-                    fails.Add("a sweep that starts while a trash or an Undo runs must delete nothing");
+                    fails.Add("a release that starts while a trash or an Undo runs must delete nothing");
                 IEnumerable<string> Unreadable() => throw new IOException("can't read");
                 if (SceneFiles.Referenced(() => (0L, 0L), () => [], Unreadable) != null
                     || SceneFiles.Referenced(() => (0L, 0L), Unreadable, () => []) != null)
-                    fails.Add("a sweep that can't read an index or the trash must delete nothing");
+                    fails.Add("a release that can't read an index or the trash must delete nothing");
             }
         }
         catch (Exception e) { fails.Add($"scene file assertions threw {e.GetType().Name}: {e.Message}"); }

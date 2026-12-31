@@ -270,7 +270,7 @@ public static class LibraryStore
     // LoadIndex for a reader that must not take an index it can't read for an empty one (none yet is empty): it throws.
     // File.Exists (AtomicFile.ReadJson's "none yet") and Directory.Exists also answer false for what sits behind a folder
     // they can't enter: the index is absent only when the nearest folder on its way that can be seen lists no next step.
-    // Guard: scripts/test-presets.sh § 2 picked files (a source's index folder the sweep can't read, a source's folder
+    // Guard: scripts/test-presets.sh § 2 picked files (a source's index folder that can't be read, a source's folder
     // under one it can't enter)
     // Entry by entry: one entry this build can't read (a field of the wrong type) is left out of the answer and kept as its
     // raw JSON, which SaveIndex writes back byte for byte; it never takes the whole index down with it.
@@ -371,7 +371,7 @@ public static class LibraryStore
         return list;
     }
 
-    // The set-aside files' full paths, for a reader that must see every one (SceneFiles' sweep keeps the picks they name):
+    // The set-aside files' full paths, for a reader that must see every one (SceneFiles.Release keeps the picks they name):
     // a source folder that isn't there has none; one it can't list throws.
     public static List<string> SetAsideIndexPaths()
     {

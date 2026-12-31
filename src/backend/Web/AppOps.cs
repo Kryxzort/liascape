@@ -247,32 +247,45 @@ public static class AppOps
     public static string? SetSceneProp(ServerHost.ScenePropReq r)
     {
         if (!IsSceneItem(r.Path)) return "not a scene item folder";
+        string? Save() =>
+            r.Name == null ? r.Reset ? LibraryService.SaveSceneProp(r.Path, null, null, r.Place) : "name (or reset) required"
+            : r.Reset ? LibraryService.SaveSceneProp(r.Path, r.Name, null, r.Place)
+            : r.Value is not { } v || v.ValueKind == System.Text.Json.JsonValueKind.Undefined ? "value required (or reset: true)"
+            : SceneProperties.Find(r.Path, r.Name) is { Type: "scenetexture" } tex ? SetSceneFile(r.Path, tex, v, r.Place)
+            : LibraryService.SaveSceneProp(r.Path, r.Name, v, r.Place);
         string? err;
-        if (r.Name == null) err = r.Reset ? LibraryService.SaveSceneProp(r.Path, null, null, r.Place) : "name (or reset) required";
-        else if (r.Reset) err = LibraryService.SaveSceneProp(r.Path, r.Name, null, r.Place);
-        else if (r.Value is not { } v || v.ValueKind == System.Text.Json.JsonValueKind.Undefined) err = "value required (or reset: true)";
-        else if (SceneProperties.Find(r.Path, r.Name) is { Type: "scenetexture" } tex) err = SetSceneFile(r.Path, tex, v, r.Place);
-        else err = LibraryService.SaveSceneProp(r.Path, r.Name, v, r.Place);
-        // a picture slot's new pick or reset (or a reset of every property) may leave a pick no item names any more
-        if (err == null && (r.Name == null || SceneProperties.Find(r.Path, r.Name) is { Type: "scenetexture" })) SceneFiles.Sweep();
+        List<string> taken = [];
+        // a picture slot picked again or reset, or a reset of every property: the copies it takes out of the entry go too. The
+        // entry is read again for that: a save that wasn't written, or a library that is away by then, took none out
+        if (r.Name == null || SceneProperties.Find(r.Path, r.Name) is { Type: "scenetexture" })
+            lock (SceneFiles.Gate)
+            {
+                var had = SceneFiles.Named(LibraryStore.GetMeta(r.Path), r.Name, r.Place);
+                err = Save();
+                if (err == null && LibraryStore.GetMeta(r.Path) is { } now) taken = had.Except(SceneFiles.Named(now)).ToList();
+            }
+        else err = Save();
         if (err == null)
         {
             // re-planned (its loudness configuration), then live
             PlayerHelper.ApplyScenePropsLive(r.Path, place: r.Place);
+            SceneFiles.Release(taken);
         }
         return err;
     }
 
     // A picture slot's value: a path the user picked (anywhere on the PC) is copied into Liascape's own folder first
     // (`SceneFiles.Take`: why it can't go in the slot otherwise) and that copy is saved; "", the slot's default (the scene's
-    // own too, under a preset's) or a copy already there are saved as they are. Under `SceneFiles.Gate`, so a sweep never takes the copy before its save.
+    // own too, under a preset's) or a copy this item has already are saved as they are; another item's copy, picked in the
+    // file dialog, is copied again: no two items share one. Under `SceneFiles.Gate`.
     // Guard: scripts/test-presets.sh § 2 picked files
     private static string? SetSceneFile(string path, SceneProp p, System.Text.Json.JsonElement v, string? place)
     {
         lock (SceneFiles.Gate)
         {
             if (v.ValueKind != System.Text.Json.JsonValueKind.String || v.GetString() is not { } picked || picked.Length == 0
-                || SceneFiles.IsStored(picked) || SceneProperties.SameValue(p, System.Text.Json.Nodes.JsonValue.Create(picked), p.Default)
+                || (SceneFiles.IsStored(picked) && SceneFiles.Named(LibraryStore.GetMeta(path)).Contains(picked))
+                || SceneProperties.SameValue(p, System.Text.Json.Nodes.JsonValue.Create(picked), p.Default)
                 || SceneProperties.SameValue(p, System.Text.Json.Nodes.JsonValue.Create(picked), p.SceneDefault))
                 return LibraryService.SaveSceneProp(path, p.Name, v, place);
             var (copy, why) = SceneFiles.Take(picked, p.TakesVideo);
@@ -300,7 +313,7 @@ public static class AppOps
     public static ServerHost.PerScreenAnswer? SetPerScreen(string path, bool on)
     {
         bool lost = false;
-        lock (SceneFiles.Gate) // a picked picture of a value thrown away stays for the Undo: no sweep between the two
+        lock (SceneFiles.Gate) // a picked picture of a value thrown away stays for the Undo: no release between the two
         lock (_undoLock)
         {
             if (!LibraryService.SetPerScreen(path, on, out var was)) return null;
@@ -332,7 +345,7 @@ public static class AppOps
             (nameof(LibraryItem.Screens), LibraryService.OnScreens(m)));
     }
 
-    // the scene properties an Undo may bring back: the pictures they name stay (SceneFiles.Sweep)
+    // the scene properties an Undo may bring back: the pictures they name stay (SceneFiles.Release)
     internal static List<System.Text.Json.JsonElement> UndoSceneProps()
     {
         lock (_undoLock)
@@ -1140,7 +1153,11 @@ public static class AppOps
         var had = LibraryService.LoadAll();
         var known = had.Select(i => i.VideoPath).ToList();
         var forgotten = FolderImportOps.Forget(had);
+        // the pictures picked for its scenes go too; a source that is only linked here keeps its index, where it is
+        var picked = LibraryStore.Sources.Where(s => !LibraryService.IsSymlink(LibraryStore.SourceDir(s)))
+            .ToDictionary(s => s, s => LibraryStore.LoadIndex(s).Values.SelectMany(m => SceneFiles.Named(m)).ToList());
         var cleared = LibraryService.DeleteAll(); // a source that is away (a drive) loses nothing
+        SceneFiles.Release(picked.Where(p => cleared.Contains(p.Key)).SelectMany(p => p.Value));
         FolderImportOps.Remember(forgotten);
         ClipStore.ForgetUnder(LibraryStore.Root);
         // …and what the bars and rotations name that the library didn't list (a link whose target is away). What couldn't be

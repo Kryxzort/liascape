@@ -72,15 +72,17 @@ Root `~/.local/share/liascape/library/<source>/<key>/` — every item is its own
   own: estimated on the base's folder with that merged map, stored under the preset's path (`SceneLoudnessPlanner.Estimate`).
   Guard: `scripts/test-presets.sh` § 2.
 - A `scenetexture` the user picks (`POST /library/scene-props` with the file's full path; `AppOps.SetSceneFile`) is
-  copied first into `<data>/scene-files/<pick id>/<its name>` (`src/backend/Helpers/SceneFiles.cs` `Take`: a PNG, JPEG
-  or GIF by its header and extension, ≤ 64 MiB; also an MP4 / M4V / WebM / MKV / MOV video when the scene's
+  copied into `<data>/scene-files/<pick id>/<its name>` (`src/backend/Helpers/SceneFiles.cs` `Take`: a PNG, JPEG
+  or GIF by its header and extension, ≤ 64 MiB; also a video (`VideoExtensions`) when the scene's
   `general.supportsvideo` is true, `SceneProp.TakesVideo`; the copy checked again), and the override names the copy,
-  never the user's file: `Coerce` takes only `""`, the default or a path `SceneFiles.IsStored` accepts. A pick folder
-  no index entry's (one kept as it is too, and a set-aside `index.json.bad-*` by its id) or trash `.meta.json`'s override names is deleted (`SceneFiles.Sweep`: after every scenetexture save
-  and reset, and at `serve` start; it reads the indexes, the trash, then the indexes again, so keep `Trash` writing its
-  entry before the index drops it and `RestoreBatch` deleting a saved entry only once the index has it back, and deletes nothing when a trash or an
-  Undo overlapped its reads: `LibraryService.Moves`); a copy and its save, and a sweep, hold `SceneFiles.Gate`. `file` / `directory` are web wallpapers'
-  (a scene never reads them): listed as unsupported, with that reason. Why: `docs/decisions.md` § "Copy a picked scene
+  never the user's file: `Coerce` takes only `""`, the default or a path `SceneFiles.IsStored` accepts. A copy goes
+  only with the change that takes that pick out of its entry (`SceneFiles.Release`: a new pick, a reset, "Clear library"),
+  never because no index names it (an unmounted library reads as empty), and not while an index entry (a kept
+  one too, a set-aside `index.json.bad-*` by its id) or trash `.meta.json` names it: it reads the indexes, the trash, the
+  indexes again, so `Trash` writes its entry before the index drops it, `RestoreBatch` deletes it once the index has it
+  back; a trash or Undo meanwhile (`LibraryService.Moves`) keeps all. No two items share a copy. All hold
+  `SceneFiles.Gate`. `file` / `directory` are web wallpapers'
+  (a scene never reads them): listed as unsupported. Why: `docs/decisions.md` § "Copy a picked scene
   file into Liascape's own folder". Guard: player-selftest `SceneFileAssertions`, `scripts/test-presets.sh` § 2 picked
   files.
 

@@ -10,8 +10,8 @@ namespace Liascape.Helpers;
 // Liascape's own copies: `scene-files/<pick id>/<the file's own name>` in the data dir. A copy because the sidebar's preview
 // (/media, /still) serves only under the data dir, the item keeps its picture when the original is moved or deleted, and
 // the path the core reads is a file Liascape made and checked. The name keeps its extension: the core picks its decoder
-// by it (RenderContext.cpp `imageFileFormat`, `isVideoFile`). A pick folder no item's override names any more is deleted
-// (`Sweep`). .claude/rules/backend/library.md § Scene properties.
+// by it (RenderContext.cpp `imageFileFormat`, `isVideoFile`). A copy goes with the save that takes it out of its item's
+// entry (`Release`), never because no index names it. .claude/rules/backend/library.md § Scene properties.
 public static class SceneFiles
 {
     // what a pick may be: what the core loads into a slot AND the header check (`ApiSecurity.HeadIsMedia`) can tell apart —
@@ -23,8 +23,8 @@ public static class SceneFiles
     public const long MaxPictureBytes = 64L << 20;
     public const long MaxVideoBytes = 4L * 1000 * 1000 * 1000;
 
-    // a pick and the save of its override, or a sweep: one at a time, so a sweep never deletes a pick between its copy and
-    // the save that names it
+    // a pick's copy and the save of its override, or a release: one at a time, so a release never reads the indexes between
+    // the two
     public static readonly object Gate = new();
 
     internal static string? TestRoot; // player-selftest's own folder: never the user's data dir
@@ -102,36 +102,46 @@ public static class SceneFiles
         return ok ? name : "picked." + ext;
     }
 
-    // Deletes every pick folder that no library item names in its overrides (the index of each source, its entries kept
-    // as they are too, and an index set aside because it wasn't JSON) or in a trashed item's saved entry (its Undo brings
-    // the override back); nothing while a trash or an Undo runs, or while one of those
-    // can't be read (`Referenced`: the next sweep goes ahead). Under `Gate`; quick: a pick is a handful of files.
-    // Guard: scripts/test-presets.sh § 2 picked files
-    public static int Sweep()
+    // Deletes the copies among `taken`, the values a change by the user took out of an item's entry (its slot picked again or
+    // reset, "Reset all", "Clear library"), once that change is written: only those, and none that an index (its entries kept
+    // as they are too, and an index set aside because it wasn't JSON) or a trashed item's saved entry (its Undo brings it back)
+    // still names; nothing while a trash or an Undo runs, or while one of those can't be read (`Referenced`). A copy nobody
+    // took out stays, however unused it looks: a library, or one source of it, on a drive that isn't mounted reads as empty,
+    // and the copy may be the user's only one. So one that a crash left between its copy and its save stays for good, and so
+    // does the pick of an entry that leaves its index another way. Guard: scripts/test-presets.sh § 2 picked files,
+    // player-selftest SceneFileAssertions
+    public static int Release(IEnumerable<string> taken)
     {
-        lock (Gate)
-        {
-            if (!Directory.Exists(Root)) return 0;
-            return Referenced(() => LibraryService.Moves, InIndexes, InTrash) is { } keep ? SweepRoot(Root, keep) : 0;
-        }
+        lock (Gate) return Release(taken, () => Referenced(() => LibraryService.Moves, InIndexes, InTrash));
     }
 
-    internal static int SweepRoot(string root, IReadOnlySet<string> keep)
+    internal static int Release(IEnumerable<string> taken, Func<HashSet<string>?> named)
     {
+        // IsStored: a folder of the store itself (`Take`), never one behind a link
+        var dirs = taken.Where(IsStored).Select(p => Path.GetDirectoryName(p)!).Distinct().ToList();
+        if (dirs.Count == 0 || named() is not { } keep) return 0;
         int n = 0;
-        string prefix = root.TrimEnd('/') + "/";
-        foreach (var dir in SafeDirs(root))
-        {
-            if (keep.Any(k => k.StartsWith(dir.TrimEnd('/') + "/", StringComparison.Ordinal))) continue;
-            // a folder in the store is one of ours (`Take`), never a link out of it
-            if (!dir.StartsWith(prefix, StringComparison.Ordinal) || new DirectoryInfo(dir).LinkTarget != null) continue;
+        foreach (var dir in dirs.Where(d => !keep.Any(k => k.StartsWith(d + "/", StringComparison.Ordinal))))
             try { Directory.Delete(dir, recursive: true); n++; } catch { }
-        }
         return n;
     }
 
-    // The picks the library names, or null when a trash or an Undo (`LibraryService.Moves`) ran during the reads: the
-    // sweep then deletes nothing. A trash or its Undo moves an item's override between the indexes and the trash in two
+    // the copies an item's entry names, in its own values and each screen's; with a `name` or a `place` only that slot's, only
+    // that screen's: what a save of them can take out (LibraryService.SaveSceneProp)
+    public static HashSet<string> Named(LibMeta? m, string? name = null, string? place = null)
+    {
+        var picks = new HashSet<string>(StringComparer.Ordinal);
+        void Add(Dictionary<string, JsonElement>? props)
+        {
+            if (props != null) foreach (var (n, v) in props) if (name == null || n == name) Strings(v, Root.TrimEnd('/') + "/", picks);
+        }
+        if (place == null) Add(m?.SceneProps);
+        if (m?.Screens is { } screens) foreach (var (p, v) in screens) if (place == null || p == place) Add(v.SceneProps);
+        return picks;
+    }
+
+    // The picks the library names, or null when a trash or an Undo (`LibraryService.Moves`) ran during the reads:
+    // `Release` then deletes nothing. A trash or its Undo moves an item's override between the indexes and the trash in two
     // steps (`LibraryService.Trash`: the trash's saved entry written, then, its folder moved, the index entry dropped;
     // `RestoreBatch`: the index entry back, then its saved entry deleted), so it is in one of them at every moment, but one
     // read of each can miss it when a move lands between the two. Read the indexes, the trash, then the indexes again
@@ -163,9 +173,7 @@ public static class SceneFiles
         foreach (var source in LibraryStore.Sources)
         {
             var idx = LibraryStore.ReadIndex(source);
-            foreach (var meta in idx.Values)
-                foreach (var props in meta.Screens?.Values.Select(v => v.SceneProps).Append(meta.SceneProps) ?? [meta.SceneProps])
-                    if (props != null) foreach (var v in props.Values) Strings(v, prefix, keep);
+            foreach (var meta in idx.Values) keep.UnionWith(Named(meta));
             // an entry kept as it is (LibraryStore.ReadIndex) still names its picks: read back by a later build, it needs them
             if (idx is LibIndex li)
                 foreach (var u in li.Unread.Values)

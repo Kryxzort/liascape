@@ -145,11 +145,11 @@ on disk, and the player shows either. The `.still` part keeps it apart from the 
 `scripts/test-item-actions.sh` § import, scraper-selftest "download: a still, as the library lists it".
 
 ### Copy a picked scene file into Liascape's own folder — 2026-11-30
-A `scenetexture` pick (the sidebar's Browse; it replaced leaving file properties uneditable) is copied into
-`scene-files/` and the override names the copy, not the user's file: `/media` previews only Liascape's folders, the
-picture survives its original moving, and the core only reads a file Liascape checked. `file` / `directory` (web
-wallpapers' only) and `usershortcut` (a Windows app) stay listed with a reason. `.claude/rules/backend/library.md`
-§ Scene properties.
+A `scenetexture` pick is copied into `scene-files/` and the override names the copy: `/media` previews only Liascape's
+folders, the picture survives its original moving, the core reads only checked files. Only the change that
+takes a copy out of its item deletes it: an unmounted library names nothing. `file` /
+`directory` (web wallpapers' only) and `usershortcut` (a Windows app) stay listed, with why.
+`.claude/rules/backend/library.md` § Scene properties.
 
 ### Play a preset as its own item over its base scene's folder — 2026-11-20
 Copying the scene into each preset costs hundreds of MB each, goes stale when the base updates and fights the overrides.

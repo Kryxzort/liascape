@@ -1161,7 +1161,7 @@ public static class LibraryService
     // ---------- trash / delete / restore ----------
     public static string TrashPath => Path.Combine(LibraryStore.Root, ".trash");
 
-    // the trashes and Undos started and finished in this process (SceneFiles.Sweep deletes nothing while one runs)
+    // the trashes and Undos started and finished in this process (SceneFiles.Release deletes nothing while one runs)
     private static long _movesStarted, _movesDone;
     public static (long Started, long Done) Moves =>
         (System.Threading.Interlocked.Read(ref _movesStarted), System.Threading.Interlocked.Read(ref _movesDone));
