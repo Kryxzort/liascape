@@ -31,7 +31,8 @@ function fmtNum(p: SceneProp, v: unknown) {
   const n = Number(v);
   if (!Number.isFinite(n)) return "";
   if (!p.fraction) return String(Math.round(n));
-  return n.toFixed(Math.min(4, p.precision ?? 2)).replace(/\.?0+$/, "") || "0";
+  const s = n.toFixed(Math.min(4, p.precision ?? 2));
+  return s.includes(".") ? s.replace(/\.?0+$/, "") : s; // the zeros after the point, never a whole number's own. Guard: probe-sidebar lib:propsNum
 }
 
 // what the header counts: the rows the user sees (a group's heading and a label aren't properties; a condition-hidden one

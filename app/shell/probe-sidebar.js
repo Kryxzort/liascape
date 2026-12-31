@@ -102,6 +102,7 @@
 //   lib:propsNotSaved    s1's clock changed and the save refused: the error modal says why and the checkbox is back on what holds.
 //                        Its bars slider moved twice, the first save refused while the second is on its way: the second stays and is saved;
 //                        Reset all refused after the slider moved on: that value stays too
+//   lib:propsNum         a slider's number beside it: whole ones whole (100, not 1), a fraction without its trailing zeros
 //   lib:propsStale       s1's Scene properties: an answer older than the newest shown is dropped (the first change's answer held
 //                        until the second's has landed: the checkbox keeps the second's value, the count and the saved file agree)
 //   lib:propsColor       s1's colour picker keeps the colour being dragged while its save is under way (never white)
@@ -2020,9 +2021,9 @@ app.whenReady().then(async () => {
     const S2_PROPS = { look: { order: 0, text: "Look", type: "group" }, speed: { order: 1, text: "Spin speed", type: "slider", value: 2, min: 0, max: 10, fraction: false },
       about: { order: 2, text: "Tuned for dark themes" }, show: { order: 3, text: "Show rings", type: "bool", value: false },
       rings: { order: 4, text: "Rings", type: "slider", value: 3, min: 1, max: 8, fraction: false, condition: "show.value" } };
-    const withS2Props = async (fn) => {
+    const withS2Props = async (fn, props = S2_PROPS) => {
       const pj = path.join(SC[1], "project.json"), pj0 = fs.readFileSync(pj, "utf8");
-      const j = JSON.parse(pj0); j.general = { ...(j.general || {}), properties: S2_PROPS };
+      const j = JSON.parse(pj0); j.general = { ...(j.general || {}), properties: props };
       fs.writeFileSync(pj + ".pb", JSON.stringify(j)); fs.renameSync(pj + ".pb", pj);
       try { return await fn(); } finally { fs.writeFileSync(pj + ".pb", pj0); fs.renameSync(pj + ".pb", pj); }
     };
@@ -2370,6 +2371,23 @@ app.whenReady().then(async () => {
       } finally { await post("/library/scene-props", { path: SC[0], reset: true }).catch(() => {}); await loadUi(); }
       return v;
     });
+
+    // lib:propsNum — the number beside a scene's slider is its value: whole numbers of a slider with no decimals (precision 0,
+    // the author's `fraction` left on or out) keep their zeros, a fraction loses only the ones after its point
+    const NUMS = { size: { value: 100, precision: 0, fraction: true }, count: { value: 20, precision: 0 }, zero: { value: 0, precision: 0 }, width: { value: 30 },
+      half: { value: 2.5, precision: 3, fraction: true, step: 0.5 }, whole: { value: 40, fraction: false } };
+    await cell("lib:propsNum", async () => withS2Props(async () => {
+      const v = [], J = JSON.stringify;
+      try {
+        await page(`localStorage.removeItem("${FOLD_KEY}");`); await loadUi();
+        await page(`await m.closeAll(); await m.openSide("s2");`);
+        await waitProps("s2"); await sleep(300);
+        const got = await page(`return Object.fromEntries([...m.side().querySelectorAll("[data-scene-prop]")].map((r) => [r.dataset.sceneProp, [r.querySelector(".sp-num")?.textContent, r.querySelector("input[type=range]")?.value]]));`);
+        console.log(`        shown, slider: ${J(got)}`);
+        for (const [k, p] of Object.entries(NUMS)) if (J(got[k]) !== J([String(p.value), String(p.value)])) v.push(`${k} (${J(p)}): shown ${got[k]?.[0]}, the slider at ${got[k]?.[1]}, want ${p.value}`);
+      } finally { await loadUi(); }
+      return v;
+    }, Object.fromEntries(Object.entries(NUMS).map(([k, p], i) => [k, { order: i, text: k, type: "slider", min: 0, max: 100, ...p }]))));
 
     // lib:propsStale — every answer replaces the editor's whole list, so an older one landing after a newer one's would show
     // the older values until the next change. s1's clock checkbox clicked twice (off, on), the first change's answer held until
