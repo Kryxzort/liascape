@@ -1177,7 +1177,11 @@ public static class AppOps
             // .claude/rules/backend/api.md § Session and playlist operations: the program's items lose it (the bar's survivors), then the rotation goes
             // on to the next survivor at once — the item after the trashed one's place (the reorder rule)
             var keep = (PlaylistService.LoadCurrentState()?.VideoPaths ?? LiascapePlayerProgram.Paths?.ToList() ?? []).Where(x => !del.Contains(x)).ToList();
-            if (keep.Any(x => !off.Contains(x)))
+            // one that can play on All (a scene while scenes are off or a follower has them off, a crashed one can't): else it
+            // stops, for a Next with nothing to go to leaves the trashed one on screen.
+            // Guard: adapter IT § "trash of the playing wallpaper with nothing playable left in the playlist"
+            bool scenesOk = PlayerHelper.ScenesPlayableOn("all", SettingsService.Load());
+            if (keep.Any(x => !off.Contains(x) && !PlayerHelper.IsSkippedPath(x, scenesOk)))
             {
                 if (pl != null) ApplyBar("all", pl);
                 else LiascapePlayerProgram.SetItems(keep);

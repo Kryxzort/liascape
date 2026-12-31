@@ -1829,6 +1829,27 @@ post /library/undo '{}' >/dev/null
 waitfor $WAIT eval '[ "$(prog items | jq -r --arg p "$playing" "[.[] | select(.path==\$p)] | length")" = 1 ]' && ok "undo → back in the items" || bad "undo: items $(prog items | jq -c 'map(.path | split("/") | .[-1])')"
 stop_now
 
+echo "== trash of the playing wallpaper with nothing playable left in the playlist: it stops, never plays on"
+# what is left is a scene: with scenes off, then with scenes on and the scene marked by a crash of its own
+left_only() {   # $1 = why the scene can't play, $2 = the scene; the playlist [qa, the scene] is on qa
+  waitfor $WAIT shows "$QA" && waitfor $WAIT eval '[ "$(prog items | jq -c "map(.skip // false)")" = "[false,true]" ]' \
+    || bad "precondition ($1): on $(basename "$(cur path)"), items $(prog items | jq -c 'map([.path, .skip])')"
+  local item; item=$(curl -sf -m 5 "$U/library" | jq -c --arg p "$QA" '[.[] | select(.videoPath==$p)][0]')
+  post /library/trash "{\"items\":[$item]}" >/dev/null
+  waitfor $WAIT eval 'nothing_shown && [ -z "$(pst)" ]' && ok "$1: the trashed qa leaves the screen, no program" || bad "$1: still on $(basename "$(cur path)"), program $(pst | jq -c '{path, phase}')"
+  curl -sf -m 5 "$U/playlist/state" | jq -e --arg s "$2" '.videoPaths == [$s]' >/dev/null && ok "…the bar keeps the scene" || bad "$1: bar $(curl -sf -m 5 "$U/playlist/state" | jq -c .videoPaths)"
+  post /library/undo '{}' >/dev/null; stop_now
+}
+LEFT=$LIB/workshop/900000205; mk_scene "$LEFT" '{"pattern":"solid","rgb":[0,255,0],"native":[640,360],"crash_after_ms":400}'
+two_left="{\"videoPaths\":[\"$QA\",\"$LEFT\"],\"settings\":{\"order\":0},\"name\":null}"
+from_left() { post /playlist/state "$two_left" >/dev/null; post /playlist/play-from "{\"paths\":[\"$QA\",\"$LEFT\"],\"startIndex\":$1,\"settings\":{\"order\":0}}" >/dev/null; }
+from_left 0; left_only "a scene left, scenes off" "$LEFT"
+setting '.AllowScenes = true'
+from_left 1; waitfor 30000 eval 'jq -e ".\"900000205\".crashed == true" "$LIB/workshop/index.json" >/dev/null' || bad "precondition: the scene isn't marked crashed"
+left_only "a crashed scene left" "$LEFT"
+setting '.AllowScenes = false'; rm -rf "$LEFT"
+post /playlist/state '{"videoPaths":[],"settings":{"order":0},"name":null}' >/dev/null
+
 # § Playlist start through the HTTP routes (start over / resume; play again, stop → play, A → B → A)
 setting '.GlobalIntervalSeconds = 3 | .GlobalPlaylistStart = "start_over"'
 pl() { post /playlist/state "{\"videoPaths\":$2,\"settings\":{\"order\":0},\"name\":$1}" >/dev/null; post /playlist/play "{\"paths\":$2,\"settings\":{\"order\":0}}" >/dev/null; }

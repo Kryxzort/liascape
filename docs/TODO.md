@@ -521,10 +521,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       is making is left alone, marked before the items are read. Link and folder change places in one step, and a failure
       at any point puts the copy back. Waits for the owner: when the trash is emptied, as every replaced copy takes disk
       space until then (the item "The library's trash is never emptied" below).
-- [ ] Deleting the playing wallpaper of the global playlist when only wallpapers that can't play are left in it (scenes
-      turned off or marked broken): the deleted one stays on screen instead of stopping. `AppOps.StopOrAdvanceAfterDelete`
-      asks only whether the list has survivors; a screen's own playlist asks whether one can play
-      (`AdvanceScreenAfterDelete`, `PlayerHelper.IsSkippedPath`). Do the same there, with an adapter IT section.
 - [ ] (owner) The library's trash is never emptied; when should it be? Every deleted wallpaper stays on disk under
       `library/.trash`, with the staging of any copy a crash cut short: nothing calls `AppOps.PurgeTrash`. Settings →
       Deleted wallpapers and playlists shows them with their size and brings them back, but nothing there frees their space.
