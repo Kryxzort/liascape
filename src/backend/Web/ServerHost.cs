@@ -110,7 +110,7 @@ public static class ServerHost
         Directory.CreateDirectory(ConfigDir);
         // after serve.token (InitToken, before Start): a client that sees the port finds the token too
         AtomicFile.WriteAllText(Path.Combine(ConfigDir, "serve.port"), port.ToString()); // Electron reads this (whole or not at all)
-        Console.WriteLine($"liascape serve listening on 127.0.0.1:{port} (media 127.0.0.1:{mediaPort})");
+        Console.WriteLine($"liascape serve listening on 127.0.0.1:{port} (media 127.0.0.1:{mediaPort}), .NET {Environment.Version}");
 
         // A session an older build left running (its daemons, its wallpaper processes) would stay beside liascape-player:
         // stop it, and once the program mirror is seeded below, replay the session on the player.

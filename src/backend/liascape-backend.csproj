@@ -22,4 +22,20 @@
     <PackageReference Include="QRCoder" Version="1.8.0" />
     <PackageReference Include="SteamKit2" Version="3.4.0" />
   </ItemGroup>
+
+  <!-- A self-contained publish bundles the newest .NET its SDK knows. One older than 10.0.15 has a FileSystemWatcher that
+       stops for good, with no Error, once a folder is moved out of what Web/FolderWatch.cs watches: take a fixed one from
+       nuget.org then. An SDK that knows 10.0.15 or newer keeps its own choice (the flake's builds have no network).
+       .claude/rules/build-and-packaging.md § .NET -->
+  <Target Name="LiascapeFixedDotnet" BeforeTargets="ProcessFrameworkReferences">
+    <ItemGroup>
+      <KnownFrameworkReference Condition="'%(KnownFrameworkReference.TargetFramework)' == 'net10.0' and $([MSBuild]::VersionLessThan('%(KnownFrameworkReference.LatestRuntimeFrameworkVersion)', '10.0.15'))">
+        <LatestRuntimeFrameworkVersion>10.0.16</LatestRuntimeFrameworkVersion>
+      </KnownFrameworkReference>
+    </ItemGroup>
+  </Target>
+  <Target Name="LiascapeRefuseOldDotnet" AfterTargets="ProcessFrameworkReferences">
+    <Error Condition="'%(RuntimePack.NuGetPackageVersion)' != '' and $([MSBuild]::VersionLessThan('%(RuntimePack.NuGetPackageVersion)', '10.0.15'))"
+           Text="%(RuntimePack.NuGetPackageId) %(RuntimePack.NuGetPackageVersion) would be bundled: its folder watcher can stop for good. Bundle 10.0.15 or newer (.claude/rules/build-and-packaging.md § .NET)." />
+  </Target>
 </Project>

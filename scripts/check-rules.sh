@@ -329,6 +329,24 @@ else:
                 "LIASCAPE_TEST_PIPEWIRE line in .claude/rules/testing.md and the sentence about it in "
                 "docs/player/modules/audio-bus.md, and this check")
 
+# The backend's .NET (flake.nix `dotnetPkgs`): never one before 10.0.15, whose folder watcher stops for good; and once the locked
+# nixpkgs ships it, the second input is dead weight. Self-contained builds check themselves (`LiascapeRefuseOldDotnet`, csproj).
+def nix_version(*args):
+    try:
+        r = subprocess.run(["nix", "eval", "--raw", *args], capture_output=True, text=True, timeout=120)
+        return (r.stdout.strip(), "") if r.returncode == 0 else (None, (r.stderr.strip().splitlines() or ["no output"])[-1])
+    except (OSError, subprocess.TimeoutExpired) as e: return None, str(e)
+ours, why = nix_version(".#backend.dotnet-runtime.version")
+locked, why2 = nix_version("--inputs-from", ".", "nixpkgs#dotnet-runtime_10.version")
+num = lambda v: tuple(int(x) for x in re.findall(r"\d+", v)[:3])
+for whose, v, w in (("the backend's", ours, why), ("the locked nixpkgs'", locked, why2)):
+    print(f"dotnet: {whose} is {v}" if v else f"dotnet: {whose} NOT CHECKED, nix couldn't read it ({w})")
+if ours and num(ours) < (10, 0, 15):
+    bad("flake.nix", f"the backend's .NET is {ours}: before 10.0.15 its folder watcher stops for good (.claude/rules/build-and-packaging.md § .NET)")
+if locked and num(locked) >= (10, 0, 15):
+    with open("flake.nix", encoding="utf-8") as fh: second = "nixpkgs-dotnet" in fh.read()
+    if second: bad("flake.nix", f"nixpkgs' .NET is {locked} (10.0.15 or newer): delete the `nixpkgs-dotnet` input and `dotnetPkgs`, use `pkgs`, and shorten .claude/rules/build-and-packaging.md § .NET")
+
 if not yaml: print("(PyYAML not installed: frontmatter checked with the strict built-in parser)")
 for p in problems: print("PROBLEM " + p)
 print(f"RESULT problems={len(problems)}")

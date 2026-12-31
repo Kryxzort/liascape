@@ -641,6 +641,48 @@ api -o "$T/still2.jpg" "$U/still?u=$WQ&w=64"
 check "/still with fv: answered as without it, the new picture" \
   "$(cat "$T/code") $(cmp -s "$T/still1.jpg" "$T/still2.jpg" && echo same) $(cmp -s "$T/still0.jpg" "$T/still1.jpg" || echo changed)" "200 same changed"
 
+echo "== moved out: a wallpaper's folder leaves workshop/, and the next change there still shows at once (not at the 60 s look)"
+check "the backend runs on a .NET whose folder watcher goes on (10.0.15 or newer)" "$(v=$(grep -o 'listening on .*, \.NET [0-9.]*' "$LOG" | tail -1 | sed 's/.* //'); [ -n "$v" ] && printf '%s\n' 10.0.15 "$v" | sort -V -C && echo yes) $(grep -c 'its folder watcher can go silent' "$LOG")" "yes 0"
+# the backend moves a folder out for a trash and for a Redownload's swap. Each over a fresh backend: once silent, a watcher
+# stays silent. The change that follows is another item's rewritten preview
+newer() { # COLOUR WHAT: "new copy"'s preview rewritten → its files version told within 8 s
+  local n v got=""
+  n=$(wc -l < "$T/events.jsonl")
+  ffmpeg -nostdin -loglevel error -y -f lavfi -i "color=c=$1:s=48x48" -frames:v 1 "$LIB/workshop/940000009/preview.jpg"
+  for _ in $(seq 1 80); do
+    got=$(tail -n "+$((n + 1))" "$T/events.jsonl" | jq -c --arg p "$NS" 'select(.type == "library-item-changed" and .payload.path == $p) | .payload.filesVersion' | tail -1)
+    [ -n "$got" ] && break; sleep 0.1
+  done
+  v=$(item "new copy" | jq -c .filesVersion); check "$2" "${got:-null}" "$v"
+}
+hears() { # WHAT: the start's own look is through and the watcher listens: a rewritten preview is told (tried until it is)
+  local i n
+  for i in $(seq 1 20); do
+    n=$(wc -l < "$T/events.jsonl")
+    ffmpeg -nostdin -loglevel error -y -f lavfi -i "color=c=$([ $((i % 2)) = 1 ] && echo green || echo blue):s=48x48" -frames:v 1 "$LIB/workshop/940000009/preview.jpg"
+    for _ in $(seq 1 20); do
+      tail -n "+$((n + 1))" "$T/events.jsonl" | jq -e --arg p "$NS" 'select(.type == "library-item-changed" and .payload.path == $p)' > /dev/null && { ok "$1"; return; }
+      sleep 0.1
+    done
+  done
+  bad "$1 (proved nothing)"
+}
+printf '{"type":"scene","file":"scene.json","title":"goes"}' > "$T/goes.json"
+stopbe; mkdir -p "$LIB/workshop/940000011/sub"; cp "$T/goes.json" "$LIB/workshop/940000011/project.json"; head -c 16 /dev/zero > "$LIB/workshop/940000011/scene.pkg"
+jq -c '. + {"940000011":{"title":"goes","isScene":true,"workshopId":"940000011"}}' "$LIB/workshop/index.json" > "$T/wsidx" && mv "$T/wsidx" "$LIB/workshop/index.json"
+startbe; listen; hears "before anything left: a rewritten preview is told"
+check "an item goes to the trash" "$(postc /library/trash "$(jq -nc --argjson i "$(item goes)" '{items: [$i]}')") $([ -e "$LIB/workshop/940000011" ] && echo left || echo gone)" "200 gone"
+sleep 2; newer red "after a trash: another item's rewritten preview is told"
+postc /library/undo '{}' > /dev/null; postc /library/delete "$(item goes)" > /dev/null # nothing of it stays for the sections below
+if [ -n "${LIASCAPE_STEAM_CLIENT_LIB:-}" ]; then
+  stopbe; startbe; listen; hears "a new start: a rewritten preview is told"
+  mkdir -p "$WE/template-940000003"; printf '{"type":"scene","file":"scene.json","title":"empty copy"}' > "$WE/template-940000003/project.json"
+  head -c 4000 /dev/urandom > "$WE/template-940000003/scene.pkg"; : > "$WE/refetch-940000003"
+  check "the library's own copy is downloaded again" "$(postc /library/redownload "$(jq -nc --arg p "$EC" '{path: $p}')") $(cmp -s "$LIB/workshop/940000003/scene.pkg" "$WE/template-940000003/scene.pkg" && echo whole)" "200 whole"
+  sleep 2; newer yellow "after a Redownload: another item's rewritten preview is told"
+  rm -rf "${WE:?}/940000003" "$WE/template-940000003"
+fi
+
 echo "== trash fails: an item whose saved entry can't be written stays in the library"
 OKP=$(item trok | jq -r .videoPath); LONGP=$(item trlong | jq -r .videoPath)
 check "both are in the library" "$([ -n "$OKP" ] && [ "$OKP" != null ] && [ "$LONGP" != null ] && echo yes)" yes

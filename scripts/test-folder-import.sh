@@ -447,6 +447,21 @@ check "…and no Undo for it" "$(api "$U/library/undo-depth" | jq .depth)" 0
 rm -rf "$W/7777777777"
 if wait_for 8 bash -c "[ \"\$(jq -c '.[\"Watched WE\"] // null' '$IMP/index.json')\" = null ]"; then ok "a removed WE folder's link leaves the library"; else bad "a removed WE folder's link leaves the library"; fi
 check "…its link gone" "$([ -L "$IMP/Watched WE" ] && echo left || echo gone)" gone
+# a folder moved out of the watched one while a file comes in: both are heard, and so is what comes after
+wevid "$W/6666666666" "Moved WE"
+if wait_for 8 has "Moved WE"; then ok "a new WE folder comes in"; else bad "a new WE folder comes in"; fi
+vid "$T/m1.mp4"; vid "$T/m2.mp4"; sleep 2
+python3 -I - "$W/6666666666" "$T/moved-out" "$T/m1.mp4" "$W/m1.mp4" <<'EOF'
+import os, sys
+src, out, new, to = sys.argv[1:]; data = open(new, "rb").read()
+os.rename(src, out); open(to, "wb").write(data)
+EOF
+if wait_for 8 has m1; then ok "a folder moved out: the file written right after comes in"; else bad "a folder moved out: the file written right after comes in"; fi
+if wait_for 8 bash -c "[ \"\$(jq -c '.[\"Moved WE\"] // null' '$IMP/index.json')\" = null ]"; then ok "…the moved folder's link leaves the library"; else bad "…the moved folder's link leaves the library"; fi
+check "…its files are where the user put them" "$([ -f "$T/moved-out/project.json" ] && echo there)" there
+cp "$T/m2.mp4" "$W/m2.mp4"
+if wait_for 8 has m2; then ok "…and a later file comes in too"; else bad "…and a later file comes in too"; fi
+rm "$W/m1.mp4" "$W/m2.mp4"
 # offline: the folder gone, or reads as empty (an unmounted drive's mount point), removes nothing
 # (the moved folder's watcher still hears it: a file written there runs a pass of the missing folder; an edit of the
 # listed folder runs one of the empty folder in its place)

@@ -39,9 +39,16 @@ public static class FolderWatch
     private static readonly Dictionary<string, W> _w = new(StringComparer.Ordinal);
     private static Timer? _periodic;
 
+    // The first .NET whose FileSystemWatcher goes on after a folder was moved out of what it watches. An older one stops there
+    // for good, with no Error. The builds take a newer one (.claude/rules/build-and-packaging.md § .NET); this tells when a
+    // backend runs on an older one after all. Guard: scripts/test-item-actions.sh § moved out
+    private static readonly Version FixedDotnet = new(10, 0, 15);
+
     // serve's start: watch every listed folder (each gets a first pass) and the periodic pass
     public static void Start()
     {
+        if (Environment.Version < FixedDotnet)
+            Console.WriteLine($"watch: .NET {Environment.Version} is older than {FixedDotnet}: its folder watcher can go silent, and changes are then seen only every {Rescan / 1000} s");
         Reconcile();
         ReconcileItems();
         _periodic ??= new Timer(_ => { Reconcile(); ReconcileItems(); KickAll(); }, null, Rescan, Rescan);

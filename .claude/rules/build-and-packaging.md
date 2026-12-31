@@ -75,6 +75,11 @@ is `scripts/liascape` (why a shell script: `docs/decisions.md` § Build & distri
 - The devShell's `RUSTC_WRAPPER` (`liascape-sccache`) runs sccache with its own TMPDIR (`/tmp/liascape-sccache-<uid>`): the one shared server keeps the TMPDIR of the call that started it, and a test run's or `nix develop`'s own folder is deleted while it lives on. Keep it a wrapper, never a bare `sccache`; a script needs no TMPDIR care of its own around a Rust build. Guard: `scripts/test-sccache-tmpdir.sh`.
 - Don't run a blind `nix flake update`: diff the lock and build first.
 
+## .NET
+- Build and run the backend with .NET 10.0.15 or newer, never an older 10.0: its FileSystemWatcher stops for good, with no Error, once a folder is moved out of the watched tree and anything else happens there within about 2 ms (dotnet/runtime#133420), and `src/backend/Web/FolderWatch.cs` is left with its 60 s look.
+- The flake's second input, `nixpkgs-dotnet`, brings only .NET (`dotnetPkgs`: the backend package and the dev shell), because the locked `nixpkgs` is older. Delete both once that one ships 10.0.15; `scripts/check-rules.sh` says when, and fails a flake whose backend would get an older one.
+- A self-contained publish bundles 10.0.16 when its SDK knows nothing newer than 10.0.14 (`LiascapeFixedDotnet` in the csproj), and refuses to bundle an older one (`LiascapeRefuseOldDotnet`). `serve` logs its .NET, and warns below 10.0.15. Guard: `scripts/test-item-actions.sh` § moved out, `scripts/test-folder-import.sh` § watch.
+
 ## LWE core (scenes)
 - Built from the owner's fork at the commit in `third_party/lwe/PIN`, with `patches/lwe/` on top, by `scripts/lwe.sh fetch prepare build check`. Patch and upstream policy: `UPSTREAM.md`.
 - A cargo build that bakes a Nix store core into the worker's RUNPATH (the devShell's `LIASCAPE_LWE_CORE_DIR`, no `LIASCAPE_LWE_RPATH`) roots it: `build.rs` `root_core` points the indirect GC root `<target>/<profile>/lwe-core-gcroot` at it and re-points it when the core changes (a new pin), so a garbage collection never takes a built worker's core (every worker would exit 127) and an old core goes once no build dir names it. Guard: `src/player/tests/lwe_build.rs::worker_build_roots_its_core`.

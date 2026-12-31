@@ -2,13 +2,30 @@
   description = "Liascape — live wallpaper manager for Wayland (video + Wallpaper Engine scenes)";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  # .NET alone, while `nixpkgs` is older than its fix (`dotnetPkgs` below)
+  inputs.nixpkgs-dotnet.url = "github:NixOS/nixpkgs/0a961f2ba865a8881a7689536f72d7a37a9b0c9b";
 
   outputs =
-    { self, nixpkgs }:
+    {
+      self,
+      nixpkgs,
+      nixpkgs-dotnet,
+    }:
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
       inherit (pkgs) lib;
+
+      # Where .NET comes from. Before 10.0.15 its FileSystemWatcher stops for good, with no Error, once a folder is moved out
+      # of the tree it watches and anything else happens there right after (dotnet/runtime#133420): a trash, a Redownload's
+      # swap or a folder the user moves out left src/backend/Web/FolderWatch.cs with its 60 s look alone. Falls back to
+      # `nixpkgs` by itself once that ships 10.0.15; delete this and the input then
+      # (.claude/rules/build-and-packaging.md § .NET).
+      dotnetPkgs =
+        if lib.versionAtLeast pkgs.dotnet-runtime_10.version "10.0.15" then
+          pkgs
+        else
+          nixpkgs-dotnet.legacyPackages.${system};
 
       # The app's Electron: one major for the flake, app/shell/package.json (+ its `allowScripts` key) and the
       # AppImage (.claude/rules/build-and-packaging.md § Electron). An EOL major is marked insecure by nixpkgs and
@@ -117,14 +134,14 @@
       };
 
       # 2) C# .NET 10 backend (headless web API + CLI). Self-contained so it carries its own runtime.
-      backend = pkgs.buildDotnetModule {
+      backend = dotnetPkgs.buildDotnetModule {
         pname = "liascape-backend";
         inherit version;
         src = ./src/backend;
         projectFile = "liascape-backend.csproj";
         nugetDeps = ./deps.json;
-        dotnet-sdk = pkgs.dotnet-sdk_10;
-        dotnet-runtime = pkgs.dotnet-runtime_10;
+        dotnet-sdk = dotnetPkgs.dotnet-sdk_10;
+        dotnet-runtime = dotnetPkgs.dotnet-runtime_10;
         selfContainedBuild = true;
         runtimeId = "linux-x64";
         # the csproj's AssemblyName: the executable is `liascape-backend`
@@ -349,7 +366,7 @@
           lwe-core # cmake + SDL2/freetype/glm/lz4/zlib/GL: `scripts/lwe.sh build` for patch work
         ];
         packages = [
-          pkgs.dotnet-sdk_10
+          dotnetPkgs.dotnet-sdk_10
           pkgs.nodejs
           pkgs.cargo
           pkgs.rustc
@@ -379,7 +396,7 @@
             ln -s ${pkgs.kdePackages.kwin}/bin/kwin_wayland $out/bin/kwin_wayland
           '')
         ] ++ runtimeTools;
-        DOTNET_ROOT = "${pkgs.dotnet-sdk_10}/share/dotnet";
+        DOTNET_ROOT = "${dotnetPkgs.dotnet-sdk_10}/share/dotnet";
         # the app's Electron for the launcher, scripts/agent-window.sh and the UI matrix (scripts/test-ui-matrix.sh)
         LIASCAPE_ELECTRON = "${electron}/bin/electron";
         # Shared compile cache (~/.cache/sccache): every git worktree (one per agent) has its own
