@@ -149,7 +149,8 @@
 //                        plays nothing, the status bar says why; "Download it again" = /download of the base, a one-off only
 //                        for the library's own copy with a one-off route; signed out under "subscribe" a plain one stays on
 //                        and a one-off turns disabled with the reason (the modes' order, actionBlocked); the
-//                        base back → the notice leaves, the cards come back; no-glow, bg-live. Shots side-needsbase-*.png
+//                        base back → the notice leaves, the cards come back; the preset's Scene properties, which are the
+//                        base's, go and come back with it; no-glow, bg-live. Shots side-needsbase-*.png
 //   lib:incomplete[Off]  a Workshop scene whose download Steam left empty (GET /library downloadIncomplete): its card greys with
 //                        "Download incomplete" over the picture (fading in when the page hears of it; Off: opacity only), no
 //                        second status icon; a click plays nothing, the status bar says why; the sidebar's notice says it with
@@ -4428,6 +4429,10 @@ app.whenReady().then(async () => {
           await m.closeAll(); await m.openSide("pp1"); await m.sleep(600);`);
         const before = await cardState("pp1");
         if (await page(`return !!m.side().querySelector("[data-preset-note]");`) || before?.off) return [`pp1 can't play before its base went (${J(before)}) — proved nothing`];
+        // the open sidebar's Scene properties: the base's list, so they go and come back with it
+        const sceneRows = (want) => page(`const n = () => m.side().querySelectorAll("[data-scene-props] [data-scene-prop]").length;
+          for (let i = 0; i < 60 && (n() > 0) !== ${want}; i++) await m.sleep(50); return n();`);
+        if (!(await sceneRows(true))) return ["pp1's sidebar shows no Scene properties with its base there — proved nothing"];
         // the base goes: trashed in the backend, the page re-reads the library (library-synced)
         const baseItem = await libItem(preDir(PRE.base));
         const samp = js(MO.SAMPLE({ note: S("[data-preset-note]"), icon: PP1_ICON }, 1400));
@@ -4440,6 +4445,8 @@ app.whenReady().then(async () => {
         v.push(...MO.judge("the needs-base notice", fr.note, { appear: true, still: mode === "off", maxMs: mode === "on" ? 450 : 300 }));
         if (fades(fr.icon) < 1) v.push(`the card's status icon didn't fade in (${MO.brief(fr.icon)})`);
         await sleep(300);
+        const gone = await sceneRows(false);
+        if (gone) v.push(`pp1's open sidebar still shows ${gone} Scene properties after its base went`);
         for (const t of ["pp1", "pp2"]) {
           const c = await cardState(t);
           console.log(`        ${t}: ${J(c)}`);
@@ -4565,6 +4572,7 @@ app.whenReady().then(async () => {
         console.log(`        landed, motion ${mode}: note ${MO.brief(fo.note)} / icon ${MO.brief(fo.icon)}`);
         v.push(...MO.judge("the needs-base notice", fo.note, { leave: true, still: mode === "off", maxMs: mode === "on" ? 450 : 300 }));
         if (fades(fo.icon) < 1) v.push(`the card's status icon didn't fade out (${MO.brief(fo.icon)})`);
+        if (!(await sceneRows(true))) v.push("pp1's open sidebar shows no Scene properties after its base came back");
         if (mode === "on") await shot("needsbase-landed");
         for (const t of ["pp1", "pp2"]) { const c = await cardState(t); if (c?.off || c?.op > 0.01) v.push(`${t} still greyed after the base came back: ${J(c)}`); }
       } finally {

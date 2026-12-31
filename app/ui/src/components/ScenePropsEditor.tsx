@@ -47,7 +47,8 @@ let morphT: { layout: { type: "tween"; duration: number; ease: (t: number) => nu
 export type ScenePropsHandle = { saved: () => Promise<void> };
 // `onReady` fires once the first answer is in (or the read failed): the sidebar holds its body until then
 // `preset`: a preset card, whose defaults are the preset's own values (SceneProperties.ForItem): Default returns to those
-// `fv`: the item's filesVersion; a change reads the properties again
+// `fv`: the item's filesVersion, a preset's with its base's state (its properties are the base's: they go and come back with
+// it); a change reads the properties again. Guard: probe-sidebar lib:preset:needsBase
 // `place`: a wallpaper set per screen (itemPlace.ts), the one place shown and changed; null = everywhere. It changes in a
 // mounted editor: the rows stay, the new place's values land in them. `onOwn`: a save's answer, whether that place has values
 // of its own. `ref.saved()`: every change made here saved (or refused).
