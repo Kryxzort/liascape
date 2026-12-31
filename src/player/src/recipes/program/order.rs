@@ -228,15 +228,21 @@ impl Order {
         None
     }
 
-    /// Previous: the previous history entry; `None` at the session's first item.
-    pub fn plan_back(&self) -> Option<Step> {
-        if self.hist_idx == 0 || self.hist_idx > self.history.len() {
-            return None;
-        }
+    /// Previous: the last history entry before what plays that isn't skipped (one that broke or can't
+    /// play since would only fall forward again); `None` with none, as at the session's first item.
+    /// Guard: `tests::back_passes_over_skipped_items`
+    pub fn plan_back(&self, skip: &dyn Fn(&str) -> bool) -> Option<Step> {
         let mut st = self.state();
-        st.hist_idx -= 1;
-        let path = st.history[st.hist_idx].clone();
-        Some(self.step(path, StepWhy::Back, st))
+        while st.hist_idx > 0 {
+            st.hist_idx -= 1;
+            let path = st.history.get(st.hist_idx)?.clone();
+            // past a skipped one, what plays may come again: no step to itself
+            let itself = st.hist_idx + 1 < self.hist_idx && self.current() == Some(path.as_str());
+            if !skip(&path) && !itself {
+                return Some(self.step(path, StepWhy::Back, st));
+            }
+        }
+        None
     }
 
     /// Random: uniform over the playable items except the current one; the pick replaces the forward history and re-seats the
@@ -443,7 +449,7 @@ mod tests {
         assert_eq!(next(&mut o, &mut rng), "a");
         // back from a step on its way
         let s = o.plan_next(&none, &mut rng).unwrap();
-        let back = o.plan_after(&s, |t| t.plan_back()).unwrap();
+        let back = o.plan_after(&s, |t| t.plan_back(&none)).unwrap();
         assert_eq!(back.path, "a");
         // a reshuffle in the step on its way carries over
         let mut sh = Order::new(v(&["a", "b", "c"]), 2, true);
@@ -477,7 +483,7 @@ mod tests {
                 o.commit(s);
             }
             for _ in 0..backs {
-                let s = o.plan_back().unwrap();
+                let s = o.plan_back(&none).unwrap();
                 o.commit(s);
             }
             let want = o.upcoming(skip);
@@ -558,14 +564,14 @@ mod tests {
         next(&mut o, &mut rng);
         next(&mut o, &mut rng);
         assert_eq!(o.current(), Some("c"));
-        let s = o.plan_back().unwrap();
+        let s = o.plan_back(&none).unwrap();
         assert_eq!((s.path.as_str(), s.why), ("b", StepWhy::Back));
         o.commit(s);
-        let s = o.plan_back().unwrap();
+        let s = o.plan_back(&none).unwrap();
         assert_eq!(s.path, "a");
         o.commit(s);
         assert!(
-            o.plan_back().is_none(),
+            o.plan_back(&none).is_none(),
             "previous at the session's first item"
         );
         let s = o.plan_next(&none, &mut rng).unwrap();
@@ -580,6 +586,31 @@ mod tests {
         assert_eq!(o.history().0, &v(&["a", "b", "c", "d"])[..]);
     }
 
+    /// b broke while it played: previous goes to the one before it, next then comes back past it.
+    #[test]
+    fn back_passes_over_skipped_items() {
+        let mut rng = Rng::new(7);
+        let mut o = Order::new(v(&["a", "b", "c"]), 0, false);
+        next(&mut o, &mut rng);
+        next(&mut o, &mut rng);
+        let broken = |p: &str| p == "b";
+        let s = o.plan_back(&broken).unwrap();
+        assert_eq!((s.path.as_str(), s.why), ("a", StepWhy::Back));
+        o.commit(s);
+        assert_eq!(o.plan_next(&broken, &mut rng).unwrap().path, "c");
+        assert!(o.plan_back(&broken).is_none());
+        // what plays again on the far side of it: no switch to itself
+        let mut o = Order::new(v(&["a", "b"]), 0, false);
+        next(&mut o, &mut rng);
+        next(&mut o, &mut rng);
+        assert_eq!(o.history().0, &v(&["a", "b", "a"])[..]);
+        assert!(o.plan_back(&broken).is_none());
+        // nothing before it can play: no step
+        let mut o = Order::new(v(&["b", "c"]), 0, false);
+        next(&mut o, &mut rng);
+        assert!(o.plan_back(&broken).is_none());
+    }
+
     #[test]
     fn random_reseats_and_drops_forward_history() {
         for seed in 0..50 {
@@ -588,7 +619,7 @@ mod tests {
             let mut o = Order::new(items.clone(), 0, false);
             next(&mut o, &mut rng);
             next(&mut o, &mut rng);
-            let s = o.plan_back().unwrap();
+            let s = o.plan_back(&none).unwrap();
             o.commit(s);
             assert_eq!(o.current(), Some("b"));
             let s = o.plan_random(&none, &mut rng).unwrap();
@@ -647,7 +678,7 @@ mod tests {
             next(&mut o, &mut rng);
         }
         for _ in 0..3 {
-            let s = o.plan_back().unwrap();
+            let s = o.plan_back(&none).unwrap();
             o.commit(s);
         }
         assert_eq!(o.current(), Some("a"));
@@ -671,7 +702,7 @@ mod tests {
         let o = Order::new(vec![], 0, false);
         assert!(o.current().is_none());
         assert!(o.plan_next(&none, &mut rng).is_none());
-        assert!(o.plan_back().is_none());
+        assert!(o.plan_back(&none).is_none());
         assert!(o.plan_play(0).is_none());
     }
 

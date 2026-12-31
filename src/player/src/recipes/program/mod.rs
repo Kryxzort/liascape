@@ -1027,8 +1027,10 @@ impl Prog {
             history_index: hi,
             upcoming: self.order.upcoming(&|p| self.skipped(p)),
             can_prev: match self.pending.as_ref().filter(|x| x.align == Align::Now) {
-                Some(prev) => self.order.plan_after(&prev.step, |o| o.plan_back()).is_some(),
-                None => self.order.plan_back().is_some(),
+                Some(prev) => {
+                    self.order.plan_after(&prev.step, |o| o.plan_back(&|x| self.skipped(x))).is_some()
+                }
+                None => self.order.plan_back(&|x| self.skipped(x)).is_some(),
             },
             played_ms: self.played_ms.round(),
             remaining_ms: self.remaining_ms.round(),
@@ -2164,8 +2166,8 @@ impl Programs {
             }
             "prev" => {
                 let step = match &on_way {
-                    Some(prev) => p.order.plan_after(prev, |o| o.plan_back()),
-                    None => p.order.plan_back(),
+                    Some(prev) => p.order.plan_after(prev, |o| o.plan_back(&|x| p.skipped(x))),
+                    None => p.order.plan_back(&|x| p.skipped(x)),
                 };
                 (step, Reason::Prev)
             }
@@ -2877,6 +2879,26 @@ mod store_tests {
         set(&mut g, false); // whitelisted
         ps.configure("prog:main", &mut g);
         assert!(ps.status()[0].broken.is_empty(), "plays again");
+    }
+
+    /// b broke while it played, so c does: previous is a, and with a broken too there is none.
+    #[test]
+    fn previous_passes_over_a_broken_item() {
+        let (mut g, mut ps, _) = setup();
+        let src = g
+            .create(NodeKind::Source, None, json!({"path": "c"}).as_object().unwrap().clone())
+            .unwrap();
+        let sn = store::ProgramSnap { index: 2, history: v(&["a", "b", "c"]), history_index: 2, current_path: Some("c".into()), ..snap(5) };
+        ps.restore("prog:main", &def(&["a", "b", "c", "d"], 2), Some(&sn), 5, Some(src), &mut g);
+        ps.progs.get_mut("prog:main").unwrap().broken.insert("b".into());
+        assert!(ps.status()[0].can_prev);
+        let acts = ps.verb("prev", "prog:main", Duration::ZERO, &|_| None).unwrap();
+        assert!(matches!(&acts[..], [ProgramAction::Start { step, .. }] if step.path == "a"), "{acts:?}");
+        let p = ps.progs.get_mut("prog:main").unwrap();
+        p.pending = None;
+        p.broken.insert("a".into());
+        assert!(!ps.status()[0].can_prev);
+        assert!(ps.verb("prev", "prog:main", Duration::ZERO, &|_| None).unwrap().is_empty());
     }
 
     #[test]

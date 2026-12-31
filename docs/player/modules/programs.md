@@ -51,7 +51,8 @@ and output removal stash the outbox instead of dropping it.
   stays frozen) and supersede an armed switch. `next` while
   armed takes the armed B; a verb while the program's own `now` request hasn't started goes on from that step
   (`Order::plan_after`: ten `next`s in a burst land ten items on); during a Running effect the recipe commits B
-  and `next` goes past it. `prev` at the session's first item → `{corr: null}`; `state.programs[].can_prev` tells
+  and `next` goes past it. `prev` passes over history items that broke or can't play (one of them would only fall
+  forward again); at the session's first item → `{corr: null}`; `state.programs[].can_prev` tells
   the backend beforehand, so its "previous" leaves a user pause alone. `state.programs[].upcoming` lists what
   successive `next`s play from here (`Order::upcoming`: a history walked back, then the rest of the cycle, skipped
   items passed over; it ends where the cycle reshuffles or wraps, or an item would come twice): the quick switcher's
