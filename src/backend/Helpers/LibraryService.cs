@@ -62,7 +62,7 @@ public static class LibraryService
     }
 
     // ---------- write overrides / flags (drop volume/speed when == global → "use global") ----------
-    // false: the item's index couldn't be read and nothing was saved (LibraryStore.SetMeta); the route answers 409
+    // false: the item's index couldn't be read or written and nothing was saved (LibraryStore.SetMeta); the route answers 409
     // `place` ("all" or a screen's id): what it has there alone, dropped when it equals what it would have there anyway. null =
     // every screen: a wallpaper set per screen loses its values for this one everywhere.
     public static bool SaveVolumeOverride(string mediaPath, int? volume, string? place = null)

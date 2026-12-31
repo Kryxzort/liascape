@@ -29,6 +29,7 @@
 #     kept entry (8) or a set-aside file (9) names stays when a scene that names it too is reset.
 # 10. an index.json that can't be read for another reason than its content (an IO error): no write replaces it (a field-level
 #     write, the background pass, a trash of one of its items: refused, the item stays), the log and /health/features name it.
+#     One that can't be written (a full disk): a volume, a speed and "Set per screen" say so too.
 # 11. a slow GET /library logs one line naming the step it spent its time in (LibraryTiming): an index file, one item's
 #     folder, the unsubscribe queue and the wait for its lock, each made slow by a FIFO in place of the file; a normal answer
 #     logs none.
@@ -382,6 +383,9 @@ echo "== 10. an index.json that can't be read"
 mkdir -p "$LIB/motionbgs/mio" "$LIB/motionbgs/mio2"; vid "$LIB/motionbgs/mio/mio.mp4" 320x180; vid "$LIB/motionbgs/mio2/mio2.mp4" 320x180
 ln -s /proc/self/mem "$LIB/motionbgs/index.json"
 unread() { [ -L "$LIB/motionbgs/index.json" ] && readlink "$LIB/motionbgs/index.json" || echo "replaced by a $(stat -c %F "$LIB/motionbgs/index.json" 2>/dev/null)"; }
+# and a source on a disk of its own, to fill up below
+FD=$LIB/desktophut; mkdir -p "$FD"; mount -t tmpfs -o size=4m tmpfs "$FD" || { bad "no disk of its own for desktophut"; exit 1; } # the fill below would take the real one
+mkdir "$FD/full"; vid "$FD/full/full.mp4" 320x180
 start run10
 [ "$(item mio)" != null ] || bad "mio isn't listed: proved nothing"
 code=$(curl -s -o /dev/null -w '%{http_code}' -m 10 -H "X-Liascape-Token: $TOKEN" -H 'Content-Type: application/json' -X POST "$U/library/volume" -d "$(jq -nc --arg p "$(item mio | jq -r .videoPath)" '{path: $p, intValue: 45}')")
@@ -396,7 +400,18 @@ r=$(api -X POST "$U/library/trash" -d "$(jq -nc --argjson i "$(item mio2)" '{ite
 check "a trash of one of its items is refused: failed names it" "$(jq -c '[.failed[].videoPath | endswith("/mio2/mio2.mp4")]' <<< "$r")" '[true]'
 check "…the item stays in the library" "$([ -f "$LIB/motionbgs/mio2/mio2.mp4" ] && echo there || echo gone)" there
 check "…and index.json is left as it was" "$(unread)" /proc/self/mem
+FV=$(item full | jq -r .videoPath)
+full() { curl -s -o /dev/null -w '%{http_code}' -m 10 -H "X-Liascape-Token: $TOKEN" -H 'Content-Type: application/json' -X POST "$U/library/$1" -d "$(jq -nc --arg p "$FV" --argjson v "$2" '{path: $p} + $v')"; }
+own() { jq -c '.full | [.volume, .speed, has("screens")]' "$FD/index.json"; }
+check "a disk with room: a volume is saved" "$(full volume '{"intValue":45}') $(own)" "200 [45,null,false]"
+dd if=/dev/zero of="$FD/.fill" bs=4k 2>/dev/null
+( echo x > "$FD/.room" ) 2>/dev/null && [ -s "$FD/.room" ] && bad "the disk still has room: proved nothing"
+check "a full disk: a volume, a speed and a choice per screen that couldn't be saved say so" \
+  "$(full volume '{"intValue":30}') $(full speed '{"doubleValue":1.5}') $(full per-screen '{"on":true}') $(own)" "409 409 409 [45,null,false]"
+rm -f "$FD/.fill" "$FD/.room"
+check "…room again: saved" "$(full volume '{"intValue":30}') $(own)" "200 [30,null,false]"
 stopbe
+umount "$FD" || bad "desktophut's disk stays mounted"
 
 echo "== 11. a slow GET /library names its step in the log"
 rm -rf "$LIB/motionbgs"   # § 10's unreadable index is retried on every read

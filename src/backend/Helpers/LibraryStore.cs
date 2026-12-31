@@ -596,9 +596,10 @@ public static class LibraryStore
     private sealed class OuterScope : IDisposable { public void Dispose() => _scoped = null; }
     private sealed class NestedScope : IDisposable { public static readonly NestedScope Instance = new(); public void Dispose() { } }
 
-    // Read-modify-write the item's index entry under a lock. Creates the entry if missing. False = refused as UpdateIndex
-    // is (the index couldn't be read: nothing saved); an item that's gone or whose entry is kept as it is saves nothing either.
-    public static bool SetMeta(string mediaPath, Action<LibMeta> mutate) => SetMeta(mediaPath, m => { mutate(m); return true; }, out _);
+    // Read-modify-write the item's index entry under a lock. Creates the entry if missing. False = nothing saved: the
+    // index couldn't be read or written (a full disk), or the library is away; an item that's gone or whose entry is kept as it
+    // is saves nothing either. Guard: scripts/test-library-facts.sh § 10
+    public static bool SetMeta(string mediaPath, Action<LibMeta> mutate) => SetMeta(mediaPath, m => { mutate(m); return true; }, out bool lost) && !lost;
 
     // `change` answers whether it changed the entry: only then is the file written. `lost`: the item may be there and the
     // change is not in its index (it couldn't be read, the write failed, the library is away), for a caller whose fact comes

@@ -1383,7 +1383,7 @@ public static class AppOps
                 {
                     // as a Hide's; a wallpaper gone from the library takes its step along
                     bool here = LibraryStore.GetMeta(sc.Path) != null;
-                    if (here && !LibraryService.RestorePerScreen(sc.Path, sc.Was)) return new(false, 0, sc.Title, $"Couldn't undo: {sc.Title}'s settings can't be read", "screens");
+                    if (here && !LibraryService.RestorePerScreen(sc.Path, sc.Was)) return new(false, 0, sc.Title, $"Couldn't undo: {sc.Title}'s settings can't be read or written", "screens");
                     _undo.RemoveAt(_undo.Count - 1); _undoVersion++;
                     if (!here) return new(false, 0, sc.Title, $"{sc.Title} isn't in the library any more", "screens");
                     choice = sc;

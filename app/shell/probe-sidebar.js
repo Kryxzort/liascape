@@ -828,7 +828,7 @@ app.whenReady().then(async () => {
           const r = m.sideRow("volume")?.querySelector("input[type=range]"); if (!r) throw new Error("no volume row"); m.setValue(r, 41);`);
         let text = null;
         for (let i = 0; i < 30 && !text; i++) { await sleep(100); text = await js(`document.querySelector(".err-modal .err-text")?.textContent ?? null`); }
-        const v = /^Not saved: .*index\.json\) can't be read$/.test(text ?? "") ? [] : [`the error modal says ${JSON.stringify(text)}, expected "Not saved: … can't be read"`];
+        const v = /^Not saved: .*index\.json\) can't be read or written$/.test(text ?? "") ? [] : [`the error modal says ${JSON.stringify(text)}, expected "Not saved: … can't be read or written"`];
         await js(`document.querySelector(".err-modal .modal-actions .btn")?.click()`);
         return v;
       } finally {

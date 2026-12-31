@@ -739,10 +739,10 @@ public static class ServerHost
         });
         app.MapPost("/library/clear", () => { AppOps.ClearLibrary(); return Results.Ok(); });
         // save the override (drops to global when == global) THEN apply it live to the playing wallpaper
-        // 409: the item's library index can't be read, nothing saved (LibraryStore.SetMeta). Guard: scripts/test-library-facts.sh § 10
+        // 409: the item's library index can't be read or written, nothing saved (LibraryStore.SetMeta). Guard: scripts/test-library-facts.sh § 10
         static IResult ApplyOverride(string path) { PlayerHelper.ApplyOverrideLive(path); return Results.Ok(); }
         static IResult IndexUnreadable(string path) => Results.Json(new { error =
-            $"Not saved: the library's index file for this item ({LibraryStore.Locate(path)?.Source}/index.json) can't be read" }, statusCode: 409);
+            $"Not saved: the library's index file for this item ({LibraryStore.Locate(path)?.Source}/index.json) can't be read or written" }, statusCode: 409);
         // `place` ("all", the screens following All, or a screen's id): what it has there alone, on a wallpaper set per screen;
         // 409 on one that isn't, 404 no such screen. Absent = on every screen, whichever it is.
         static IResult? NotThere(string path, string? place) => LibraryService.PlaceRefusal(path, place) is not { } why ? null
