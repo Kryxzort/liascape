@@ -19,6 +19,7 @@
 #     still and a gif hung past the stop's wait, each kill starting the job's next ffmpeg: nothing the worker started
 #     outlives it. 8d: the lock held by a worker that ignores SIGTERM: the app makes nothing until it is killed (after
 #     10 s, with its process group).
+#  9. the disk fills up mid-queue: the queue waits and remembers no file as broken; with room again every still is made.
 # Never touches ~/.config/liascape, ~/.cache or the real library; everything it started is stopped on exit.
 #
 # Usage: scripts/test-preview-backfill.sh [--no-build]   LIASCAPE_BACKEND_DLL=<dll>: another backend build (a RED run).
@@ -333,6 +334,30 @@ if [ -n "$took" ] && [ -n "$first" ] && [ "$first" -gt "$took" ]; then ok "nothi
 else bad "made before the lock was the app's (first made at line ${first:-none}, took over at ${took:-none})"; fi
 stopbe
 pkill -9 -g "$FP" 2>/dev/null
+
+echo "== 9. a full disk: the queue waits, no file is remembered as broken, the rest is made once there is room"
+# the cache on a small disk of its own (this mount namespace only)
+stopworker; for _ in $(seq 1 100); do wrunning || break; sleep 0.1; done
+BIG=$H/.cache/liascape/fill
+mount -t tmpfs -o size=160m tmpfs "$H/.cache/liascape" || bad "can't mount the small disk: proved nothing"
+jq -c --argjson n "$NEVER" '.PreviewOnHover = $n | .PreviewNotHovered = $n' "$XDG_CONFIG_HOME/liascape/settings.json" > "$T/s.json" \
+  && cp "$T/s.json" "$XDG_CONFIG_HOME/liascape/settings.json" || bad "can't write the settings"
+echo "test hold" > "$T/hold"
+start run11; seen a
+for _ in $(seq 1 100); do [ "$(missing a)" = "a:still" ] && break; sleep 0.2; done
+check "every still to make" "$(missing $ITEMS)" "a:still b:still c:still d:still e:still f:still g:still h:still x:still"
+head -c 200M /dev/zero > "$BIG" 2>/dev/null
+check "the disk is full" "$(df --output=avail "$BIG" | tail -1 | tr -d ' ')" 0
+rm -f "$T/hold"
+waitlog 'previews: waiting (the disk is full)' 1 20 && ok "the queue waits" || bad "the queue doesn't wait for room"
+sleep 5
+check "nothing remembered as broken" "$(grep -c "can't make" "$LOG")" 0
+check "still missing, not failed" "$(status a | jq -c '[.item.missing, .item.failed]')" '[["still"],[]]'
+rm -f "$BIG"
+for _ in $(seq 1 200); do [ "$(missing $ITEMS)" = "$NONE" ] && break; sleep 0.2; done
+check "every still made once there is room" "$(missing $ITEMS) $(ls "$PC" | grep -c '_still640\.jpg$')" "$NONE 9"
+stopbe
+umount "$H/.cache/liascape"
 
 echo "RESULT pass=$PASS fail=$FAIL"
 [ $FAIL = 0 ]

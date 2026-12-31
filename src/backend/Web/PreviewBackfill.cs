@@ -30,9 +30,11 @@ namespace Liascape.Web;
 //   - held (HoldReason): never starts while the PC is busy or the user plays — a fullscreen window on an output the player
 //     shows on (the cover Signal; a maximized one doesn't hold: the app's own window often is), the player's low-VRAM hold, a
 //     battery discharging, other programs using 40 % of the CPU (/proc/stat, not counting niced work like ours), the disk
-//     stalling every task 10 % of the time (/proc/pressure/io "full"). A running clip encode is stopped and put back.
+//     stalling every task 10 % of the time (/proc/pressure/io "full"). Held too while no preview can be made (Unable: the
+//     disk nearly full, no ffmpeg). A running clip encode is stopped and put back.
 //     It resumes by itself: the worker looks again every 10 s.
 //   - a failure is remembered per file until the file changes (its size + mtime), across restarts (FailFile): never a loop.
+//     One made while no preview could be (Unable) says nothing about the file: it goes back in the queue.
 //   - restart-safe: nothing to keep; at start-up the plan is taken again from what is missing.
 //   - progress: ClipStore's "clips" operation, phase make ("Making previews n / total"): the same line as the cards' own
 //     clips, never a second one. Quiet with one item or none, and while held (a count that doesn't move for an hour of
@@ -295,13 +297,13 @@ public static class PreviewBackfill
         {
             var f = ServerHost.LocalStillFile(t.Still, CARD_STILL_W);
             if (!File.Exists(f)) ServerHost.MakeLocalStill(t.Still, CARD_STILL_W, background: true).GetAwaiter().GetResult();
-            if (File.Exists(f)) made.Add("still"); else Fail(Kind.Still, t.Still);
+            if (File.Exists(f)) made.Add("still"); else if (!Fail(Kind.Still, t.Still)) return Finish(t, Result.Stopped, made);
         }
         if ((t.Kinds & Kind.Gif) != 0 && t.Gif != null && File.Exists(t.Gif))
         {
             var f = ServerHost.LocalTrimFile(t.Gif);
             if (!File.Exists(f)) try { ServerHost.MakeLocalTrim(t.Gif, background: true).GetAwaiter().GetResult(); } catch { }
-            if (File.Exists(f)) made.Add("gif"); else Fail(Kind.Gif, t.Gif);
+            if (File.Exists(f)) made.Add("gif"); else if (!Fail(Kind.Gif, t.Gif)) return Finish(t, Result.Stopped, made);
         }
         // the clips: the gif's (short, quick) first, then the video's
         var left = t.Kinds & Clips;
@@ -331,7 +333,8 @@ public static class PreviewBackfill
             return Result.Stopped;
         }
         // Had: a card's own request made it meanwhile, nothing made here
-        if (r == ClipStore.BackfillClip.Failed) Fail(kind, file); else if (r == ClipStore.BackfillClip.Made) made.Add(kind == Kind.GifClip ? "gif clip" : "clip");
+        if (r == ClipStore.BackfillClip.Failed) return Fail(kind, file) ? Result.Done : Result.Stopped;
+        if (r == ClipStore.BackfillClip.Made) made.Add(kind == Kind.GifClip ? "gif clip" : "clip");
         return Result.Done;
     }
     private static Result Finish(Todo t, Result r, List<string> made)
@@ -353,9 +356,15 @@ public static class PreviewBackfill
         }
     }
     private static bool Failed(Dictionary<string, string> fails, Kind k, string file) => fails.TryGetValue($"{k}|{file}", out var st) && st == StampOf(file);
-    private static void Fail(Kind k, string file)
+    // false: not the file's doing, nothing could be made just now (the hold waits for it)
+    private static bool Fail(Kind k, string file)
     {
-        if (ChildProcess.Stopped) return; // the stop ended its tool: the file is as good as before
+        if (ChildProcess.Stopped) return true; // the stop ended its tool: the file is as good as before
+        if (Unable() is { } why)
+        {
+            Console.WriteLine($"previews: put back the {k.ToString().ToLowerInvariant()} of {file} ({why})");
+            return false;
+        }
         Console.WriteLine($"previews: can't make the {k.ToString().ToLowerInvariant()} of {file}: not tried again until it changes");
         string json;
         lock (_lock)
@@ -368,6 +377,19 @@ public static class PreviewBackfill
         }
         try { Directory.CreateDirectory(Path.GetDirectoryName(FailFile)!); AtomicFile.WriteAllText(FailFile, json); }
         catch (Exception e) { Console.WriteLine($"previews: can't save the failures: {e.Message}"); }
+        return true;
+    }
+
+    // Why no preview of any file can be made now, or null. Previews ahead of their cards also leave the last of the disk alone:
+    // every one of them would fail in seconds, each remembered as its file's own failure, and the library would stay without
+    // them long after there is room again. Guard: scripts/test-preview-backfill.sh case 9
+    private const long DISK_FREE = 100L * 1024 * 1024;
+    private static string? Unable()
+    {
+        if (!FeatureHealth.OnPath("ffmpeg") || !FeatureHealth.OnPath("ffprobe")) return "ffmpeg isn't installed";
+        // no cache folder yet: nothing says the disk is full
+        try { return new DriveInfo(Path.GetDirectoryName(FailFile)!).AvailableFreeSpace < DISK_FREE ? "the disk is full" : null; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
     }
 
     // ---- GET /previews/status: the queue, and what one item's card lacks (the tests' and probes' view) -------------------
@@ -397,9 +419,9 @@ public static class PreviewBackfill
         string? why;
         lock (_holdLock)
         {
-            // a test stands in for all of them (never the machine's own load)
-            why = Environment.GetEnvironmentVariable("LIASCAPE_PREVIEW_HOLD_FILE") is { Length: > 0 } ? TestHold()
-                : Battery() ?? Cpu() ?? Io() ?? Player();
+            // a test stands in for every signal of the machine's load
+            why = Unable() ?? (Environment.GetEnvironmentVariable("LIASCAPE_PREVIEW_HOLD_FILE") is { Length: > 0 } ? TestHold()
+                : Battery() ?? Cpu() ?? Io() ?? Player());
         }
         bool changed;
         lock (_lock) { changed = why != _held; _held = why; }
@@ -407,8 +429,7 @@ public static class PreviewBackfill
         return why;
     }
 
-    // a test's stand-in for every signal below (scripts/test-preview-backfill.sh): the file's words while it exists, and
-    // nothing else holds then
+    // a test's stand-in for every signal below (scripts/test-preview-backfill.sh): the file's words while it exists
     private static string? TestHold()
     {
         var f = Environment.GetEnvironmentVariable("LIASCAPE_PREVIEW_HOLD_FILE");
