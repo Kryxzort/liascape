@@ -103,7 +103,10 @@ public static class AudioMonitor
     public static bool IsMuted => _isMuted;
     // this process runs the monitor itself (a `serve` backend with AutoMute on)
     public static bool RunsHere => _cts != null;
-    private static int _aboveThresholdCount;
+    // The foreign streams above the threshold now, counted per `Start`: a monitor of the run before it takes its own back a
+    // moment after the stop, and from a shared count that left −1, so one playing app never got it above 0.
+    // Guard: player-selftest AudioMonitorAssertions
+    private sealed class Above { public int Count; }
     private static volatile bool _onlyIfMprisActive;
 
     public static void Start(int muteDelayMs, int unmuteDelayMs, double thresholdDb, bool onlyIfMprisActive = false)
@@ -112,8 +115,9 @@ public static class AudioMonitor
         _onlyIfMprisActive = onlyIfMprisActive;
         _cts = new CancellationTokenSource();
         var ct = _cts.Token;
-        Task.Run(() => WatchStreamsAsync(thresholdDb, ct));
-        Task.Run(() => WatchMuteAsync(muteDelayMs, unmuteDelayMs, ct));
+        var above = new Above();
+        Task.Run(() => WatchStreamsAsync(thresholdDb, above, ct));
+        Task.Run(() => WatchMuteAsync(muteDelayMs, unmuteDelayMs, above, ct));
     }
 
     public static void Stop()
@@ -139,14 +143,13 @@ public static class AudioMonitor
     // The sound server restarts (`pulseaudio -k`, an update, a crash) and `pactl subscribe` ends with it: watched again once
     // it is back, tried at growing gaps while it isn't. Guard: player-selftest AudioMonitorAssertions
     private const int RetryMinMs = 1000, RetryMaxMs = 10_000;
-    private static async Task WatchStreamsAsync(double thresholdDb, CancellationToken ct)
+    private static async Task WatchStreamsAsync(double thresholdDb, Above above, CancellationToken ct)
     {
-        Interlocked.Exchange(ref _aboveThresholdCount, 0);
         int waitMs = RetryMinMs;
         while (!ct.IsCancellationRequested)
         {
             long since = Environment.TickCount64;
-            if (!await WatchServerAsync(thresholdDb, ct)) return;
+            if (!await WatchServerAsync(thresholdDb, above, ct)) return;
             if (Environment.TickCount64 - since > RetryMaxMs) waitMs = RetryMinMs; // it ran: a restart, not a missing server
             await Task.Delay(waitMs, ct);
             waitMs = Math.Min(waitMs * 2, RetryMaxMs);
@@ -161,7 +164,7 @@ public static class AudioMonitor
     // an already-checked own stream on `change`) lets each switch's incoming source (liascape-player's mpv
     // `liascape-player` / scene worker `liascape-player-scene.<id>` stream, ramping in at −62 dB > the −70 dB
     // threshold) auto-mute the wallpaper for a hitch — for the whole unmute delay when > 0.
-    private static async Task<bool> WatchServerAsync(double thresholdDb, CancellationToken ct)
+    private static async Task<bool> WatchServerAsync(double thresholdDb, Above above, CancellationToken ct)
     {
         var watches = new Dictionary<uint, StreamWatch>();
         var own = new HashSet<uint>();   // classified ours; forgotten at `remove` (a sink-input index can be reused)
@@ -183,7 +186,7 @@ public static class AudioMonitor
                 watches[id] = w;
             }
             var token = w.Cts.Token;
-            _ = Task.Run(() => MonitorStreamAsync(id, thresholdDb, w, token));
+            _ = Task.Run(() => MonitorStreamAsync(id, thresholdDb, w, above, token));
             if (knownForeign == true) return;
             _ = Task.Run(async () =>
             {
@@ -269,8 +272,8 @@ public static class AudioMonitor
     }
 
     // Monitors a single stream's actual audio level via parec --monitor-stream.
-    // Its level counts toward `_aboveThresholdCount` only while `watch.Foreign` (classified not ours).
-    private static async Task MonitorStreamAsync(uint streamId, double thresholdDb, StreamWatch watch, CancellationToken ct)
+    // Its level counts toward `above` only while `watch.Foreign` (classified not ours).
+    private static async Task MonitorStreamAsync(uint streamId, double thresholdDb, StreamWatch watch, Above above, CancellationToken ct)
     {
         // --latency-msec=10, a small fragment: parec's default buffering held the first data back ~2 s (measured 2023 ms →
         // 65 ms first byte, 76 ms first 20 ms chunk — scripts/measure-automute-latency.py), so auto-mute reacted ~2 s late
@@ -304,21 +307,21 @@ public static class AudioMonitor
                 double db = peak > 1e-9f ? 20.0 * Math.Log10(peak) : -100.0;
                 bool nowAbove = watch.Foreign && db > thresholdDb;
 
-                if (nowAbove && !isAbove) { Interlocked.Increment(ref _aboveThresholdCount); isAbove = true; }
-                else if (!nowAbove && isAbove) { Interlocked.Decrement(ref _aboveThresholdCount); isAbove = false; }
+                if (nowAbove && !isAbove) { Interlocked.Increment(ref above.Count); isAbove = true; }
+                else if (!nowAbove && isAbove) { Interlocked.Decrement(ref above.Count); isAbove = false; }
             }
         }
         catch (OperationCanceledException) { }
         finally
         {
-            if (isAbove) Interlocked.Decrement(ref _aboveThresholdCount);
+            if (isAbove) Interlocked.Decrement(ref above.Count);
             try { proc.Kill(); } catch { }
             proc.Dispose();
         }
     }
 
-    // Polls _aboveThresholdCount every 20ms and applies mute/unmute with configured delays.
-    private static async Task WatchMuteAsync(int muteDelayMs, int unmuteDelayMs, CancellationToken ct)
+    // Polls `above` every 20ms and applies mute/unmute with configured delays.
+    private static async Task WatchMuteAsync(int muteDelayMs, int unmuteDelayMs, Above above, CancellationToken ct)
     {
         int muteTicksNeeded = Math.Max(1, muteDelayMs / MsPerTick);
         int unmuteTicksNeeded = Math.Max(1, unmuteDelayMs / MsPerTick);
@@ -335,7 +338,7 @@ public static class AudioMonitor
                 PlayerHelper.SetMute(true);
             wasPlaying = isPlaying;
 
-            bool hasAudio = Volatile.Read(ref _aboveThresholdCount) > 0;
+            bool hasAudio = Volatile.Read(ref above.Count) > 0;
 
             if (hasAudio && !_isMuted)
             {

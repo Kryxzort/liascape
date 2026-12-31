@@ -148,7 +148,7 @@ Every rule runs in the player's program `prog:main` (`.claude/rules/player/runti
   timeout opens the shared stall breaker.
 - `AudioMonitor` must classify a stream before counting its level and skip the player's own streams by ownership (`OwnStreamFilter`: compositor pid, `node.name` prefix `liascape-player-`, the bus sink); remember our ids until their `remove`. Guard: IT § "auto-mute never hears our own switches".
 - `AudioMonitor` hears each stream with `parec --monitor-stream=<id>`, never `@DEFAULT_MONITOR@` (it hears our own audio → mute/unmute oscillation). Keep `--latency-msec=10` (parec's default buffering delays the first data ~2 s). Why: `docs/decisions.md` § "Monitor auto-mute per stream with a 10 ms parec latency".
-- Reset `_aboveThresholdCount` at the top of `WatchStreamsAsync`, not in `Stop()`.
+- Count what is above the threshold per `Start` (`Above`), never in a static.
 - `SetMute` (auto) never unmutes while the user muted (`_userMuted` or `user_mute.state`); `toggle-mute` uses `SetUserMute`, which saves that file before it tells the player (one restoring itself reads it).
 
 ## Verify

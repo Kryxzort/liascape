@@ -2430,6 +2430,22 @@ public static class LiascapePlayerSelfTest
                 kill(int.Parse(Lines("subscribed")[0]), 15);
                 if (!Until(() => AudioMonitor.IsMuted, 8000)) fails.Add($"auto-mute over a sound server restart: an app on the new server never mutes (servers watched: {Lines("subscribed").Length}, want 2)");
             }
+            AudioMonitor.Stop();
+
+            // an auto-mute setting changed while apps play: the run before it ends a moment later and takes nothing from this one's count
+            for (int round = 0; round < 5; round++)
+            {
+                Playing(8);
+                File.Delete(At("heard"));
+                AudioMonitor.Start(60_000, 20, -70);
+                if (!Until(() => Lines("heard").Length >= 8, 5000)) { fails.Add($"auto-mute over a setting change: {Lines("heard").Length} of 8 apps heard, proved nothing"); break; }
+                Thread.Sleep(200); // each one's level read
+                Playing(1);
+                AudioMonitor.Start(20, 20, -70);
+                bool muted = Until(() => AudioMonitor.IsMuted, 3000);
+                AudioMonitor.Stop();
+                if (!muted) { fails.Add($"auto-mute over a setting change: the app that plays never mutes (round {round + 1} of 5)"); break; }
+            }
         }
         finally
         {
