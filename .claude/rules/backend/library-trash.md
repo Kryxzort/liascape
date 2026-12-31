@@ -14,7 +14,7 @@ Settings → "Deleted wallpapers and playlists" lists what is in the library's t
 trash and what Undo does: `library.md` § Trash, delete and Delete from Source.
 
 - It only lists and restores: no emptying, no "delete forever". No path deletes a wallpaper's files from the trash: an Undo of
-  one the library has again puts the saved details onto that one and leaves the deleted copy in the list
+  one the library has again puts the saved details onto that one (when it has every file of the old) and leaves the deleted copy in the list
   (`LibraryService.RestoreAll`). Guard: `scripts/test-trash-view.sh` § copies.
 - The user picks one copy of several: it leaves every Undo step (`AppOps.OutOfSteps`) and the other copies' records become
   `ListOnly` (`LibraryTrash.Supersede`), so no Undo, another process's neither, puts their details onto it.

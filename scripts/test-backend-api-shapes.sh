@@ -92,8 +92,8 @@ for p in sorted(root.rglob("*.cs")):
             if not record.startswith(want): print(f"{at}: WS `{name}` sent with Events.{record}, not Events.{want}")
 PY
 }
-if [ -z "$(payload_check "$ROOT/src/backend")" ]; then ok "every WS payload is a named type, sent under its own event's name"
-else bad "WS payloads:"; payload_check "$ROOT/src/backend" | sed 's/^/  /'; fi
+if out=$(payload_check "$ROOT/src/backend" 2>&1) && [ -z "$out" ]; then ok "every WS payload is a named type, sent under its own event's name"
+else bad "WS payloads:"; sed 's/^/  /' <<< "$out"; fi
 
 # the check bites: the API files alone, compiled as the app compiles them, with one thing renamed
 mkdir -p "$T/base"
@@ -157,7 +157,7 @@ for c in "a.cs:1: .*anonymous|an anonymous payload" "b.cs:1: .*Events.MuteChange
   "d.cs:1: .*anonymous|one in a conditional" "e.cs:2: .*anonymous|one sent by its variable"; do
   if grep -q "${c%%|*}" <<< "$out"; then ok "the payload check names ${c#*|}"; else bad "the payload check misses ${c#*|}: $out"; fi
 done
-if out=$(payload_check "$T/cs-ok"); [ -z "$out" ]; then ok "an empty payload, a commented-out call and an object beside the call pass it"; else bad "the payload check names what is fine: $out"; fi
+if out=$(payload_check "$T/cs-ok" 2>&1) && [ -z "$out" ]; then ok "an empty payload, a commented-out call and an object beside the call pass it"; else bad "the payload check names what is fine: $out"; fi
 cp "$API/events.ts" "$T/events.ts"
 sed -i 's/type: "pause-changed"/type: "pause-toggled"/' "$T/events.ts"
 if events_check "$T/events.ts" | grep -qF '`pause-toggled`'; then ok "events.ts with an event the backend never sends fails, naming it"

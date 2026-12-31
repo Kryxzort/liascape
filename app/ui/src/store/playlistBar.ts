@@ -307,8 +307,17 @@ export function playlistBars(host: BarHost, saveMs = 200, retry = { first: 1000,
     }
     return r;
   }
-  // The backend brought these back from the trash's list, each onto the bars it chose: their delete's places here are no Undo's any more
-  function restored(paths: string[]) { for (const p of paths) took.delete(p); }
+  // A restore from the trash's list, once every bar's saves are in, as an Undo. The backend puts each onto the bars it chose: no
+  // delete asked before it hides the item any more, one still on its way too, and its places here are no Undo's
+  async function restore<R extends { restored: { videoPath: string }[] }>(post: () => Promise<R>): Promise<R> {
+    await saved();
+    const n = deletes, r = await post();
+    for (const { videoPath: p } of r.restored) {
+      if ((took.get(p)?.n ?? 0) <= n) took.delete(p); // not a newer delete's
+      settle(p, n);
+    }
+    return r;
+  }
 
-  return { edited, saved, ask, bring, follow, sync, put, here, name, barFor, trashStart, trashFailed, trashEnd, undo, restored };
+  return { edited, saved, ask, bring, follow, sync, put, here, name, barFor, trashStart, trashFailed, trashEnd, undo, restore };
 }

@@ -22,6 +22,11 @@ function world(disk) {
     const post = async () => { w.undel(p); await late; return { kind: "trash", paths: [p] }; };
     await (w.b.undo ? w.b.undo(post) : w.b.saved().then(post)); await w.b.sync();
   };
+  // the trash list's restore of `p`
+  w.listRestore = async (p) => {
+    const post = async () => { w.undel(p); return { restored: [{ videoPath: p }] }; };
+    await w.b.restore(post); await w.b.sync();
+  };
   // a delete of `p` that goes through, whole
   w.gone = async (p) => { const t = await w.b.trashStart(new Set([p])); w.del(p); const end = w.b.trashEnd(t, new Set()); await w.rest(); await end; };
   const call = (kind, of, work) => new Promise((ok, no) => {
@@ -318,9 +323,16 @@ const CASES = {
     w.edit("acd"); await w.rest(); const mid = [...w.disk.all].join(""); go(); await w.rest(); await u; await w.rest();
     return [[mid, "acd"], [shown(w), "all:abcd"], [[...w.disk.all].join(""), "abcd"]];
   },
+  async "restored from the trash's list before its delete's answer, the bar edited meanwhile: it stays on the bar"() {
+    const w = world({ all: "abc" }), t = await w.b.trashStart(new Set(["b"])); w.del("b");
+    const r = w.listRestore("b"); await w.rest(); await r; const back = shown(w);
+    w.edit([...w.on.videoPaths].filter((p) => p !== "c")); await w.rest(); const mid = w.disk.all.join("");
+    const end = w.b.trashEnd(t, new Set()); await w.rest(); await end;
+    return [[back, "all:abc"], [mid, "ab"], [shown(w), "all:ab"], [w.disk.all, ["a", "b"]]];
+  },
   async "one restored from the trash's list, taken off the bar, then deleted and undone: the Undo doesn't put it on the bar again"() {
     const w = world({ all: "abc" }); await w.gone("b");
-    w.undel("b"); w.b.restored?.(["b"]); void w.b.sync(); await w.rest(); const back = shown(w);
+    const l = w.listRestore("b"); await w.rest(); await l; const back = shown(w);
     w.edit("ac"); await w.rest(); await w.gone("b"); w.seen.length = 0;
     const u = w.undo("b"); await w.rest(); await u; await w.rest();
     return [[back, "all:abc"], [w.seen.some((l) => l.includes("b")), false], [shown(w), "all:ac"], [[...w.disk.all].join(""), "ac"]];

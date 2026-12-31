@@ -247,8 +247,8 @@ under the test lock. A changed scene recaptures only its changed toggles.
 - **Size:** at most 10 MB in all, checked by `own_scene_assets.py check`. `main` is 28 × 3 small crops of flat art; if
   the full frames of the other scenes pass the budget, they are stored at half size and compared at half size.
 - **Harness:** a new `src/player/tests/own_scene.rs` runs the built worker's `--lwe-smoke` once per state, with
-  `--prop`, `--shots` at the manifest's scene times, `--shot-width 1920`, `--screen 1920x1080`, `--unpaced` (except
-  `video`), and `WPENGINE_PARTICLE_SEED=7`; `t_audio` adds `--tone` and `--tone-channel`, `t_pointer` and `w_parallax`
+  `--prop`, `--shots` at the manifest's scene times, `--shot-width 1920`, `--screen 1920x1080` (`w_anchor`: its two window
+  sizes, the shot as wide as the window), `--unpaced` (except `video`), and `WPENGINE_PARTICLE_SEED=7`; `t_audio` adds `--tone` and `--tone-channel`, `t_pointer` and `w_parallax`
   `--pointer`. It uses `tests/common`'s private folders and compares in Rust with the classes of § 5. Not
   `host_api_test`: that one tests the core's API on tiny scenes, and has no pictures from WE.
 - **WE's assets:** the stock shaders and script classes are WE's and never in the repo, so the test stages its scenes

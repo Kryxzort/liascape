@@ -1572,9 +1572,7 @@ export const useStore = create<State>((set, get) => ({
   // the bars' own unsaved edits go out first, as before an Undo: saved after it, they would be without what came back. What the
   // answer says is the dialog's to show (components/TrashDialog.tsx); a failed request throws to it
   async restoreTrashed(ids, playlists) {
-    await bars.saved();
-    const r = await api.restoreTrashed(ids, playlists);
-    bars.restored(r.restored.map((i) => i.videoPath));
+    const r = await bars.restore(() => api.restoreTrashed(ids, playlists));
     set(undoOf(r.undo));
     if (r.restored.length) {
       unsubAsked.clear(); // as undo
