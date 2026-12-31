@@ -284,6 +284,9 @@ pub struct TransitionStatus {
     /// What of the layout B comes with isn't set yet (the snapshot saves it with a B).
     #[serde(skip)]
     pub to_come: LayoutToCome,
+    /// The A's whose `loop` it turned off to wait for their end (the snapshot saves them looping).
+    #[serde(skip)]
+    pub unlooped: Vec<String>,
 }
 
 /// [`TransitionStatus::to_come`].
@@ -1779,6 +1782,12 @@ impl Transitions {
                         spans: l.spans.clone(),
                         fit: l.fit.filter(|_| !l.begun),
                     },
+                    unlooped: t
+                        .sides
+                        .iter()
+                        .filter(|s| s.orig.looped == Some(true))
+                        .filter_map(|s| s.a.clone())
+                        .collect(),
                     still: t.still,
                     corr: t.corr.clone(),
                     phase: t.phase,

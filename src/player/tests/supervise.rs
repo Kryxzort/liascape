@@ -2179,6 +2179,38 @@ fn a_crash_while_a_next_loads_keeps_a_screens_shuffle() {
     assert_eq!((&main["path"], &main["phase"]), (&json!(clip), &json!("playing")), "{main}");
 }
 
+/// A restart while a rotation waits for its video's end (nearly always, with "Switch when video ends"), then the
+/// rotation ended with its picture kept ("Play the playlist" off): the video goes on looping, as without the
+/// restart. The wait had turned its loop off, and only that wait's end turns it on again.
+#[test]
+fn a_rotation_ended_after_a_restart_leaves_its_video_looping() {
+    let Some(mut sup) = Sup::start(&[]) else {
+        return;
+    };
+    let items = [prog_clip("ra_a", 6.0), prog_clip("ra_b", 6.0)];
+    let items: Vec<&str> = items.iter().map(String::as_str).collect();
+    let armed = |st: &Value| st["programs"][0]["phase"] == "armed";
+    let looped = |st: &Value| -> Vec<Value> {
+        let shown = sources(st).into_iter().filter(|(_, n)| n["path"] == items[0]);
+        shown.map(|(_, n)| n["loop"].clone()).collect()
+    };
+    let mut c = sup.client();
+    create_program(&mut c, &items, json!({"mode": "on_end", "defaults": {"loop": true}}));
+    c.ok("program.play", json!({"id": "prog:main"}));
+    let st = wait_state(&mut c, Duration::from_secs(5), armed);
+    assert_eq!(looped(&st), [json!(false)], "armed: its last pass");
+    sup.wait_snapshot(SNAPSHOT_WAIT, |sn| {
+        snap_program(sn, items[0], 2000.0) && snap_has_path(sn, items[0])
+    });
+    drop(c);
+    sup.crash(libc::SIGSEGV);
+    let mut c = sup.client();
+    wait_state(&mut c, Duration::from_secs(5), armed);
+    c.ok("destroy", json!({"id": "prog:main"}));
+    let st = c.state();
+    assert_eq!(looped(&st), [json!(true)], "it plays on: {st}");
+}
+
 #[test]
 fn restored_armed_program_rearms_at_a_end() {
     let Some(mut sup) = Sup::start(&[]) else {

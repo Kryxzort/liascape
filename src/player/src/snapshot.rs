@@ -497,6 +497,10 @@ pub fn capture(c: &Capture) -> Snapshot {
     }
     for (id, b) in wanted {
         let mut s = source_snap(g, c.anim, c.setting_anim, &id, b);
+        // The loop a switch that waits for its end turned off is that switch's, which isn't saved: saved off,
+        // nothing would turn it on again once the rotation ends, and the picture would stand at its end. Guard:
+        // `tests/supervise.rs::a_rotation_ended_after_a_restart_leaves_its_video_looping`
+        s.looped |= c.transitions.iter().any(|t| t.unlooped.contains(&id));
         if let Some(pk) = parked.as_ref().filter(|pk| pk.id == id) {
             s.paused = pk.resume_paused;
             s.playing = false;
@@ -1018,6 +1022,7 @@ mod tests {
             held: vec!["bnew".into()],
             still: false,
             to_come: Default::default(),
+            unlooped: Vec::new(),
         };
         let s = cap(&g, &Animator::new(), &[tr]);
         assert_eq!(s.outputs["DP-1"].content.as_deref(), Some("bnew"));
@@ -1061,6 +1066,7 @@ mod tests {
                 .into(),
                 fit: Some(crate::graph::Fit::Fit),
             },
+            unlooped: Vec::new(),
         };
         let s = cap(&g, &Animator::new(), &[tr(Align::Now)]);
         assert_eq!(s.outputs["DP-1"].content.as_deref(), Some("bnew"));
@@ -1097,6 +1103,7 @@ mod tests {
                 held: vec![],
                 still: false,
                 to_come: crate::recipes::transition::LayoutToCome { spans, fit: None },
+                unlooped: Vec::new(),
             }
         };
         for (align, content, span, fit) in [
@@ -1139,6 +1146,7 @@ mod tests {
             held: vec!["bnew".into()],
             still: false,
             to_come: Default::default(),
+            unlooped: Vec::new(),
         };
         for phase in [Phase::Scheduled, Phase::WaitingReady, Phase::WaitingStart] {
             let s = cap(&g, &Animator::new(), &[tr(phase)]);

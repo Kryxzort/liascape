@@ -16,8 +16,9 @@ What the player shows, so a restarted player comes back with the same wallpaper 
   `program.json`, [programs.md](programs.md)). Source keys are references inside the file only: a restore mints
   fresh ids (`snapshot.restored.ids` maps old → new).
 - **In-flight transitions** are saved as their target B (`transition_target: true`, unpaused, at B's requested
-  start until it plays) — except an `align: end` one before Running, saved as A where it plays: restoring B at
-  once would cut A's remaining play short, and the backend re-arms the switch on the restarted player. An effect
+  start until it plays) — except an `align: end` one before Running, saved as A where it plays, with the loop the
+  switch turned off (`TransitionStatus::unlooped`): restoring B at once would cut A's remaining play short, and the
+  backend re-arms the switch on the restarted player. An effect
   shown without a transition is saved as its `to` side.
 - **When.** `DEBOUNCE` (250 ms) after the first unsaved change (any drained graph change or `picture_rev` move;
   a burst is one write and a continuous animation can't postpone it), every `REFRESH` (2 s) while a video or
