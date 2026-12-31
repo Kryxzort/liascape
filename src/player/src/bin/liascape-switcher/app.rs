@@ -488,7 +488,8 @@ impl App {
             }
             self.tiles_ms += self.now() - now;
         }
-        if self.opened_at.is_none() && self.configured && (self.model.is_some() || self.list_err.is_some()) {
+        let listed = self.model.is_some() || self.list_err.is_some();
+        if self.configured && may_open(self.opened_at, self.closing_at, listed) {
             let ready = match &self.capture {
                 Capture::Unavailable | Capture::Done { .. } | Capture::Failed => true,
                 _ => self.enter_at.is_some_and(|t| now - t > CAPTURE_WAIT_MS) || now > 3.0 * CAPTURE_WAIT_MS,
@@ -1958,6 +1959,13 @@ fn look_drawn(look: Option<&Look>, list_failed: bool) -> Option<Look> {
     look.cloned().or_else(|| list_failed.then(Look::default))
 }
 
+/// Whether it opens now: the list is in and it neither opened nor closes. A list that comes in after Esc or the shortcut
+/// closed it opens nothing: the switcher would flash up on its way out.
+/// Guard: tests::a_list_that_comes_in_as_it_closes_opens_nothing
+fn may_open(opened_at: Option<f64>, closing_at: Option<f64>, listed: bool) -> bool {
+    listed && opened_at.is_none() && closing_at.is_none()
+}
+
 /// Motion (the glide and rise) only once the desktop's preference is known to allow it: until it is read the entrance
 /// fades, so a late "reduce" never follows a rise that already started.
 pub fn motion_on(reduce: Option<bool>, look: Option<&Look>) -> bool {
@@ -2031,6 +2039,15 @@ mod motion_tests {
         // the listing's own look wins (settings.json changed while it says why)
         let mine = crate::data::parse(include_str!("testdata/listing.json")).unwrap().look;
         assert_eq!(look_drawn(Some(&mine), true).unwrap().theme.accent, mine.theme.accent);
+    }
+
+    #[test]
+    fn a_list_that_comes_in_as_it_closes_opens_nothing() {
+        assert!(may_open(None, None, true), "the list is in");
+        assert!(!may_open(None, None, false), "not yet");
+        assert!(!may_open(Some(80.0), None, true), "once");
+        // Esc at 60 ms, the list at 100 ms, the last of the close at 60 ms + CLOSE_MS
+        assert!(!may_open(None, Some(60.0), true), "closed before it opened: it flashes up");
     }
 
     #[test]

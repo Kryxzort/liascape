@@ -403,8 +403,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       - Its shortcut pressed while a pick is still starting does nothing: the faded-out switcher holds the lock until the
         CLI answers (up to seconds when no app runs) and takes the signal as a second close (`main.rs` `single_instance`,
         `app.rs` `close`). It should open again.
-      - Closed (Esc, the shortcut again) just before its list comes in, it can still flash up as it goes: `after_dispatch`
-        opens without asking whether it is closing.
       - A search of only spaces is no search to the list but one to the rest: the header says "Library · N matches" over
         the playlist, and the card moved to is forgotten when the space is deleted (`model.rs` `select`, `app.rs` `draw`).
       - In the grid's Library tab, Ctrl+Tab and then Esc on a card the new playlist doesn't hold: the strip stands at the
