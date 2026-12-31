@@ -386,7 +386,9 @@ public static class AudioMonitor
     {
         try
         {
-            using var proc = Tool("playerctl", "status");
+            // every player's status, a line each: without `-a` it is the first player's alone, a paused browser tab's while another
+            // one plays. Guard: player-selftest AudioMonitorAssertions
+            using var proc = Tool("playerctl", "-a", "status");
             if (proc == null) return false;
             using var cts = new CancellationTokenSource(500);
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, cts.Token);

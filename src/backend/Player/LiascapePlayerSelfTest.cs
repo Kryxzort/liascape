@@ -2417,6 +2417,13 @@ public static class LiascapePlayerSelfTest
                 echo $$ >> "$d/heard"
                 while cat "$d/loud"; do sleep 0.02; done
                 """);
+            // two media players, the first one paused; it answers for the first alone unless asked for all
+            Tool("playerctl", """
+                case " $* " in
+                  *" -a "*) printf 'Paused\nPlaying\n' ;;
+                  *) echo Paused ;;
+                esac
+                """);
             File.WriteAllBytes(At("loud"), Enumerable.Range(0, 160).SelectMany(_ => BitConverter.GetBytes(1f)).ToArray());
             Environment.SetEnvironmentVariable("PATH", dir + ":" + pathWas);
 
@@ -2446,6 +2453,11 @@ public static class LiascapePlayerSelfTest
                 AudioMonitor.Stop();
                 if (!muted) { fails.Add($"auto-mute over a setting change: the app that plays never mutes (round {round + 1} of 5)"); break; }
             }
+
+            // "Only mute for media players": the second of two players plays
+            Playing(1);
+            AudioMonitor.Start(20, 20, -70, onlyIfMprisActive: true);
+            if (!Until(() => AudioMonitor.IsMuted, 5000)) fails.Add("auto-mute for media players only: a player that plays beside a paused one never mutes");
         }
         finally
         {

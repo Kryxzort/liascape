@@ -2853,7 +2853,7 @@ EOF
   foreign_stop
   # …and a Playing one on the private bus (the matrix's fake, Identity itmedia): its stream mutes through the backend's
   # settings. The Signal pairs the stream with the player (application.name = its Identity); AudioMonitor asks
-  # `playerctl status`.
+  # `playerctl -a status`.
   if [ -z "$MBUS" ]; then echo "  SKIP a Playing MPRIS player: no private session bus (dbus-daemon)"
   elif ! command -v node >/dev/null; then echo "  SKIP a Playing MPRIS player: no node for the fake player"
   elif [ "$AM_SIGNAL" = 0 ] && ! command -v playerctl >/dev/null; then echo "  SKIP a Playing MPRIS player: AudioMonitor's playerctl not found"
@@ -2862,7 +2862,7 @@ EOF
     if waitfor 5000 grep -q '^ready' "$T/fake-mpris.out"; then
       t0=$(ms_now); m0=$(amutes); foreign "$PW/long.wav" itmedia
       waitfor 4000 eval '[ "$(amutes)" -gt "$m0" ]' && ok "…a Playing MPRIS player's stream: muted in $(( $(ms_now) - t0 )) ms ($([ "$AM_SIGNAL" = 1 ] && echo the Signal || echo AudioMonitor))" \
-        || bad "a Playing MPRIS player's stream never auto-muted ($([ "$AM_SIGNAL" = 1 ] && echo "the Signal: $(ctl probe '{"name":"automute"}' | jq -c '{mpris, streams: [.streams[] | {app, verdict, counts, mpris}]}')" || echo "AudioMonitor: playerctl says $(playerctl status 2>&1)")): $(am_gains)"
+        || bad "a Playing MPRIS player's stream never auto-muted ($([ "$AM_SIGNAL" = 1 ] && echo "the Signal: $(ctl probe '{"name":"automute"}' | jq -c '{mpris, streams: [.streams[] | {app, verdict, counts, mpris}]}')" || echo "AudioMonitor: playerctl says $(playerctl -a status 2>&1)")): $(am_gains)"
       foreign_stop; waitfor 3000 eff_open && ok "…its stream ends: unmuted" || bad "still muted after the MPRIS player's stream ended: $(am_gains)"
     else bad "the fake MPRIS player never owned its name on the private bus: $(tail -2 "$T/fake-mpris.out")"; fi
     exec {FMFD}>&-; wait "$FMP" 2>/dev/null; FMP=""
