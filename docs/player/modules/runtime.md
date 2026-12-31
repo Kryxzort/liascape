@@ -96,7 +96,7 @@ fresh timeout for its seek. Audio is silent (mpv stays paused).
 `OutputBackend` is implemented by `Headless` (`VIRTUAL-n` textures, `present` a no-op, composes every tick unless
 `--redraw-policy content`) and `wl::Wayland`. Hotplug from either runs `apply_output_changes`:
 
-- **Added:** re-apply the connector's remembered `out:` props (`Runtime::out_props`), then show the wallpaper
+- **Added:** re-apply what the connector kept (`Runtime::out_props`: its `out:` props, its layer's fit), then show the wallpaper
   parked for that connector by a restore, else join the live transition covering another output
   (`Transitions::adopt_output` — it then shows A, the effect or B as that transition does and is carried through
   its commit/cancel), else show `cur:` of the first output, else unpark the parked wallpaper — one parked for a

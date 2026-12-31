@@ -78,9 +78,12 @@ programs in [recipes.md](recipes.md); snapshot and supervisor in [persistence.md
   `gain_effective_db`.
 
 ## Outputs, hotplug, parking
-- Re-apply remembered `out:` props (hotplug, snapshot) only on the monitor they were saved with: same `make` +
-  `model` (`Runtime::apply_remembered`; props saved without them apply as they are). Guard:
-  `tests/api.rs::remembered_output_props_need_the_same_monitor`.
+- What an unplugged output keeps is its `out:` props and its main layer's settings (the user's fit), one function each
+  way (`src/player/src/screen_memory.rs` `of` / `recall`): with the app closed nobody sets them again. Re-apply them
+  (hotplug, snapshot) only on the monitor they were saved with: same `make` + `model` (`Runtime::apply_remembered`; saved
+  without them, they apply as they are), so a snapshot names it beside a layer's setting alone too. Guards:
+  `tests/api.rs::remembered_output_props_need_the_same_monitor`, `tests/supervise.rs::output_props_survive_replug`,
+  `a_fit_kept_over_a_restart_needs_the_same_monitor`, units `a_monitor_back_has_its_fit`, `a_saved_fit_names_its_monitor`.
 - Set several outputs' `span` through `outputs.span` (`Runtime::set_spans`): all checked before any is set, one not
   plugged in kept in its remembered props. Guards: `tests/api.rs::spans_are_set_all_or_none`,
   `a_span_waits_for_its_output`, `spans_apply_live_to_one_source`, `tests/supervise.rs::spans_come_back_with_the_first_frame`.

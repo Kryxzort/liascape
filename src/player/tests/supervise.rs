@@ -1217,8 +1217,8 @@ fn an_output_put_in_use_at_the_restore_shows_its_groups_wallpaper() {
     assert_eq!(content(&st, "VIRTUAL-2"), "", "VIRTUAL-2 stays out of use");
 }
 
-/// Output props persist: a re-plugged connector gets its `layer` back, and a restart
-/// restores every output's props (present ones and remembered ones).
+/// Output props persist: a re-plugged connector gets its `layer` and its picture's fit back, and a
+/// restart restores every output's (present ones and remembered ones).
 #[test]
 fn output_props_survive_replug() {
     let Some(mut sup) = Sup::start(&[]) else {
@@ -1233,6 +1233,7 @@ fn output_props_survive_replug() {
         "set",
         json!({"path": "out:VIRTUAL-2.layer", "value": "overlay"}),
     );
+    c.ok("set", json!({"path": "lay:VIRTUAL-2:main.fit", "value": "fit"}));
     c.ok("headless.remove_output", json!({"name": "VIRTUAL-2"}));
     c.ok(
         "headless.add_output",
@@ -1243,6 +1244,7 @@ fn output_props_survive_replug() {
         json!("overlay"),
         "replug keeps it"
     );
+    assert_eq!(c.get("lay:VIRTUAL-2:main.fit"), json!("fit"), "and the fit");
     c.ok(
         "headless.add_output",
         json!({"name": "VIRTUAL-9", "width": 64, "height": 64}),
@@ -1266,6 +1268,42 @@ fn output_props_survive_replug() {
         json!("overlay"),
         "present again after the restart: its remembered layer"
     );
+    assert_eq!(c.get("lay:VIRTUAL-2:main.fit"), json!("fit"), "and the fit");
+}
+
+/// A fit is all a screen has set, and the player restarts while it is unplugged: the same monitor has
+/// it back, another one on that connector starts at the default.
+#[test]
+fn a_fit_kept_over_a_restart_needs_the_same_monitor() {
+    let Some(mut sup) = Sup::start(&[]) else {
+        return;
+    };
+    let plug = |c: &mut Client, model: &str| {
+        c.ok(
+            "headless.add_output",
+            json!({"name": "VIRTUAL-3", "width": 320, "height": 180, "make": "Acme", "model": model}),
+        );
+    };
+    let mut c = sup.client();
+    // there again at each restart: what is saved for a monitor that is present
+    c.ok("set", json!({"path": "lay:VIRTUAL-2:main.fit", "value": "stretch"}));
+    plug(&mut c, "X1");
+    for (back, want) in [("X1", "fit"), ("Y2", "fill")] {
+        c.ok("set", json!({"path": "lay:VIRTUAL-3:main.fit", "value": "fit"}));
+        sup.wait_snapshot(SNAPSHOT_WAIT, |sn| {
+            sn["outputs"]["VIRTUAL-3"]["layer"]["fit"] == "fit"
+                && sn["outputs"]["VIRTUAL-2"]["layer"]["fit"] == "stretch"
+        });
+        drop(c);
+        sup.crash(libc::SIGSEGV);
+        c = sup.client();
+        assert_eq!(c.get("lay:VIRTUAL-2:main.fit"), json!("stretch"), "present at the restart");
+        let outs = c.ok("state", json!({}))["outputs"].clone();
+        let there = outs.as_array().unwrap().iter().any(|o| o["name"] == "VIRTUAL-3");
+        assert!(!there, "precondition: VIRTUAL-3 is gone at the restart: {outs}");
+        plug(&mut c, back);
+        assert_eq!(c.get("lay:VIRTUAL-3:main.fit"), json!(want), "{back} where X1 was");
+    }
 }
 
 /// A scene shown when the compositor crashes is saved at its scene time

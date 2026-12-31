@@ -97,6 +97,6 @@ covers (a gap, a smaller screen's missing strip) nobody draws.
   over the new canvas, `Span::placed_on` laying the old picture where the output showed it; over the output alone when
   the switch has no second output on that canvas (or the new layout is the whole picture): over the canvas a single
   joining screen would show only its slice, a wipe nothing for half its time, with nothing moving beside it.
-- **Replug.** The part is remembered per connector; the fit is taken from an output still on that canvas
-  (`Runtime::join_canvas`), since a new layer has the default.
+- **Replug.** The part and the fit are remembered per connector (`screen_memory.rs`; the fit goes when a part is given
+  or taken meanwhile); an output still on that canvas gives its own fit (`Runtime::join_canvas`).
 - **Limits.** Each output presents on its own frame clock, so a new layout can reach two of them a refresh apart.

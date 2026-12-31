@@ -56,27 +56,11 @@ use crate::recipes::program::{ProgCfg, ProgramAction, Programs, SetState, VramNe
 use crate::recipes::transition::{ANTICLICK, AUDIO_SETTLE_TAIL, Align};
 use crate::recipes::{TransitionEventKind, Transitions};
 use crate::redraw::{self, Redraw};
+use crate::screen_memory::{self, IDENTITY, remember_span};
 use crate::snapshot::{self, Snapshot};
 use crate::sources::{SourceEvent, SourceHost, StepStatus, reaper};
 use crate::supervise::{self, RestartInfo};
 use crate::units::{SILENT_DB, db_to_lin, lin_to_db};
-
-/// `span` for a connector that isn't plugged in, in its remembered props (`Runtime::out_props`).
-pub(crate) fn remember_span(
-    props: &mut BTreeMap<String, Map<String, Value>>,
-    conn: &str,
-    v: &PropValue,
-) {
-    let kept = props.entry(conn.to_string()).or_default();
-    if *v == PropValue::Null {
-        kept.remove("span");
-    } else {
-        kept.insert("span".into(), v.to_json());
-    }
-    if kept.keys().all(|k| IDENTITY.contains(&k.as_str())) {
-        props.remove(conn);
-    }
-}
 
 /// The longest a `step` waits for every video source's frame.
 pub const STEP_TIMEOUT: Duration = Duration::from_secs(2);
@@ -84,8 +68,6 @@ pub const STEP_TIMEOUT: Duration = Duration::from_secs(2);
 pub const REAPER_WAIT: Duration = Duration::from_secs(2);
 /// Anti-click ramp used by `stop`/`quit` before sources are destroyed (invariant #4).
 const STOP_RAMP: Duration = Duration::from_millis(30);
-/// The output props that say which monitor remembered output props belong to.
-const IDENTITY: [&str; 2] = ["make", "model"];
 /// `serve`'s bounded wait (from the bus thread's start, after the bind and the compositor
 /// connection) for the audio bus's first session before the loop runs (an unbounded wait
 /// on a cold boot answers nothing and fails the backend's probe). Long enough that a normal start opens its sources straight
@@ -867,8 +849,8 @@ pub struct Runtime {
     pub(crate) frames: BTreeMap<String, FrameStats>,
     /// The player audio bus + its meter, or why there is none.
     pub(crate) audio: Audio,
-    /// Settable output props (`layer`, `paused`) of connectors that are not present —
-    /// re-applied when the connector comes back.
+    /// What connectors that are not present keep (`screen_memory`: their settable props, their main
+    /// layer's fit) — re-applied when the connector comes back.
     pub(crate) out_props: BTreeMap<String, Map<String, Value>>,
     pub(crate) snap: SnapState,
     pub(crate) supervised: Option<Supervised>,
@@ -4433,7 +4415,7 @@ impl Runtime {
     }
 
     /// Output `conn`, back with its part of a canvas a peer draws from too, fits the picture to it as
-    /// that peer does: one picture has one fit, and a new layer the default one. Guard:
+    /// that peer does: one picture has one fit, whatever it kept from before. Guard:
     /// `tests/api.rs::an_output_back_on_a_canvas_has_its_fit`.
     fn join_canvas(&mut self, conn: &str) {
         let on = |o: &str| crate::graph::Framing::now(&self.graph, o);
@@ -4777,44 +4759,6 @@ impl Runtime {
         );
     }
 
-    /// `set_json` every prop of `props` on node `id` (snapshot / remembered values; a value
-    /// the schema rejects is logged and skipped).
-    fn apply_props(&mut self, id: &str, props: &Map<String, Value>) {
-        for (k, v) in props {
-            if let Err(e) = self.graph.set_json(&p(&format!("{id}.{k}")), v) {
-                log::event(
-                    "runtime",
-                    Level::Warn,
-                    "snapshot.prop_rejected",
-                    None,
-                    json!({ "node": id, "prop": k, "value": v, "error": e.to_string() }),
-                );
-            }
-        }
-    }
-
-    /// Output `out:<name>`'s settable props that differ from their defaults, with the
-    /// monitor they belong to (`make`, `model`: [`Runtime::apply_remembered`]).
-    fn output_props(&self, name: &str) -> Map<String, Value> {
-        let mut m = Map::new();
-        for (prop, pd) in crate::graph::props::schema_for_kind(NodeKind::Output) {
-            if pd.readonly {
-                continue;
-            }
-            if let Ok(v) = self.graph.get(&p(&format!("out:{name}.{prop}")))
-                && v != pd.default
-            {
-                m.insert(prop.to_string(), v.to_json());
-            }
-        }
-        if !m.is_empty() {
-            for k in IDENTITY {
-                m.insert(k.into(), json!(self.str_prop(&format!("out:{name}"), k)));
-            }
-        }
-        m
-    }
-
     /// What says that `props` were saved for another monitor than output `id`'s now, if any.
     fn other_monitor(&self, id: &str, props: &Map<String, Value>) -> Option<&'static str> {
         IDENTITY.into_iter().find(|k| {
@@ -4825,7 +4769,11 @@ impl Runtime {
         })
     }
 
-    /// Re-apply output `id`'s remembered props (`output_props`) — only on the monitor they
+    fn apply_props(&mut self, id: &str, props: &Map<String, Value>) {
+        screen_memory::apply(&mut self.graph, id, props);
+    }
+
+    /// Re-apply what output `id` kept (`screen_memory`: its props, its layer's fit) — only on the monitor they
     /// were saved with: another monitor plugged into the connector starts at the defaults.
     /// Props saved without an identity apply as they are. Guard:
     /// `tests/api.rs::remembered_output_props_need_the_same_monitor`.
@@ -4840,12 +4788,7 @@ impl Runtime {
             );
             return;
         }
-        let settable: Map<String, Value> = props
-            .iter()
-            .filter(|(k, _)| !IDENTITY.contains(&k.as_str()))
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        self.apply_props(id, &settable);
+        screen_memory::recall(&mut self.graph, id.strip_prefix("out:").unwrap_or(id), props);
     }
 
     /// `outputs.span`: every connector's rectangle in `spans`, checked before any is set. One not
@@ -4891,7 +4834,7 @@ impl Runtime {
         let id = format!("out:{name}");
         let layer = format!("lay:{name}:main");
         // Its settings outlive it: re-applied if this connector comes back.
-        let props = self.output_props(name);
+        let props = screen_memory::of(&self.graph, name);
         if props.is_empty() {
             self.out_props.remove(name);
         } else {
@@ -6017,7 +5960,7 @@ impl Runtime {
         props.insert("gain.anticlick".into(), json!(SILENT_DB));
         let b = self.graph.create(NodeKind::Source, None, props)?;
         // B is what an output shows when one is back: its layout waits for them with it. (Its `fit`
-        // has no layer to go to; an output that comes starts at the default one, as ever.)
+        // has no layer to go to; an output that comes back has the one it kept.)
         for (out, v) in spans {
             self.put_span(&out, v);
         }
@@ -6557,8 +6500,9 @@ impl Runtime {
         }
         for (conn, o) in &snap.outputs {
             if !present.contains(conn) {
-                if !o.props.is_empty() {
-                    self.out_props.insert(conn.clone(), o.props.clone());
+                let kept = screen_memory::of_saved(o);
+                if !kept.is_empty() {
+                    self.out_props.insert(conn.clone(), kept);
                 }
                 if let Some(c) = &o.content {
                     missing.push((conn.clone(), c.clone()));

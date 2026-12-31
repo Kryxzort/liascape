@@ -52,6 +52,7 @@ use crate::graph::{Graph, NodeKind, PropType, PropValue};
 use crate::log::{self, Level};
 use crate::recipes::program::store::ProgramSnap;
 use crate::recipes::{Align, TransitionStatus};
+use crate::screen_memory;
 
 /// The snapshot format this player writes and reads; any other `version` is invalid.
 pub const VERSION: u32 = 1;
@@ -82,7 +83,7 @@ pub struct Snapshot {
     /// Present connector → what it shows.
     #[serde(default)]
     pub outputs: BTreeMap<String, OutputSnap>,
-    /// Connectors not present → their remembered output props.
+    /// Connectors not present → what they keep (`screen_memory`).
     #[serde(default)]
     pub output_props: BTreeMap<String, Map<String, Value>>,
     /// Saved source id → the source (ids are only references inside this file; a restore
@@ -111,7 +112,8 @@ pub struct OutputSnap {
     /// the monitor it belongs to, like `props`.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub standby_layout: Map<String, Value>,
-    /// Settable output props (`layer`, `paused`) that differ from their defaults.
+    /// Settable output props (`layer`, `paused`) that differ from their defaults; beside any, or any
+    /// such setting of `layer`, the monitor they belong to (`make`, `model`).
     #[serde(default)]
     pub props: Map<String, Value>,
     /// The main layer's settings (`fit`, `viewport`, `opacity`).
@@ -392,7 +394,7 @@ pub fn capture(c: &Capture) -> Snapshot {
     for (out, v) in brought.iter().flat_map(|t| &t.to_come.spans) {
         if g.kind_of(out) != Some(NodeKind::Output) {
             let conn = out.strip_prefix("out:").unwrap_or(out);
-            crate::runtime::remember_span(&mut snap.output_props, conn, v);
+            screen_memory::remember_span(&mut snap.output_props, conn, v);
         }
     }
     for out in g.ids_of(NodeKind::Output) {
@@ -437,12 +439,6 @@ pub fn capture(c: &Capture) -> Snapshot {
                 props.insert("span".into(), v.to_json());
             }
         }
-        if !props.is_empty() {
-            // the monitor they belong to (`Runtime::apply_remembered`)
-            for k in ["make", "model"] {
-                props.insert(k.into(), Value::String(get_str(g, &out, k)));
-            }
-        }
         let mut layer = persistent(
             g,
             c.anim,
@@ -457,6 +453,12 @@ pub fn capture(c: &Capture) -> Snapshot {
         for t in brought.iter().filter(|t| t.outputs.contains(&out)) {
             if let Some(f) = t.to_come.fit {
                 layer.insert("fit".into(), Value::String(f.as_str().into()));
+            }
+        }
+        if !props.is_empty() || !screen_memory::changed(&layer).is_empty() {
+            // the monitor they belong to, the layer's too (`Runtime::apply_remembered`)
+            for k in screen_memory::IDENTITY {
+                props.insert(k.into(), Value::String(get_str(g, &out, k)));
             }
         }
         let mut standby_layout = Map::new();
@@ -883,7 +885,7 @@ mod tests {
         assert_eq!(s.outputs["DP-1"].content.as_deref(), Some("a"));
         assert_eq!(s.outputs["DP-2"].content.as_deref(), Some("b"));
         assert_eq!(s.outputs["DP-2"].props["layer"], json!("overlay"));
-        assert!(s.outputs["DP-1"].props.is_empty(), "defaults left out");
+        assert!(!s.outputs["DP-1"].props.contains_key("layer"), "defaults left out");
         assert_eq!(s.outputs["DP-1"].layer["fit"], json!("crop"));
         let a = &s.sources["a"];
         assert_eq!((a.kind.as_str(), a.path.as_str()), ("video", "/w/a.mp4"));
@@ -905,6 +907,26 @@ mod tests {
         assert_eq!(cp["gain.user"], json!(-6.0));
         let mut g2 = Graph::new();
         g2.create(NodeKind::Source, None, cp).unwrap();
+    }
+
+    /// A fit alone says whose it is too, so another monitor on the connector never gets it
+    /// (`Runtime::apply_remembered`); an output with nothing but defaults saves no monitor.
+    #[test]
+    fn a_saved_fit_names_its_monitor() {
+        let mut g = Graph::new();
+        for (o, model) in [("out:DP-1", "X1"), ("out:DP-2", "X2")] {
+            let id = json!({"make": "Acme", "model": model});
+            g.create(NodeKind::Output, Some(o.into()), id.as_object().unwrap().clone())
+                .unwrap();
+        }
+        g.set(&p("lay:DP-1:main.fit"), PropValue::Str("fit".into())).unwrap();
+        let s = cap(&g, &Animator::new(), &[]);
+        assert_eq!(
+            Value::Object(screen_memory::of_saved(&s.outputs["DP-1"])),
+            json!({"make": "Acme", "model": "X1", "main": {"fit": "fit"}})
+        );
+        assert!(s.outputs["DP-2"].props.is_empty(), "{:?}", s.outputs["DP-2"]);
+        assert!(screen_memory::of_saved(&s.outputs["DP-2"]).is_empty());
     }
 
     /// A scene past its restart budget (`broken`, observed) is saved

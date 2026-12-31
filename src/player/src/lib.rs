@@ -6,7 +6,8 @@
 //! them (`recipes`), the running player (`runtime`) with its outputs (`headless`, `wl`) and
 //! their redraw policy (`redraw`), command API (`api`), probes (`probe`), Signals (`signal`), socket/state paths
 //! (`paths`), shell client (`ctl`), the supervisor (`supervise`), the state snapshot
-//! (`snapshot`), the backend's outbox (`outbox`) and the scene worker's compositor side (`worker`). Later tasks
+//! (`snapshot`), what an unplugged output keeps (`screen_memory`), the backend's outbox (`outbox`) and the scene
+//! worker's compositor side (`worker`). Later tasks
 //! append modules here — see
 //! `.claude/rules/player/core.md` for the map.
 
@@ -35,6 +36,7 @@ pub mod redraw;
 pub mod runtime;
 pub mod scene;
 pub mod screen_latency;
+pub mod screen_memory;
 pub mod signal;
 pub mod snapshot;
 pub mod sources;
