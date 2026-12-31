@@ -20,6 +20,7 @@ mod stills;
 mod test_tmp;
 mod text;
 mod tiles;
+mod turn;
 mod wallpaper;
 mod wl;
 
@@ -296,6 +297,10 @@ fn run(t0: Instant) -> Result<i32, String> {
     })?;
     let shm = Shm::bind(&globals, &qh).ok();
     let screencopy = globals.bind(&qh, 1..=3, wl::CopyManager).ok();
+    // told by its own globals, never by HYPRLAND_INSTANCE_SIGNATURE: a compositor started inside a Hyprland inherits that
+    let hyprland = globals
+        .contents()
+        .with_list(|l| l.iter().any(|g| g.interface.starts_with("hyprland_")));
     let cursor_shape = CursorShapeManager::bind(&globals, &qh).ok();
     let text_input = globals.bind(&qh, 1..=1, ime::ImeManager).ok();
 
@@ -326,6 +331,7 @@ fn run(t0: Instant) -> Result<i32, String> {
         layer,
         shm,
         screencopy,
+        hyprland,
         cursor_shape,
         text_input,
         gfx,

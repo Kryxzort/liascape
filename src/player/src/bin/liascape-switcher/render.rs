@@ -6,6 +6,8 @@
 
 use glow::HasContext;
 
+use crate::turn::Uv;
+
 const VS: &str = r#"#version 330 core
 uniform vec4 u_rect;   // x, y, w, h (px, top-left origin)
 uniform vec2 u_view;   // target size (px)
@@ -93,14 +95,16 @@ const BG_FS: &str = r#"#version 330 core
 in vec2 v_uv;
 uniform sampler2D u_tex;
 uniform float u_tex_a;
-uniform float u_tex_yinv;
+uniform vec2 u_uv_o;    // where the picture is read (`turn.rs` Uv)
+uniform vec2 u_uv_x;
+uniform vec2 u_uv_y;
 uniform vec4 u_dim;     // premultiplied
 uniform float u_opacity;
 out vec4 o;
 void main() {
     vec4 b = vec4(0.0);
     if (u_tex_a > 0.0) {
-        vec2 uv = vec2(v_uv.x, u_tex_yinv > 0.5 ? 1.0 - v_uv.y : v_uv.y);
+        vec2 uv = u_uv_o + v_uv.x * u_uv_x + v_uv.y * u_uv_y;
         b = vec4(texture(u_tex, uv).rgb, 1.0) * u_tex_a;
     }
     o = (u_dim + b * (1.0 - u_dim.a)) * u_opacity;
@@ -366,8 +370,9 @@ impl Renderer {
         unsafe { gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4) }
     }
 
-    /// The backdrop over the whole target: `blurred`'s picture (`tex_a` of it) under `dim`, the whole `opacity` of itself over what is drawn.
-    pub fn backdrop(&self, gl: &glow::Context, blurred: Option<(&Texture, bool)>, tex_a: f32, dim: Rgba, opacity: f32) {
+    /// The backdrop over the whole target: `blurred`'s picture, read as its `Uv` says (`tex_a` of it), under `dim`, the
+    /// whole `opacity` of itself over what is drawn.
+    pub fn backdrop(&self, gl: &glow::Context, blurred: Option<(&Texture, Uv)>, tex_a: f32, dim: Rgba, opacity: f32) {
         unsafe {
             let p = self.bg;
             self.quad(gl, p, [0.0, 0.0, self.view.0 as f32, self.view.1 as f32]);
@@ -376,10 +381,10 @@ impl Renderer {
             gl.bind_texture(glow::TEXTURE_2D, blurred.map(|b| b.0.id));
             gl.uniform_1_i32(u("u_tex").as_ref(), 0);
             gl.uniform_1_f32(u("u_tex_a").as_ref(), if blurred.is_some() { tex_a } else { 0.0 });
-            gl.uniform_1_f32(
-                u("u_tex_yinv").as_ref(),
-                if blurred.is_some_and(|b| b.1) { 1.0 } else { 0.0 },
-            );
+            let uv = blurred.map_or(Uv::UPRIGHT, |b| b.1);
+            gl.uniform_2_f32_slice(u("u_uv_o").as_ref(), &uv.o);
+            gl.uniform_2_f32_slice(u("u_uv_x").as_ref(), &uv.x);
+            gl.uniform_2_f32_slice(u("u_uv_y").as_ref(), &uv.y);
             gl.uniform_4_f32_slice(u("u_dim").as_ref(), &dim);
             gl.uniform_1_f32(u("u_opacity").as_ref(), opacity);
             self.draw(gl);

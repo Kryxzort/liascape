@@ -396,10 +396,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       enough for intricate setups the built-in triggers / actions can't express, scripting as the way out for advanced
       users, and no default action for "a game is running" (it is the user's rule).
 - [ ] The quick switcher's smaller bugs, found by reading it (`src/player/src/bin/liascape-switcher/`), worst first:
-      - On a turned monitor (portrait) the blurred desktop behind it is sideways: a screencopy comes in the output's own
-        orientation and nothing turns it back (`wl.rs` `surface_enter` has the output's `transform`, `app.rs`
-        `blur_desktop` ignores it). See it first on a headless Sway with `output … transform 90`; KWin's own picture
-        comes upright.
       - Its shortcut pressed while a pick is still starting does nothing: the faded-out switcher holds the lock until the
         CLI answers (up to seconds when no app runs) and takes the signal as a second close (`main.rs` `single_instance`,
         `app.rs` `close`). It should open again.

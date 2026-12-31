@@ -73,11 +73,15 @@ impl CompositorHandler for App {
         match (&self.capture, &self.screencopy, &self.shm) {
             (Capture::Waiting, Some(m), Some(_)) => {
                 let frame = m.capture_output(0, output, qh, CopyFrame);
+                let of = self.outputs.info(output).map_or((wl_output::Transform::Normal, None), |i| {
+                    (i.transform, i.modes.iter().find(|m| m.current).map(|m| m.dimensions))
+                });
                 self.capture = Capture::Copying {
                     frame,
                     buf: None,
                     offer: None,
                     y_invert: false,
+                    output: of,
                 };
             }
             (Capture::Waiting, _, _) => {
@@ -408,10 +412,11 @@ impl Dispatch2<scf::ZwlrScreencopyFrameV1, App> for CopyFrame {
                     buf: Some((mut pool, b)),
                     offer: Some(o),
                     y_invert,
+                    output,
                     ..
                 } = taken
                 {
-                    app.captured(&mut pool, o, y_invert);
+                    app.captured(&mut pool, o, y_invert, output);
                     b.destroy();
                 }
             }

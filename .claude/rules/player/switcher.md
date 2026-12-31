@@ -86,6 +86,11 @@ layer-shell client". Guard for everything below: `scripts/test-switcher.sh`.
   dim alone when the compositor can't copy or the copy takes longer than `CAPTURE_WAIT_MS` (a later copy could hold the
   switcher's own dim). Copy it whatever the background is: the list that names it isn't in yet, and a live change to
   Blur needs one from before the switcher drew.
+- Draw the copy upright on a turned or mirrored output (`turn.rs`): screencopy never says which way up it is. wlroots
+  and Hyprland before 0.57 copy the output's own buffer, transformed as `wl_output.transform` says; Hyprland since 0.57
+  copies the desktop upright. Decide by the copy's shape against the output's mode (`left_in`), and where that can't tell
+  (a half turn, a mirroring, a square panel) by Hyprland's version, asked on its socket only then; KWin's picture is
+  always upright. Guards: `turn.rs` tests, `scripts/test-switcher.sh` § drive "a monitor turned".
 - On KWin (no screencopy) ask its `org.kde.KWin.ScreenShot2` for the output's picture instead, off the loop
   (`kwin_capture.rs`: `CaptureScreen` by the output's name, native resolution, the caller's windows hidden, raw pixels
   down a pipe), at the same moment, under the same `CAPTURE_WAIT_MS` and through the same blur (`App::blur_desktop`); a

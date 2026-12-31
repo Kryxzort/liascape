@@ -9,7 +9,9 @@ use calloop::channel::Sender;
 use liascape_player::gfx::{Gfx, WindowTarget};
 use sctk::compositor::{CompositorState, FrameCallbackData, Region};
 use sctk::output::OutputState;
-use sctk::reexports::client::protocol::{wl_keyboard::WlKeyboard, wl_pointer::WlPointer, wl_seat::WlSeat, wl_shm};
+use sctk::reexports::client::protocol::{
+    wl_keyboard::WlKeyboard, wl_output, wl_pointer::WlPointer, wl_seat::WlSeat, wl_shm,
+};
 use sctk::reexports::client::{Connection, QueueHandle};
 use sctk::reexports::protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::WpCursorShapeDeviceV1;
 use sctk::reexports::protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3;
@@ -37,6 +39,7 @@ use crate::render::{Card, Renderer, Texture, delete_texture, hex, pm, texture, t
 use crate::stills::Stills;
 use crate::text::{self, Fonts, Weight};
 use crate::tiles::Tiles;
+use crate::turn::{self, Uv};
 
 /// What the loop hands the app from its threads.
 pub enum Msg {
@@ -78,6 +81,8 @@ pub enum Capture {
         /// The shm format, size and stride offered.
         offer: Option<(wl_shm::Format, u32, u32, u32)>,
         y_invert: bool,
+        /// The output's transform and its current mode: whether the copy comes turned (`turn.rs`).
+        output: (wl_output::Transform, Option<(i32, i32)>),
     },
     /// KWin has been asked for the screen (`kwin_capture.rs`): it has no wlr-screencopy.
     Asking,
@@ -87,7 +92,7 @@ pub enum Capture {
         sigma: f32,
         /// The copy as it came: blurred again at once when the blur's strength changes.
         raw: Texture,
-        y_invert: bool,
+        uv: Uv,
         at: f64,
     },
     Failed,
@@ -131,6 +136,8 @@ pub struct App {
     pub layer: LayerSurface,
     pub shm: Option<Shm>,
     pub screencopy: Option<ZwlrScreencopyManagerV1>,
+    /// The compositor is Hyprland (`turn.rs`: which way up its copies come).
+    pub hyprland: bool,
     pub cursor_shape: Option<CursorShapeManager>,
     /// The input method, when the compositor offers one (`ime.rs`).
     pub ime: Option<Ime>,
@@ -245,6 +252,7 @@ impl App {
         layer: LayerSurface,
         shm: Option<Shm>,
         screencopy: Option<ZwlrScreencopyManagerV1>,
+        hyprland: bool,
         cursor_shape: Option<CursorShapeManager>,
         text_input: Option<ZwpTextInputManagerV3>,
         gfx: Gfx,
@@ -270,6 +278,7 @@ impl App {
             layer,
             shm,
             screencopy,
+            hyprland,
             cursor_shape,
             ime: text_input.map(Ime::new),
             caret: None,
@@ -1729,22 +1738,26 @@ impl App {
         labels.get(&ICON)
     }
 
-    /// The copied desktop is in: upload it and blur it.
+    /// The copied desktop is in, from an output with this transform and mode: upload it and blur it.
     pub fn captured(
         &mut self,
         pool: &mut RawPool,
         (format, w, h, stride): (wl_shm::Format, u32, u32, u32),
         y_invert: bool,
+        (transform, mode): (wl_output::Transform, Option<(i32, i32)>),
     ) {
-        self.blur_desktop(pool.mmap(), (format, w, h, stride), y_invert);
+        let hyprland = self.hyprland;
+        let left = turn::left_in(transform, mode, (w, h), || hyprland && turn::hyprland_copies_upright());
+        self.blur_desktop(pool.mmap(), (format, w, h, stride), Uv::of(left, y_invert));
     }
 
-    /// The desktop's picture (`bytes`, rows `stride` apart, in shm `format`): upload it and blur it.
+    /// The desktop's picture (`bytes`, rows `stride` apart, in shm `format`, upright when read by `uv`): upload it and
+    /// blur it.
     pub fn blur_desktop(
         &mut self,
         bytes: &[u8],
         (format, w, h, stride): (wl_shm::Format, u32, u32, u32),
-        y_invert: bool,
+        uv: Uv,
     ) {
         let gl = &self.gfx.gl;
         if let Some(win) = &self.win {
@@ -1769,7 +1782,7 @@ impl App {
                 tex,
                 sigma,
                 raw,
-                y_invert,
+                uv,
                 at: self.now(),
             },
             Err(e) => {
@@ -1805,7 +1818,7 @@ pub fn upload_format(f: wl_shm::Format) -> Option<(usize, u32, u32)> {
 }
 
 /// The wall clock in ms, for the trace's open times (compared with the test's own clock).
-/// One background `mode`'s layer: its picture (and whether it is upside down), the picture's and the dim's amounts, and
+/// One background `mode`'s layer: its picture (and how it is read upright), the picture's and the dim's amounts, and
 /// what it shows (for the trace). Blur: the desktop's copy blurred under the theme's darkest colour. Dim: no picture
 /// at all, the dim alone at Settings' amount, so the compositor shows the desktop itself through it, live. Wallpaper:
 /// the wallpaper's picture fading in over the blur's dim, which it then replaces; the blur's dim alone while it
@@ -1818,7 +1831,7 @@ fn backdrop_layer<'a>(
     wall: &'a Wall,
     now: f64,
     motion: bool,
-) -> (Option<(&'a Texture, bool)>, f32, f32, &'static str) {
+) -> (Option<(&'a Texture, Uv)>, f32, f32, &'static str) {
     let fade = if motion { anim::PREVIEW_FADE_MS } else { anim::FADE_MS };
     let dim_a = if look.translucent { 0.58 } else { 0.86 };
     match mode {
@@ -1826,13 +1839,13 @@ fn backdrop_layer<'a>(
         "wallpaper" => match wall {
             Wall::Done { tex, at } => {
                 let k = progress(now, *at, fade) as f32;
-                (Some((tex, false)), k, dim_a * (1.0 - k), "wallpaper")
+                (Some((tex, Uv::UPRIGHT)), k, dim_a * (1.0 - k), "wallpaper")
             }
             _ => (None, 0.0, dim_a, "dim"),
         },
         _ => match capture {
-            Capture::Done { tex, y_invert, at, .. } => {
-                (Some((tex, *y_invert)), progress(now, *at, fade) as f32, dim_a, "blur")
+            Capture::Done { tex, uv, at, .. } => {
+                (Some((tex, *uv)), progress(now, *at, fade) as f32, dim_a, "blur")
             }
             _ => (None, 0.0, dim_a, "dim"),
         },

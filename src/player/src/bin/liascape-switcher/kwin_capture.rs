@@ -19,6 +19,7 @@ use smithay_client_toolkit as sctk;
 use zbus::zvariant::{Fd, OwnedValue, Value};
 
 use crate::app::{App, Capture};
+use crate::turn::Uv;
 
 /// How long KWin's answer and its pixels may take. The open gives up sooner on its own; this only ends the thread.
 /// zbus has no limit for the connection itself: a bus that never finishes its handshake leaves the thread waiting until
@@ -76,7 +77,7 @@ fn answered(app: &mut App, res: Result<Shot, String>, asked: f64) {
                 "desktop",
                 json!({ "via": "kwin", "size": [s.width, s.height], "took_ms": ms }),
             );
-            app.blur_desktop(&s.px, (s.format, s.width, s.height, s.stride), false);
+            app.blur_desktop(&s.px, (s.format, s.width, s.height, s.stride), Uv::UPRIGHT);
         }
         Err(e) => {
             app.trace("desktop", json!({ "via": "kwin", "error": e, "took_ms": ms }));

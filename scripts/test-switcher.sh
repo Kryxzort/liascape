@@ -45,7 +45,8 @@
 #            Dim; an input method (scripts/test-fixtures/wl-input-method.py, a zwp_input_method_v2 client the Sway relays
 #            the text input to): turned on for the search box, its preedit drawn underlined at the caret and not yet searched
 #            (the clause it highlights inverted), its commit "日本" finding a Japanese title, its delete_surrounding_text, the search text sent back, plain keys
-#            still typing beside it, the same in the grid (drawn in its search box), turned off on close; opened on the
+#            still typing beside it, the same in the grid (drawn in its search box), turned off on close; the blurred
+#            desktop upright on a monitor turned or mirrored each of the eight ways; opened on the
 #            second of two identical outputs, Enter names it and (Keybinds act on: the focused screen) plays there alone.
 #  kwin:     the real switcher in a private headless KWin (no screencopy; its own bus): the desktop copied through
 #            KWin's screenshot (org.kde.KWin.ScreenShot2) and blurred, opening under 1 s; typing, the grid and Esc by a
@@ -584,6 +585,7 @@ EOF
   # Measures of a screenshot (a PPM): `ppm px <shot> X Y` → R G B; `ppm row <shot> Y X0 X1` → the row's mean (all
   # channels) and how sharp it is (its steepest step between neighbours over its range: about 1 at a hard edge, near 0
   # blurred); `ppm diff <a> <b> Y X0 X1` → the largest difference between two shots' rows;
+  # `ppm size <shot>` → its width and height;
   # `ppm near <shot> #rrggbb X0 X1 Y0 Y1` → how much of that box is about that colour, in percent.
   ppm() { python3 -I - "$@" <<'PY'
 import sys
@@ -610,6 +612,9 @@ elif op == 'row':
 elif op == 'diff':
     ra, rb = row(a[0], *map(int, a[2:5])), row(a[1], *map(int, a[2:5]))
     print(max(abs(p[c] - q[c]) for p, q in zip(ra, rb) for c in range(3)))
+elif op == 'size':
+    d, w = load(a[0])
+    print(w, len(d) // 3 // w)
 elif op == 'near':
     want = [int(a[1][i:i+2], 16) for i in (1, 3, 5)]
     x0, x1, y0, y1 = map(int, a[2:6])
@@ -1168,11 +1173,56 @@ print(int(left + 2 * (cw + 22) + cw / 2), int(144 + round(cw * 9 / 16) / 2))")"
   key Escape; gone >/dev/null
   settings '.Morphs = true | .SwitcherBackground = "blur"'
 
+  # A turned or mirrored monitor, all eight transforms: the blurred desktop behind stands as the desktop itself does
+  # (turn.rs). The desktop is four quarters of one colour each, so every transform but none moves some of them. The
+  # control: grim's own picture of it, upright whatever the transform. Each corner of the switcher's backdrop is then
+  # that corner's colour under the dim the trace names, over the theme's darkest colour, and nearer to it than to any
+  # other quarter's (the blur's reach is far from its middle: only rounding is let through). Translucency's lighter dim
+  # keeps the four well apart.
+  SWS=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock 2>/dev/null | head -1)
+  sw() { swaymsg -s "$SWS" "$@"; }
+  ffmpeg -nostdin -loglevel error -y -f lavfi -i "color=c=red:size=640x360" -f lavfi -i "color=c=lime:size=640x360" \
+    -f lavfi -i "color=c=blue:size=640x360" -f lavfi -i "color=c=yellow:size=640x360" \
+    -filter_complex "[0][1][2][3]xstack=inputs=4:layout=0_0|w0_0|0_h0|w0_h0" -frames:v 1 "$T/quarters.png"
+  settings '.LiveWallpaperBehindAllTabs = true'
+  sw output HEADLESS-1 bg "$T/quarters.png" stretch >/dev/null 2>&1
+  crust=$(list | jq -r .look.theme.bgCrust)
+  # a shot's four corners, 40 px in, a line each: top left, top right, bottom left, bottom right
+  corners() { local w h x y; read -r w h <<<"$(ppm size "$T/$1.ppm")"
+    for y in 40 $((h - 40)); do for x in 40 $((w - 40)); do px "$1" "$x" "$y"; done; done; }
+  # those of the desktop, each the picture's own quarter (a full channel over 200, an empty one under 55)
+  desk_stands() { awk '{ s = s ($1 > 200) ($2 > 200) ($3 > 200) " "; for (i = 1; i < 4; i++) if ($i >= 55 && $i <= 200) s = s "? " }
+    END { exit s != "100 010 001 110 " }' "$T/turn-desk.txt"; }
+  for t in normal 90 180 270 flipped flipped-90 flipped-180 flipped-270; do
+    sw output HEADLESS-1 transform "$t" >/dev/null 2>&1
+    # the desktop drawn again for it
+    stands=no
+    for _ in $(seq 1 60); do shot turn-desk; corners turn-desk > "$T/turn-desk.txt"
+      [ "$(sw -t get_outputs -r | jq -r '.[] | select(.name == "HEADLESS-1").transform')" = "$t" ] && desk_stands && { stands=yes; break; }; sleep 0.1; done
+    if [ $stands = no ]; then
+      bad "drive: a monitor turned \"$t\": its desktop's corners are $(tr '\n' ',' < "$T/turn-desk.txt"): it proves nothing"; continue; fi
+    open; l=$(ev '.ev == "shown"' 10); sleep 0.6; shot "turn-$t"; corners "turn-$t" > "$T/turn-got.txt"
+    dim=$(evs '.ev == "backdrop"' | tail -1 | jq -r 'select(.shows == "blur") | .dim')
+    key Escape; gone >/dev/null
+    check "drive: a monitor turned \"$t\": the blurred desktop stands as the desktop does" \
+      "$(jq -r .capture <<<"$l") $(python3 -I - "$T/turn-desk.txt" "$T/turn-got.txt" "${dim:-none}" "$crust" <<'PY'
+import sys
+desk, got = ([tuple(map(int, l.split())) for l in open(f)] for f in sys.argv[1:3])
+if sys.argv[3] == 'none' or len(got) != 4: sys.exit(print('no blurred desktop'))
+dim, crust = float(sys.argv[3]), [int(sys.argv[4][i:i+2], 16) for i in (1, 3, 5)]
+want = [[c * (1 - dim) + k * dim for c, k in zip(p, crust)] for p in desk]
+off = lambda p, q: max(abs(a - b) for a, b in zip(p, q))
+at = [min(range(4), key=lambda k: off(g, want[k])) for g in got]
+print('upright' if at == [0, 1, 2, 3] and max(map(off, got, want)) < 6 else 'quarters %s, %s want %s' % (at, got, want))
+PY
+)" "done upright"
+  done
+  sw output HEADLESS-1 transform normal >/dev/null 2>&1; sw output HEADLESS-1 bg "$T/desk.png" fill >/dev/null 2>&1
+  settings '.LiveWallpaperBehindAllTabs = false'
+
   # Two outputs of one make and model: the switcher tells the pick which one it opened on, and Enter plays there alone
   # when the keybinds act on the focused screen. The player's outputs are the Sway's, by the words the switcher named.
   # Guard: this section
-  SWS=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock 2>/dev/null | head -1)
-  sw() { swaymsg -s "$SWS" "$@"; }
   sw create_output >/dev/null 2>&1
   for _ in $(seq 1 60); do [ "$(sw -t get_outputs -r 2>/dev/null | jq length)" = 2 ] && break; sleep 0.05; done
   sw output HEADLESS-2 position $W 0 >/dev/null 2>&1
