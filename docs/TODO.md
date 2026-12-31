@@ -395,10 +395,11 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       `docs/superpowers/plans/2026-10-29-game-running-signal-DRAFT.md` (cases to compose with). Settled: general-purpose
       enough for intricate setups the built-in triggers / actions can't express, scripting as the way out for advanced
       users, and no default action for "a game is running" (it is the user's rule).
-- [ ] The quick switcher's smaller bugs, found by reading it (`src/player/src/bin/liascape-switcher/`), worst first:
-      - Its shortcut pressed while a pick is still starting does nothing: the faded-out switcher holds the lock until the
-        CLI answers (up to seconds when no app runs) and takes the signal as a second close (`main.rs` `single_instance`,
-        `app.rs` `close`). It should open again.
+- [ ] After 0.1.0: the quick switcher's shortcut pressed while a pick is still starting does nothing: the faded-out switcher
+      holds the lock until the CLI answers (up to seconds when no app runs) and takes the signal as a second close
+      (`src/player/src/bin/liascape-switcher/main.rs` `single_instance`, `app.rs` `close`). It should open again. A fix is on
+      the branch `w5-switcher-reopen` (the process executes itself again and hands on its lock and the pick), its window
+      checks not run; look for a smaller one first.
 
 ## liascape-player
 - [ ] For 0.1.0 if ordinary defaults show it too: auto-mute (on by default) may cost far more than it should while no other
