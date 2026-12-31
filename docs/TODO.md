@@ -577,6 +577,26 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       command or another window lifts the hold in the player, but sends the open page nothing about it, so the now-playing
       line and the item sidebar say it still loops until a reload (`kept` in `app/ui/src/store/index.ts`; the page clears it
       only for its own Plays). Found reading the code, not reproduced.
+- [ ] Card pictures and preview clips that stay wrong or missing (read in the code, not reproduced):
+      1. A wallpaper imported by a link (not a watched folder's) whose file is replaced at the same path keeps its old preview
+         clip, trimmed GIF and still: `ClipStore.StampOf`, `ServerHost.LocalHash`, `LibraryService.FilesVersionOf` and
+         `PreviewBackfill.StampOf` read the link's own time and size, not its target's, and the thumbnail made at import isn't
+         made again.
+      2. A Browse card whose picture failed twice (offline for a moment) stays empty until the list is built again
+         (`Card.tsx` takes an error as "in"): ask again when the network is back, without a repaint of the cards at rest.
+      3. A picture cut off by a full disk is kept as the card's still or trimmed GIF for good: `ExtractStill` and
+         `CacheGifTrimmed` (`ServerHost.cs`) take any file that isn't empty, whatever ffmpeg's exit code. An error page
+         answered with 200 is kept as the preview too (`DownloadPreview` checks no first bytes).
+      4. A video whose size ffprobe couldn't read in 20 s (a busy or sleeping disk) has no preview clip until a restart, and is
+         remembered as broken (`ClipStore.Probe` keeps the failure); a clip that failed isn't tried again for an hour though
+         its file was replaced (`ClipStore._failed` has no file stamp); and a card told once that there is no clip never asks
+         again (`useClipSrc`).
+      5. Liascape opened again while its worker still makes previews can delete the clip being written (`ClipStore.Sweep` takes
+         every temporary file, before the worker has stopped); one that ends in those seconds is remembered as broken and
+         no longer made ahead of its card. Leave the ones written to in the last minutes.
+      6. Wallpapers restored, downloaded again or updated by Steam, and a library whose clips were cleared in
+         Settings, have no previews made ahead until the next start, sync or import (no `PreviewBackfill.Kick`): each
+         card makes its own as it scrolls into view.
 - [ ] The adapter-vs-schema check (`scripts/check-player-api-schema.py`) resolves a field to the shape that produces it:
       a read of `p` from `state.programs[]` is checked against `ProgramStatus` (a rename of `path` there is missed while
       another shape still has a `path`), and a compared string (`Str(p, "phase") is "scheduled"`) against that shape's
