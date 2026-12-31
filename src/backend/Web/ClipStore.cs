@@ -39,8 +39,9 @@ namespace Liascape.Web;
 //     kept and removed the same way (Lead cuts its fade-from-black).
 //   - a replaced file goes after GRACE, so a card still playing it can hand over to the new one first; a name that is the
 //     item's clip again before then (re-made under it, or kept) stays (Superseded).
-//   - deleted with its library item (trash, delete, clear) and at start-up when its source is gone; clips of items outside
-//     the library (Browse's Wallpaper Engine folder) share a size-capped LRU (OUTSIDE_CAP).
+//   - deleted with its library item (trash, delete, clear) and at start-up when its source is gone, not when it is only on a
+//     drive that is away; clips of items outside the library (Browse's Wallpaper Engine folder) share a size-capped LRU
+//     (OUTSIDE_CAP).
 // Every clip file is immutable under its name (`v`), which the UI puts in the <video> URL: a URL never changes content
 // under Chromium's media cache. Guard: matrix clip:params, clip:size, clip:shortToFull, clip:hoverHandoff.
 public static class ClipStore
@@ -997,7 +998,7 @@ public static class ClipStore
 
     // At start-up: what no card can ask for any more goes — unfinished encodes, the older layout's clips, the clips of a
     // source that is gone (an item trashed or deleted while the backend was down) or changed, every clip but the newest
-    // full one of an item (and its stand-in once it has one).
+    // full one of an item (and its stand-in once it has one). A source that is only away keeps its clips.
     public static void Sweep()
     {
         if (!Directory.Exists(Dir)) return;
@@ -1014,7 +1015,8 @@ public static class ClipStore
         foreach (var (item, clips) in byItem)
         {
             var src = ReadSrc(item);
-            if (src == null || !File.Exists(src)) { ForgetItem(item); continue; }
+            if (src == null) { ForgetItem(item); continue; }
+            if (!File.Exists(src)) { if (!Away(src)) ForgetItem(item); continue; }
             var stamp = StampOf(new FileInfo(src));
             var cur = clips.Where(c => c.Stamp == stamp).ToList();
             var keep = Best(cur.Where(c => c.Full)) ?? Best(cur);
@@ -1023,6 +1025,13 @@ public static class ClipStore
         }
         PruneOutside();
     }
+
+    // A missing file the library still has: its link, or its item's, leads to a drive that isn't mounted (yet, at login), or the
+    // whole library is on one. Its clips are hours of encoding, and the card asks for them again once the drive is back.
+    // Guard: scripts/test-clip-sweep.sh case 14
+    private static bool Away(string src) =>
+        LibraryStore.Locate(src) is { } loc
+        && (LibraryService.IsSymlink(src) || (!Directory.Exists(LibraryStore.ItemDir(loc)) && LibraryStore.Removed([src]).Count == 0));
 
     // the size cap for clips of items outside the library: the least recently played go first
     private static int _pruning;

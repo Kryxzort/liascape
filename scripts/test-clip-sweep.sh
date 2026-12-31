@@ -34,6 +34,8 @@
 #     grace (its file still there) becomes the item's clip again.
 # 13. an inactive app whose off-screen cards were last asked for before a quality change (their box and quality are the old
 #     ones) shrinks their clips at the quality they have now, never back to the old one.
+# 14. a start while the drive of linked items isn't mounted (a Steam item's folder link, an import's file link) keeps their
+#     clips, played again as they were once it is back; the clip of an item whose own file is gone goes.
 # Never touches ~/.config/liascape, ~/.cache or the real library; everything it started is stopped on exit.
 #
 # Usage: scripts/test-clip-sweep.sh [--no-build]   LIASCAPE_BACKEND_DLL=<dll>: another backend build (a RED run).
@@ -476,6 +478,31 @@ waitshrunk 0 || bad "the shrinks never settled"
 check "asked again: w1 stays at 640 px, High" "$(fullw w1) $(fulls w1)" "w1:640 w1:2"
 check "one shrink in all" "$(grep -c 'clips: shrank' "$LOG")" 1
 api -X POST "$U/clip/shrink" -d '{"idle":false,"items":[]}' >/dev/null
+stopbe
+
+echo "== 14. a start while a drive is away keeps the clips of what is on it"
+mkdir -p "$T/drive/9001" "$LIB/local" "$LIB/imported/lnk" "$LIB/imported/gone"
+ffmpeg -nostdin -loglevel error -y -f lavfi -i "testsrc2=size=640x360:rate=30" -t 5 -c:v libx264 -preset ultrafast -pix_fmt yuv420p "$T/drive/9001/v.mp4" \
+  || bad "ffmpeg can't make the fixture"
+echo '{"type":"video","file":"v.mp4","title":"on the drive"}' > "$T/drive/9001/project.json"
+cp "$T/drive/9001/v.mp4" "$T/drive/lnk.mp4"; cp "$T/drive/9001/v.mp4" "$(P gone)"
+ln -s "$T/drive/9001" "$LIB/local/9001"; ln -s "$T/drive/lnk.mp4" "$(P lnk)"
+STEAM=$LIB/local/9001/v.mp4
+vof() { api "$U/clip?path=$(jq -rn --arg p "$1" '$p|@uri')&info=1&w=300&h=180&q=high" | jq -r '[.v, .full] | join(" ")'; }
+clipsof() { ls "$CD" | grep "^$(printf '%s' "$1" | sha256sum | cut -c1-24)" | tr '\n' ' '; }
+start run9
+steam0=$(vof "$STEAM") lnk0=$(vof "$(P lnk)") gone0=$(vof "$(P gone)")
+check "each has its clip" "$(printf '%s\n' "$steam0" "$lnk0" "$gone0" | grep -c '_full true$')" 3
+files0="$(clipsof "$STEAM")$(clipsof "$(P lnk)")"
+stopbe
+mv "$T/drive" "$T/unplugged"; rm -f "$(P gone)"
+start run10
+for _ in $(seq 1 100); do [ -z "$(clipsof "$(P gone)")" ] && break; sleep 0.1; done
+check "the clip of the deleted file is gone (the sweep ran)" "$(clipsof "$(P gone)")" ""
+sleep 1
+check "the clips of what is on the drive stay" "$(clipsof "$STEAM")$(clipsof "$(P lnk)")" "$files0"
+mv "$T/unplugged" "$T/drive"
+check "the drive back: the same clips play" "$(vof "$STEAM") / $(vof "$(P lnk)")" "$steam0 / $lnk0"
 rm -f "$T/no-hold"
 stopbe
 
