@@ -44,7 +44,7 @@ public static partial class LibraryTrash
         return Directory.Exists(dir) && !LibraryService.IsSymlink(batchDir) && !LibraryService.IsSymlink(dir) ? dir : null;
     }
 
-    private static bool There(string path) => Directory.Exists(path) || File.Exists(path) || LibraryService.IsSymlink(path);
+    internal static bool There(string path) => Directory.Exists(path) || File.Exists(path) || LibraryService.IsSymlink(path);
 
     private static LibraryService.TrashedEntry? Read(string file, string key)
     {
@@ -92,7 +92,7 @@ public static partial class LibraryTrash
                         rows.Add(new Row(Path.GetFileName(batchDir), source, key, e?.Title ?? e?.Meta?.Title ?? key, e?.DeletedAt ?? File.GetLastWriteTimeUtc(file),
                             item?.IsScene ?? e?.IsScene ?? false, item?.VideoPath, item?.ThumbnailPath, item?.AnimatedThumbnailPath, item?.FilesVersion,
                             link ? 0 : BytesOf(folder), link,
-                            e == null ? Unreadable : BlockedBy(source, key, e, idx),
+                            e == null ? Unreadable : BlockedBy(source, key, e, idx, folder),
                             !link || Directory.Exists(folder) || SteamsNow(source, key) != null ? null : SteamRemoved(source, folder) ? "Steam has removed its files. Bringing it back subscribes to it again."
                                 : "The files it links to can't be found now."));
                     }
@@ -143,7 +143,7 @@ public static partial class LibraryTrash
         {
             foreach (var (batch, source, key, file) in Records())
             {
-                if (LeftBy(source, key, file) != null) { left.Add((batch, source, key, file)); continue; }
+                if (LeftBy(source, key, file) != null || LibraryService.IsSymlink(Aside(Path.Combine(Path.GetDirectoryName(file)!, key)))) { left.Add((batch, source, key, file)); continue; }
                 if (!start) continue;
                 if (!indexes.TryGetValue(source, out var idx)) indexes[source] = idx = LibraryStore.LoadIndex(source);
                 if (EntryLeft(source, key, file, idx)) left.Add((batch, source, key, file));
@@ -153,10 +153,48 @@ public static partial class LibraryTrash
         return left;
     }
 
-    // the record, when its folder is in the library and not in the trash, else null
-    private static LibraryService.TrashedEntry? LeftBy(string source, string key, string file) =>
-        !There(Path.Combine(Path.GetDirectoryName(file)!, key)) && LibraryStore.ItemDir((source, key)) is var to && There(to)
-        && Read(file, key) is { Inode: { } inode } e && Liascape.Web.LibraryFactsOps.InodeOf(to) == inode ? e : null;
+    // the record, when its folder is in the library and not in the trash, else null. A link in the trash in its place is the one the
+    // folder came back for (LibraryService.Swap).
+    private static LibraryService.TrashedEntry? LeftBy(string source, string key, string file)
+    {
+        string from = Path.Combine(Path.GetDirectoryName(file)!, key), to = LibraryStore.ItemDir((source, key));
+        bool link = LibraryService.IsSymlink(from);
+        if (!There(to) || (link ? LibraryService.IsSymlink(to) : There(from))) return null;
+        return Read(file, key) is { Inode: { } inode } e && (!link || e.Returning) && Liascape.Web.LibraryFactsOps.InodeOf(to) == inode ? e : null;
+    }
+
+    // where the library's link waits while a trashed folder takes its place, on a file system that can't swap the two
+    internal static string Aside(string trashed) => Path.Combine(Path.GetDirectoryName(trashed)!, $".{Path.GetFileName(trashed)}.link");
+    // the link a folder came back for, out of the trash: only ever a link, never what it leads to
+    internal static void DropLink(string trashed)
+    {
+        foreach (var at in new[] { trashed, Aside(trashed) })
+            if (LibraryService.IsSymlink(at)) try { File.Delete(at); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Console.WriteLine($"library: trash: {at}: {e.Message}"); }
+    }
+
+    // The same Workshop item's place in the library's other Workshop folder (Steam's in local/, an own download in workshop/)
+    internal static (string Source, string Key)? OtherOf(string source, string key) =>
+        source == LibraryStore.Local ? (LibraryStore.Workshop, key) : source == LibraryStore.Workshop ? (LibraryStore.Local, key) : null;
+    // Whether the library has it there, so that it would be there twice. A link that leads nowhere has nothing: a folder with
+    // files comes back, and that link goes after it (DropDeadOther).
+    internal static bool InOther(string source, string key, string trashed) => OtherOf(source, key) is { } other && LibraryStore.ItemDir(other) is var at && There(at)
+        && (!DeadLink(at) || LibraryService.IsSymlink(trashed));
+    private static bool DeadLink(string at) => LibraryService.IsSymlink(at) && !Directory.Exists(at);
+    internal static void DropDeadOther(string source, string key)
+    {
+        if (OtherOf(source, key) is not { } other || LibraryStore.ItemDir(other) is var at && !DeadLink(at) || LibraryService.IsSymlink(LibraryStore.ItemDir((source, key)))) return;
+        try
+        {
+            LibraryStore.UpdateIndex(other.Source, idx =>
+            {
+                if (!DeadLink(at)) return false;
+                File.Delete(at);
+                Console.WriteLine($"library: restore: {source}/{key} is back; the link {other.Source}/{key}, which led nowhere, is gone");
+                return LibraryStore.DropEntry(idx, key);
+            });
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Console.WriteLine($"library: restore: {other.Source}/{key}: {e.Message}"); }
+    }
 
     // a delete moved the folder and never took its entry out of the index
     private static bool EntryLeft(string source, string key, string file, Dictionary<string, LibMeta> idx) =>
@@ -177,8 +215,16 @@ public static partial class LibraryTrash
                 try
                 {
                     bool has = false, deleted = false;
+                    string trashed = Path.Combine(Path.GetDirectoryName(file)!, key), at = LibraryStore.ItemDir((source, key));
                     bool read = LibraryStore.UpdateIndex(source, idx =>
                     {
+                        // a swap cut short with its folder in the trash: the link is the library's again, unless something has its place
+                        if (LibraryService.IsSymlink(Aside(trashed)) && There(trashed))
+                        {
+                            if (There(at)) File.Delete(Aside(trashed)); else LibraryService.MoveNew(Aside(trashed), at);
+                            if (Read(file, key) is { Returning: true } r) Stay(file, r with { Returning = false }, trashed);
+                            return false;
+                        }
                         if (start && EntryLeft(source, key, file, idx)) return deleted = LibraryStore.DropEntry(idx, key);
                         if (LeftBy(source, key, file) is not { } e) return false; // a delete's, over by now
                         if (!e.Returning)
@@ -187,13 +233,18 @@ public static partial class LibraryTrash
                             deleted = true;
                             return LibraryStore.DropEntry(idx, key);
                         }
-                        has = idx.ContainsKey(key) || LibraryStore.KeptEntry(idx, key) != null || (e.Raw == null && e.Meta == null);
+                        // (the entry of a link the folder came back for is not its own)
+                        bool swapped = LibraryService.IsSymlink(trashed) || LibraryService.IsSymlink(Aside(trashed));
+                        has = (!swapped && (idx.ContainsKey(key) || LibraryStore.KeptEntry(idx, key) != null)) || (e.Raw == null && e.Meta == null);
                         if (has) return false;
+                        LibraryStore.DropEntry(idx, key);
                         PutEntry(idx, key, e);
                         return true;
                     }, out bool written);
                     if (deleted) Console.WriteLine($"library: delete: {source}/{key}, cut short, is in the trash");
                     if (deleted || !read || !(has || written)) continue;
+                    DropLink(trashed);
+                    DropDeadOther(source, key);
                     File.Delete(file);
                     try { Directory.Delete(Path.GetDirectoryName(file)!); } catch { } // empty folders only
                     DropEmpty(batch);
@@ -206,10 +257,13 @@ public static partial class LibraryTrash
 
     // Said on disk before a restore or an Undo moves the folder: cut short right after, it isn't taken for a delete (Mend). One
     // that can't say so throws, and the wallpaper stays in the trash. Under the index lock.
-    internal static void Return(string record, LibraryService.TrashedEntry e) => Write(record, e with { Returning = true });
-    // its folder is in the trash again, or never left it: the record as it was
-    internal static void Stay(string record, LibraryService.TrashedEntry e)
+    internal static void Return(string record, LibraryService.TrashedEntry e) =>
+        Write(record, e with { Returning = true, Inode = e.Inode ?? Liascape.Web.LibraryFactsOps.InodeOf(Path.Combine(Path.GetDirectoryName(record)!, e.Key)) });
+    // Its folder (`trashed`) is in the trash again, or never left it: the record as it was. One that couldn't go back is in the
+    // library, and its record goes on saying so.
+    internal static void Stay(string record, LibraryService.TrashedEntry e, string trashed)
     {
+        if (!There(trashed) || Liascape.Web.LibraryFactsOps.InodeOf(trashed) is { } now && e.Inode is { } its && now != its) return;
         try { Write(record, e); }
         catch (Exception x) when (x is IOException or UnauthorizedAccessException) { Console.WriteLine($"library: trash: {record}: {x.Message}"); }
     }
@@ -228,7 +282,7 @@ public static partial class LibraryTrash
         catch { try { File.Delete(part); } catch { } throw; }
     }
 
-    private static void PutEntry(Dictionary<string, LibMeta> idx, string key, LibraryService.TrashedEntry e)
+    internal static void PutEntry(Dictionary<string, LibMeta> idx, string key, LibraryService.TrashedEntry e)
     {
         if (e.Raw != null) LibraryStore.PutKeptEntry(idx, key, new(e.Raw, e.RawField ?? ""));
         else if (e.Meta != null) idx[key] = e.Meta;
@@ -296,11 +350,13 @@ public static partial class LibraryTrash
     // Why the library has no place for it now, in words for the user; null when it has. Anything with its name counts, the same
     // wallpaper imported or downloaded again too: a folder, a link whose target is gone, an index entry alone (an import puts
     // a folder's new files in place while its entry stays). So does the same Workshop item under the library's other Workshop
-    // folder (Steam's copy in local/, a download of its own in workshop/): it would be there twice.
-    private static string? BlockedBy(string source, string key, LibraryService.TrashedEntry e, Dictionary<string, LibMeta> idx)
+    // folder (Steam's copy in local/, a download of its own in workshop/): it would be there twice. Only a link to the same
+    // wallpaper gives its place to a deleted folder with the files (LibraryService.LinkInPlace).
+    private static string? BlockedBy(string source, string key, LibraryService.TrashedEntry e, Dictionary<string, LibMeta> idx, string trashed)
     {
         bool steams = source is LibraryStore.Local or LibraryStore.Workshop;
-        if (steams && There(LibraryStore.ItemDir((source == LibraryStore.Local ? LibraryStore.Workshop : LibraryStore.Local, key)))) return Again;
+        if (InOther(source, key, trashed)) return Again;
+        if (LibraryService.LinkInPlace(source, e, trashed, idx)) return null;
         var live = idx.GetValueOrDefault(key);
         var kept = LibraryStore.KeptEntry(idx, key);
         if (!There(LibraryStore.ItemDir((source, key))) && ((live == null && kept == null) || OwnEntry(e, live, kept))) return null;
@@ -320,7 +376,7 @@ public static partial class LibraryTrash
         if (SourceDirOf(BatchDir(id.Batch!), source) is not { } dir || !File.Exists(Path.Combine(dir, key + RecordSuffix)) || !There(Path.Combine(dir, key)))
             return new(true, key, null, null);
         if (Read(Path.Combine(dir, key + RecordSuffix), key) is not { } e) return new(false, key, Unreadable, null);
-        var blocked = BlockedBy(source, key, e, LibraryStore.LoadIndex(source));
+        var blocked = BlockedBy(source, key, e, LibraryStore.LoadIndex(source), Path.Combine(dir, key));
         if (blocked != null && !There(Path.Combine(dir, key))) return new(true, key, null, null); // that is itself: another restore has just taken it
         return new(false, e.Title ?? e.Meta?.Title ?? key, blocked,
             e.WorkshopId ?? e.Meta?.WorkshopId ?? (source is LibraryStore.Local or LibraryStore.Workshop ? key : null));
@@ -350,22 +406,25 @@ public static partial class LibraryTrash
             Directory.CreateDirectory(LibraryStore.SourceDir(source));
             bool read = LibraryStore.UpdateIndex(source, _ =>
             {
-                bool moved = false, entry = e.Raw != null || e.Meta != null;
+                bool moved = false, swapped = false, entry = e.Raw != null || e.Meta != null;
                 // its own write inside the outer one's lock, so the folder's way back is under that lock too
                 LibraryStore.UpdateIndex(source, idx =>
                 {
-                    if ((why = BlockedBy(source, key, e, idx)) != null) return false;
+                    if ((why = BlockedBy(source, key, e, idx, from)) != null) return false;
                     LibraryService.TestPause("LIASCAPE_TEST_RESTORE_SLOW", key); // where a download could still take the name
                     Return(record, e);
-                    moved = LibraryService.MoveNew(from, to);
-                    if (!moved) { why = BlockedBy(source, key, e, idx) ?? Again; return false; }
+                    if (LibraryService.LinkInPlace(source, e, from, idx)) { LibraryService.SwapIn(from, to); moved = swapped = true; }
+                    else moved = LibraryService.MoveNew(from, to);
+                    if (!moved) { why = BlockedBy(source, key, e, idx, from) ?? Again; return false; }
+                    LibraryService.TestPause("LIASCAPE_TEST_RESTORE_MOVED", key); // the folder back, its entry not yet
+                    if (swapped && entry) LibraryStore.DropEntry(idx, key); // the link's
                     PutEntry(idx, key, e);
                     return entry;
                 }, out bool written);
                 if (moved && entry && !written)
                 {
                     why = "Your library's index couldn't be written. It is still in the trash.";
-                    LibraryService.MoveNew(to, from);
+                    if (swapped) LibraryService.Swap(from, to); else LibraryService.MoveNew(to, from);
                 }
                 else if (moved) Supersede(source, key, record);
                 return false;
@@ -375,11 +434,13 @@ public static partial class LibraryTrash
         catch (Exception x) when (x is IOException or UnauthorizedAccessException) { why = $"It couldn't be moved: {x.Message}"; }
         if (why != null)
         {
-            if (There(from)) Stay(record, e);
+            Stay(record, e, from);
             Console.WriteLine($"library: restore: {source}/{key} stays in the trash: {why}");
             return new Outcome(null, Why: why);
         }
         _bytes.TryRemove(from, out _);
+        if (!LibraryService.IsSymlink(to)) DropLink(from);
+        DropDeadOther(source, key);
         try { File.Delete(record); } catch { }
         try { Directory.Delete(dir); } catch { } // empty folders only
         DropEmpty(batchDir);

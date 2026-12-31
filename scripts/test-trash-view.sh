@@ -46,6 +46,9 @@
 #            stays, the wallpaper is listed and comes back whole
 #  delete during an Undo: another process deletes the wallpaper between its folder's way back and its entry's: its details stay
 #            with it in the trash, and the index keeps nothing of it
+#  link in its place: the library's own copy deleted while Steam has the item, whose folder the sync links: Undo and the list's
+#            restore bring the copy back in the link's place, so it outlives Steam's folder; the link's target away; a failed move, an
+#            index that can't be written and a kill at each step (one swap, or three moves) lose neither; the other Workshop folder
 #  unread:   a trash that can't be read is a 500, never an empty list
 #  steam:    a link into Steam's folder whose item Steam has removed: listed with what a restore means, back as the link (`waits`);
 #            one whose unsubscribe still waits: taken back; Wallpaper Engine moved to another Steam library: the link follows
@@ -691,6 +694,111 @@ check "deleted by another process during its Undo: in the list, nothing left in 
 restore n >/dev/null
 check "deleted by another process during its Undo: comes back whole" "$(said) $(sum "$LIB/imported/n") $(own imported n)" "[[\"n\"],[]] $N $NE"
 stop2; stopbe; startbe
+
+echo "== link in its place"
+order() { get /playlist/state | jq -c '[.videoPaths[] | split("/") | .[-2:] | join("/")]'; }
+bars() { post /playlist/state "$(jq -cn --arg l "$LIB" '{videoPaths: [$ARGS.positional[] | $l + "/" + .], name: null}' --args "$@")" >/dev/null; }
+undo() { curl -s -m 20 -o "$T/body" -H "X-Liascape-Token: $TOKEN" -H 'Content-Type: application/json' --data '' "$U/library/undo"; }
+# linked ID TITLE: the library's own copy deleted while Steam still has the item, whose folder the sync then links
+linked() {
+  scene local "$1" "$2"; mkdir -p "$WE/$1"; cp "$LIB/local/$1"/* "$WE/$1/"
+  OWN=$(sum "$LIB/local/$1"); OWNE=$(own local "$1"); bars imported/c/c.mp4 "local/$1" imported/d/d.mp4
+  delete "$2"; post /library/sync '' >/dev/null; index local --arg k "$1" '.[$k].volume = 88'
+  [ "$(readlink "$LIB/local/$1")" = "$WE/$1" ] || bad "$2: the sync made no link — proved nothing"
+}
+# back LABEL ID TITLE: its own files with its own details in the library, nothing of it in the trash, Steam's folder untouched
+back() {
+  local s; s=$(sum "$WE/$2"); [ -e "$WE/$2" ] && [ "$s" != "$OWN" ] && bad "$1: Steam's folder has changed"
+  rm -rf "${WE:?}/$2" "$T/away"  # Steam removes its folder
+  check "$1: the wallpaper outlives Steam's folder, whole and with its details" \
+    "$([ -L "$LIB/local/$2" ] && echo link) $(sum "$LIB/local/$2") $(own local "$2") $(get /library | jq --arg t "$3" '[.[] | select(.title == $t)] | length')" " $OWN $OWNE 1"
+  check "$1: nothing of it is left in the trash" "$(row "$3") $(find "$TR" -name "*$2*")" "null "
+}
+linked 444000001 "Kept One"; undo
+check "Undo over Steam's link: back, in its place on the bar" "$(jq -c '[.ok, (.failed | length)]' "$T/body") $(order)" '[true,0] ["c/c.mp4","local/444000001","d/d.mp4"]'
+back "Undo over Steam's link" 444000001 "Kept One"
+linked 444000002 "Kept Two"
+check "the list offers it" "$(row "Kept Two" | jq -c '[.link, .blocked]')" '[false,null]'
+restore "Kept Two" >/dev/null
+check "restored from the list over Steam's link: back, in its place on the bar" "$(said) $(order)" '[["Kept Two"],[]] ["c/c.mp4","local/444000002","d/d.mp4"]'
+back "restored from the list" 444000002 "Kept Two"
+linked 444000003 "Kept Three"; mv "$WE" "$T/away"; mkdir "$WE"; undo
+back "Undo while the link's drive is away" 444000003 "Kept Three"
+mkdir -p "$WE"
+linked 444000004 "Kept Four"; rm -r "${WE:?}/444000004"; restore "Kept Four" >/dev/null
+check "from the list, Steam's folder gone already" "$(said)" '[["Kept Four"],[]]'
+back "from the list, Steam's folder gone" 444000004 "Kept Four"
+
+# a move that fails, and an index that can't be written: the folder in the trash, the link and its entry in the library
+fails() { # LABEL ID TITLE HOW…: `undo` or `restore TITLE`
+  local l=$1 i=$2 t=$3 b; shift 3; b="$(readlink "$LIB/local/$i") $(sha256sum < "$LIB/local/index.json") $(sum "$(dirname "$(find "$TR" -name "$i.meta.json")")/$i")"
+  "$@" >/dev/null
+  check "$l: the link and its entry stay, the folder is in the trash and listed" "$(readlink "$LIB/local/$i") $(sha256sum < "$LIB/local/index.json") $(sum "$(dirname "$(find "$TR" -name "$i.meta.json")")/$i") $(find "$TR" -name ".*$i*") $(row "$t" | jq -c '[.key, .link, .blocked]')" "$b  [\"$i\",false,null]"
+}
+swaps() { # LABEL ID TITLE: whichever way the file system swaps
+  linked "$2" "$3"; local f; f=$(find "$TR" -type d -name "$2")
+  mount --bind "$f" "$f" || bad "can't make the move fail: proved nothing"
+  fails "$1: an Undo whose move fails" "$2" "$3" undo
+  fails "$1: a restore whose move fails" "$2" "$3" restore "$3"
+  umount "$f"
+  mount --bind "$LIB/local/index.json" "$LIB/local/index.json" || bad "can't make the index unwritable: proved nothing"
+  fails "$1: an Undo that can't write the index" "$2" "$3" undo
+  fails "$1: a restore that can't write the index" "$2" "$3" restore "$3"
+  umount "$LIB/local/index.json"
+  undo; back "$1: the next Undo" "$2" "$3"
+}
+swaps "one step" 444000005 "Kept Five"
+stopbe; startbe LIASCAPE_TEST_NO_EXCHANGE=1
+swaps "in three moves" 444000006 "Kept Six"
+
+# killed: nothing is lost, and the next start ends it (an Undo) or takes it back
+killed() { # LABEL ID TITLE HOOK [VAR=value]
+  linked "$2" "$3"; stopbe; startbe "$4=$2=20000" ${5:-}
+  local id w; id=$(idof "$3")
+  curl -s -m 20 -o /dev/null -H "X-Liascape-Token: $TOKEN" -H 'Content-Type: application/json' --data "{\"items\":[$id]}" "$U/library/trash/restore" & w=$!
+  for _ in $(seq 1 50); do grep -q '"Returning":true' "$(find "$TR" -name "$2.meta.json")" && break; sleep 0.1; done; sleep 0.3
+  STATE="$([ -L "$LIB/local/$2" ] && echo link || { [ -d "$LIB/local/$2" ] && echo folder || echo nothing; }) $(entry local "$2" | jq .volume)"
+  killbe; wait $w; startbe; trash >/dev/null
+}
+killed "killed with the link away" 444000007 "Kept Seven" LIASCAPE_TEST_SWAP_LINK_AWAY LIASCAPE_TEST_NO_EXCHANGE=1
+check "killed with the link away: it is the library's again, the folder listed" \
+  "$STATE, $(readlink "$LIB/local/444000007") $(entry local 444000007 | jq .volume) $(row "Kept Seven" | jq -c '[.link, .blocked]') $(find "$TR" -name '.*444000007*')" "nothing 88, $WE/444000007 88 [false,null] "
+restore "Kept Seven" >/dev/null; back "…and it can be restored" 444000007 "Kept Seven"
+killed "killed with the folder moved" 444000008 "Kept Eight" LIASCAPE_TEST_SWAP_FOLDER_MOVED LIASCAPE_TEST_NO_EXCHANGE=1
+check "killed with the folder moved: that was between" "$STATE" "folder 88"
+back "killed with the folder moved, the next start" 444000008 "Kept Eight"
+killed "killed before its entry" 444000009 "Kept Nine" LIASCAPE_TEST_RESTORE_MOVED
+check "killed before its entry was written: that was between" "$STATE" "folder 88"
+back "killed before its entry was written, the next start" 444000009 "Kept Nine"
+
+# the other Workshop folder: a download of its own (workshop/) deleted, then the same item subscribed (local/, a link)
+other() { # ID TITLE
+  scene workshop "$1" "$2"; mkdir -p "$WE/$1"; cp "$LIB/workshop/$1"/* "$WE/$1/"; OWN=$(sum "$LIB/workshop/$1"); OWNE=$(own workshop "$1")
+  delete "$2"; post /library/sync '' >/dev/null; bars imported/c/c.mp4 "local/$1" imported/d/d.mp4
+  [ -L "$LIB/local/$1" ] || bad "$2: the sync made no link — proved nothing"
+}
+other 444000010 "Kept Ten"; undo
+check "Undo while Steam has it in the other Workshop folder: it isn't there twice, the deleted one stays listed" \
+  "$(jq -c '[.ok, (.failed | length)]' "$T/body") $(inlib workshop/444000010) $(inlib local/444000010) $(row "Kept Ten" | jq -c '[.source, .blocked != null]')" '[false,1] no yes ["workshop",true]'
+rm -r "${WE:?}/444000010"
+check "Steam's folder gone: the list offers it" "$(row "Kept Ten" | jq -c .blocked)" null
+restore "Kept Ten" >/dev/null
+check "…it comes back alone, whole, where the link stood on the bar" \
+  "$(said) $(sum "$LIB/workshop/444000010") $(own workshop 444000010) $([ -L "$LIB/local/444000010" ] && echo link) $(entry local 444000010) $(order)" \
+  "[[\"Kept Ten\"],[]] $OWN $OWNE  \"none\" [\"c/c.mp4\",\"workshop/444000010\",\"d/d.mp4\"]"
+other 444000011 "Kept Eleven"; rm -r "${WE:?}/444000011"; undo
+check "Undo over a link that leads nowhere in the other folder: back alone, whole" \
+  "$(sum "$LIB/workshop/444000011") $(own workshop 444000011) $([ -L "$LIB/local/444000011" ] && echo link) $(entry local 444000011) $(order)" "$OWN $OWNE  \"none\" [\"c/c.mp4\",\"workshop/444000011\",\"d/d.mp4\"]"
+scene workshop 444000012 "Both A"; mkdir -p "$WE/444000012"; cp "$LIB/workshop/444000012"/* "$WE/444000012/"; ln -s "$WE/444000012" "$LIB/local/444000012"
+index local '."444000012" = {title: "Both B", workshopId: "444000012", isScene: true}'
+delete "Both A" "Both B"; undo
+check "both deleted together: Undo brings back both" "$(jq -c '[.count, (.failed | length)]' "$T/body") $(inlib workshop/444000012) $(inlib local/444000012)" "[2,0] yes yes"
+# an imported folder's link: only the same source's; the user's own folder it leads to is never touched
+mine() { mkdir -p "$T/mine"; echo "$1" > "$T/mine/mine.mp4"; ln -s "$T/mine" "$LIB/imported/z"; index imported --arg u "$2" '.z = {title: "z", sourceUrl: $u}'; MINE=$(sum "$T/mine"); }
+video imported z '{"title":"z","sourceUrl":"/x/z"}'; Z=$(sum "$LIB/imported/z"); delete z; mine other /x/other; undo
+check "another wallpaper's link: Undo leaves it" "$(readlink "$LIB/imported/z") $(entry imported z | jq -r .sourceUrl) $(row z | jq -r .source)" "$T/mine /x/other imported"
+rm "$LIB/imported/z"; mine same /x/z; restore z >/dev/null
+check "the same wallpaper's link: the folder is back, the user's own untouched" "$(said) $(sum "$LIB/imported/z") $([ "$(sum "$T/mine")" = "$MINE" ] && echo same)" "[[\"z\"],[]] $Z same"
 
 echo "== unread"
 mv "$TR" "$T/trash.keep"

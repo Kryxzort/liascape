@@ -1523,6 +1523,7 @@ public static class AppOps
                         });
                         if (now != null) onto.Add((target, was));
                     }
+                    ForLinks(here, onto);
                 }
                 foreach (var (target, was) in onto)
                 {
@@ -1664,6 +1665,7 @@ public static class AppOps
             {
                 PutBack("all", batch.FromPlaylist, backPaths, places.GetValueOrDefault("all"), onto);
                 foreach (var (id, gone) in batch.FromScreens ?? []) PutBack(id, gone, backPaths, places.GetValueOrDefault(id), onto);
+                ForLinks(back, onto);
             }
             // after the bars, or another page's Undo could put the rest into them first, out of order; before the pages are told below:
             // they read the Undo count then
@@ -1693,6 +1695,25 @@ public static class AppOps
         }
         SubscribeAgain(resub, back);
         return (back, left, Of(takenKeys));
+    }
+
+    // A wallpaper that came back for a link in the library's other Workshop folder, which led nowhere and is gone
+    // (LibraryTrash.DropDeadOther), stands where the bars had that link. Guard: scripts/test-trash-view.sh § link in its place
+    private static void ForLinks(List<LibraryItem> back, List<(string Target, CustomPlaylist? Was)> onto)
+    {
+        var now = new Dictionary<(string, string), string>();
+        foreach (var i in back)
+            if (LibraryStore.Locate(i.VideoPath) is { } at && LibraryTrash.OtherOf(at.Source, at.Key) is { } other && !LibraryTrash.There(LibraryStore.ItemDir(other))) now[other] = i.VideoPath;
+        if (now.Count == 0) return;
+        foreach (var target in AllBars())
+        {
+            var (was, bar) = PlaylistService.UpdateState(target, b =>
+            {
+                var with = b?.VideoPaths.Select(p => LibraryStore.Locate(p) is { } l && now.TryGetValue(l, out var its) ? its : p).ToList();
+                return b == null || with!.SequenceEqual(b.VideoPaths) ? null : new CustomPlaylist { VideoPaths = with!.Distinct().ToList(), Settings = b.Settings, Name = b.Name };
+            });
+            if (bar != null && !onto.Any(o => o.Target == target)) onto.Add((target, was));
+        }
     }
 
     // Wallpapers back in the library, told: `bars`, the playlist bars that got them back; `client`: as Trash's; `followed`: links

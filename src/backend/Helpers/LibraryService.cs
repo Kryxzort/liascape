@@ -1357,7 +1357,7 @@ public static class LibraryService
     // An item is back once its folder is in the library AND its entry is in the index file. Only then does its saved entry
     // leave the trash (SceneFiles.Referenced relies on that order). One the library got again meanwhile is back as it is now, with
     // the saved entry's details; the trashed copy stays in the trash with its record, for the list: nothing here deletes a
-    // wallpaper's files. One that can't be read, moved or written to the index stays in the batch, its folder moved back there: the
+    // wallpaper's files. Where the library has only a link, the trashed folder takes its place (LinkInPlace). One that can't be read, moved or written to the index stays in the batch, its folder moved back there: the
     // trash is the only copy of its files. So does one whose name another item took meanwhile (SameItem), and that item's folder
     // or link and its entry stay as they are; under another name the old one would lose everything that names it by its path
     // (docs/decisions.md). Guard: scripts/test-item-actions.sh § undo fails
@@ -1369,6 +1369,9 @@ public static class LibraryService
         string[] sourceDirs;
         try { sourceDirs = Directory.Exists(batchDir) ? Directory.GetDirectories(batchDir) : []; }
         catch (Exception e) { Console.WriteLine($"library: undo: {batchDir} can't be read: {e.Message}"); return (back, taken, false); }
+        // deleted together from both Workshop folders: both come back
+        var pair = sourceDirs.Where(d => Path.GetFileName(d) is LibraryStore.Local or LibraryStore.Workshop).Select(d => SafeFiles(d, "*.meta.json").Select(Path.GetFileName)).ToList();
+        var both = pair.Count == 2 ? pair[0].Intersect(pair[1]).ToHashSet() : [];
         foreach (var sourceDir in sourceDirs)
         {
             var source = Path.GetFileName(sourceDir);
@@ -1378,10 +1381,11 @@ public static class LibraryService
                 // one hold of the index lock from the folders' move to their records' delete: another process's delete of a folder that
                 // is back, but not its entry yet, would save no details, and this would drop the only record that has them.
                 // Guard: scripts/test-trash-view.sh § delete during an Undo
-                if (!LibraryStore.UpdateIndex(source, _ => { RestoreSource(source, sourceDir, only, back, taken); return false; }))
+                if (!LibraryStore.UpdateIndex(source, idx => { RestoreSource(source, sourceDir, only, both, idx, back, taken); return false; }))
                     Console.WriteLine($"library: undo: {source} stays in the trash: its library index can't be read");
             }
             catch (Exception e) { Console.WriteLine($"library: undo: {source} can't be restored: {e.Message}"); }
+            foreach (var (_, key) in back.Where(b => b.Source == source)) LibraryTrash.DropDeadOther(source, key);
             try { Directory.Delete(sourceDir); } catch { } // empty folders only
         }
         LibraryTrash.DropEmpty(batchDir);
@@ -1390,11 +1394,11 @@ public static class LibraryService
     }
 
     // One source's part of an Undo, under its index lock (RestoreAll)
-    private static void RestoreSource(string source, string sourceDir, IReadOnlySet<(string Source, string Key)>? only,
+    private static void RestoreSource(string source, string sourceDir, IReadOnlySet<(string Source, string Key)>? only, HashSet<string?> both, Dictionary<string, LibMeta> now,
         HashSet<(string Source, string Key)> back, HashSet<(string Source, string Key)> taken)
     {
         var target = LibraryStore.SourceDir(source);
-        var ready = new List<(TrashedEntry Entry, string File, bool Moved, bool Held)>();
+        var ready = new List<(TrashedEntry Entry, string File, bool Moved, bool Held, bool Swapped)>();
         try
         {
             foreach (var entryFile in Directory.GetFiles(sourceDir, "*.meta.json"))
@@ -1410,9 +1414,23 @@ public static class LibraryService
                     // a link goes back as a link, its target there or not. With neither a folder nor a link in the trash (it was gone
                     // when the item was deleted) the entry alone goes back, and counts as the item back
                     bool move = !held && (Directory.Exists(from) || IsSymlink(from));
+                    if (!held && !both.Contains(Path.GetFileName(entryFile)) && LibraryTrash.InOther(source, e.Key, from))
+                    {
+                        taken.Add((source, e.Key));
+                        Console.WriteLine($"library: undo: {source}/{e.Key} stays in the trash: the library has it in its other Workshop folder");
+                        continue;
+                    }
+                    if (held && LinkInPlace(source, e, from, now))
+                    {
+                        LibraryTrash.Return(entryFile, e);
+                        try { SwapIn(from, to); }
+                        catch { LibraryTrash.Stay(entryFile, e, from); throw; }
+                        ready.Add((e, entryFile, true, false, true));
+                        continue;
+                    }
                     if (move) LibraryTrash.Return(entryFile, e);
-                    if (move && !MoveNew(from, to)) { LibraryTrash.Stay(entryFile, e); throw new IOException("its name was taken meanwhile"); }
-                    ready.Add((e, entryFile, move, held));
+                    if (move && !MoveNew(from, to)) { LibraryTrash.Stay(entryFile, e, from); throw new IOException("its name was taken meanwhile"); }
+                    ready.Add((e, entryFile, move, held, false));
                 }
                 catch (Exception e) { Console.WriteLine($"library: undo: {source}/{Path.GetFileName(entryFile)} stays in the trash: {e.Message}"); }
         }
@@ -1428,7 +1446,7 @@ public static class LibraryService
                 LibraryStore.UpdateIndex(source, idx =>
                 {
                     bool changed = false;
-                    foreach (var (e, _, _, held) in entries)
+                    foreach (var (e, _, _, held, swapped) in entries)
                     {
                         string old = Path.Combine(sourceDir, e.Key);
                         // its own folder, which an Undo moved here before its entry could be written (below): only the entry is missing
@@ -1439,9 +1457,9 @@ public static class LibraryService
                         // …or not all of them: an item with a file missing isn't back
                         if (held && Directory.Exists(old) && !IsSymlink(old) && NotIn(Path.Combine(target, e.Key), old) is { } lacks)
                         { stay[e.Key] = $"the library's own copy lacks {lacks}"; continue; }
-                        if (e.Raw != null) LibraryStore.PutKeptEntry(idx, e.Key, new(e.Raw, e.RawField ?? ""));
-                        else if (e.Meta != null) idx[e.Key] = e.Meta;
-                        else continue;
+                        if (e.Raw == null && e.Meta == null) continue;
+                        if (swapped) LibraryStore.DropEntry(idx, e.Key); // the link's
+                        LibraryTrash.PutEntry(idx, e.Key, e);
                         changed = true;
                     }
                     compared = true;
@@ -1456,18 +1474,32 @@ public static class LibraryService
                 if (!waits && (r.Entry.Raw != null || r.Entry.Meta != null ? written : compared)) continue;
                 Console.WriteLine($"library: undo: {source}/{key} stays in the trash: " + (waits ? why : "its entry couldn't be written to the index"));
                 // one that can't go back either is in the library with its entry in the trash: the next Undo writes that
-                if (r.Moved) try { Directory.Move(Path.Combine(target, key), Path.Combine(sourceDir, key)); LibraryTrash.Stay(r.File, r.Entry); } catch { }
+                if (r.Moved)
+                    try
+                    {
+                        string old = Path.Combine(sourceDir, key), live = Path.Combine(target, key);
+                        if (r.Swapped) Swap(old, live); else Directory.Move(live, old);
+                        LibraryTrash.Stay(r.File, r.Entry, old);
+                    }
+                    catch (Exception e) { Console.WriteLine($"library: undo: {source}/{key} can't go back to the trash: {e.Message}"); }
                 ready.Remove(r);
             }
         }
-        foreach (var (e, file, _, _) in ready)
+        foreach (var (e, file, _, _, swapped) in ready)
         {
             back.Add((source, e.Key));
             var old = Path.Combine(sourceDir, e.Key);
+            if (swapped) LibraryTrash.DropLink(old);
             if (Directory.Exists(old) || IsSymlink(old)) { Console.WriteLine($"library: undo: {source}/{e.Key} is in the library again; the deleted copy stays in the trash"); continue; }
             try { File.Delete(file); } catch { }
         }
     }
+
+    // The trash has the wallpaper's own files, and the library only a link in its place: Steam's folder, which goes with an
+    // unsubscribe, or one that is away. Nobody's files are lost with a link, so the folder takes its place (SwapIn).
+    // A folder in the library is never replaced. Guard: scripts/test-trash-view.sh § link in its place
+    internal static bool LinkInPlace(string source, TrashedEntry e, string trashed, Dictionary<string, LibMeta> idx) =>
+        IsSymlink(LibraryStore.ItemDir((source, e.Key))) && !IsSymlink(trashed) && HasFiles(trashed) && SameItem(source, e, idx);
 
     // tests only: `<name>=<key>=<ms>` in the environment makes that item's delete or restore wait there (`*`: every item's)
     internal static void TestPause(string name, string key)
@@ -1479,7 +1511,7 @@ public static class LibraryService
     // their items by Workshop id, so there the same name is the same item. Every other source names them by title, and an import
     // or a download takes a name the trash freed: only the same source (its path or address) is the same item. One with no entry,
     // or entries that name no source, can't be told: taken for another, or the saved details would go onto a stranger.
-    private static bool SameItem(string source, TrashedEntry e, Dictionary<string, LibMeta> idx)
+    internal static bool SameItem(string source, TrashedEntry e, Dictionary<string, LibMeta> idx)
     {
         if (source is LibraryStore.Local or LibraryStore.Workshop) return true;
         var kept = LibraryStore.KeptEntry(idx, e.Key);
@@ -1647,13 +1679,53 @@ public static class LibraryService
 
         IOException Refused(int errno) => new($"couldn't move {from} to {to}: {System.Runtime.InteropServices.Marshal.GetPInvokeErrorMessage(errno)}");
     }
+    // A trashed folder into the library where a link stands, which is in the trash after it, for the caller to unlink once the
+    // entry is written. Throws with both where they were. What took the link's place meanwhile (a download) goes back there.
+    internal static void SwapIn(string trashed, string there)
+    {
+        Swap(trashed, there);
+        if (IsSymlink(trashed)) return;
+        Swap(trashed, there);
+        throw new IOException("its name was taken meanwhile");
+    }
+
+    // The two change places: one step where the file system can (renameat2's EXCHANGE). Else the link waits beside the folder's
+    // record (LibraryTrash.Aside) while the folder moves, and a kill in between is ended by LibraryTrash.Mend.
+    internal static void Swap(string trashed, string there)
+    {
+        int why = Einval;
+        try
+        {
+            if (Environment.GetEnvironmentVariable("LIASCAPE_TEST_NO_EXCHANGE") == null) // tests only
+            {
+                if (renameat2(AtFdCwd, trashed, AtFdCwd, there, RenameExchange) == 0) return;
+                why = System.Runtime.InteropServices.Marshal.GetLastPInvokeError();
+            }
+        }
+        catch (EntryPointNotFoundException) { }
+        if (why is not (Einval or Enosys))
+            throw new IOException($"couldn't swap {trashed} and {there}: {System.Runtime.InteropServices.Marshal.GetPInvokeErrorMessage(why)}");
+        var (link, folder) = IsSymlink(there) ? (there, trashed) : (trashed, there);
+        if (!IsSymlink(link)) throw new IOException($"neither {trashed} nor {there} is a link");
+        string aside = LibraryTrash.Aside(trashed), key = Path.GetFileName(trashed);
+        Step(link, aside);
+        TestPause("LIASCAPE_TEST_SWAP_LINK_AWAY", key);
+        try { Step(folder, link); }
+        catch { Step(aside, link); throw; }
+        TestPause("LIASCAPE_TEST_SWAP_FOLDER_MOVED", key);
+        try { Step(aside, folder); }
+        catch (IOException e) { Console.WriteLine($"library: {key}: {e.Message}"); } // the folder is where it should be; Mend sees to the link
+
+        static void Step(string from, string to) { if (!MoveNew(from, to)) throw new IOException($"{to} was taken meanwhile"); }
+    }
+
     // a new link over an old one, in one step
     internal static void ReplaceLink(string from, string over)
     {
         if (rename(from, over) != 0) throw new IOException(System.Runtime.InteropServices.Marshal.GetPInvokeErrorMessage(System.Runtime.InteropServices.Marshal.GetLastPInvokeError()));
     }
     private const int AtFdCwd = -100, Eexist = 17, Einval = 22, Enosys = 38, Enotempty = 39;
-    private const uint RenameNoReplace = 1;
+    private const uint RenameNoReplace = 1, RenameExchange = 2;
     [System.Runtime.InteropServices.DllImport("libc", SetLastError = true)]
     private static extern int renameat2(int fromDir, [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPUTF8Str)] string from,
         int toDir, [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPUTF8Str)] string to, uint flags);

@@ -16,10 +16,17 @@ trash and what Undo does: `library.md` § Trash, delete and Delete from Source.
 - It only lists and restores: no emptying, no "delete forever". No path deletes a wallpaper's files from the trash: an Undo of
   one the library has again puts the saved details onto that one (when it has every file of the old) and leaves the deleted copy in the list
   (`LibraryService.RestoreAll`). Guard: `scripts/test-trash-view.sh` § copies.
+- Where the library has only a link to the same wallpaper (Steam's folder, which goes with an unsubscribe; a drive that is away),
+  an Undo and a restore bring the deleted folder back in the link's place, with the deleted one's entry
+  (`LibraryService.LinkInPlace` / `Swap`: one `RENAME_EXCHANGE`; without it three moves, the link waiting as `.<key>.link` beside
+  the record). The link is unlinked last, never what it leads to; `Mend` ends or takes back a swap cut short. A folder in the library is never replaced.
+- A Workshop item never comes back beside itself in the other Workshop folder (`LibraryTrash.InOther`), an Undo's neither, unless
+  both were deleted together. Only a link there that leads nowhere goes for it, and the bars name the one that came back
+  (`DropDeadOther`, `AppOps.ForLinks`). Guard for both: `scripts/test-trash-view.sh` § link in its place.
 - The user picks one copy of several: it leaves every Undo step (`AppOps.OutOfSteps`) and the other copies' records become
   `ListOnly` (`LibraryTrash.Supersede`), so no Undo, another process's neither, puts their details onto it.
-- Stricter than Undo about a taken name: whatever stands under it keeps it, a newer copy of the same item (in either
-  Workshop folder) and an index entry without a folder too. The trashed one stays as it is and `blocked` / `reason` say why.
+- Stricter than Undo about a taken name: whatever else stands under it keeps it, a newer copy of the same item and an index
+  entry without a folder too. The trashed one stays as it is and `blocked` / `reason` say why.
 - The move refuses an existing target (`LibraryService.MoveNew`, `renameat2` with `RENAME_NOREPLACE`): a download makes its
   folder outside the index lock, so a check before the move proves nothing. Guard: `scripts/test-trash-view.sh` § between.
 - Every restore, Undo's too, runs under `LibraryService.Restoring` (one at a time over all processes), so a wallpaper comes
