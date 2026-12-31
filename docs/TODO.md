@@ -463,10 +463,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       suite watches for it; investigate the next sighting from that run's log (what else ran, which frame was held).
 
 ## Backend structure
-- [ ] A wallpaper picked in place of a playlist while the player can't be started, then the app closed: the next player
-      brings the playlist back, not the picked wallpaper. That the playlist ended is known only to the app it was picked in
-      (`PlayerProgram._destroyLost`); the saved session (`LastSession`, a screen's `Session`) names the wallpaper and could
-      decide when the next app or `liascape restore` meets that player.
 - [ ] (owner) The library's trash is never emptied; when should it be? Every deleted wallpaper stays on disk under
       `library/.trash`, with the staging of any copy a crash cut short: nothing calls `AppOps.PurgeTrash`. The Undo stack
       is only in memory, so after a restart the app has no way to bring those items back or to free their space.

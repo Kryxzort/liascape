@@ -71,7 +71,7 @@ sealed class Program
                 return;
             // hidden: MpvPropertyMap + protocol round-trip against a private headless liascape-player (PASS/FAIL)
             case "player-selftest":
-                Environment.Exit(Liascape.Player.LiascapePlayerSelfTest.Run());
+                Environment.Exit(Liascape.Player.LiascapePlayerSelfTest.Run(args.ElementAtOrDefault(1)));
                 return;
             // hidden: the Steam password sign-in's plumbing (scripted sign-in, no real account) + unsubscribes and the sign-in
             // (a stub xdg-open records any page); needs a private HOME and XDG folders under /tmp or /dev/shm
@@ -281,15 +281,12 @@ sealed class Program
         }
         else PlaylistService.UpdateState("all", Added);
 
-        var session = settings.LastSession;
-        if (session is { Playlist: true })
-        {
-            var sessExisting = new System.Collections.Generic.HashSet<string>(session.Paths);
-            var merged = new System.Collections.Generic.List<string>(session.Paths);
-            foreach (var p in newPaths)
-                if (sessExisting.Add(p)) merged.Add(p);
-            session.Paths = merged;
-            SettingsService.Update(s => s.LastSession = session);
-        }
+        if (settings.LastSession is { Playlist: true })
+            SettingsService.Update(s =>
+            {
+                if (s.LastSession is not { Playlist: true } session) return; // a wallpaper picked meanwhile
+                var had = new System.Collections.Generic.HashSet<string>(session.Paths);
+                session.Paths = [.. session.Paths, .. newPaths.Where(had.Add)];
+            });
     }
 }

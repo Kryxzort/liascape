@@ -19,7 +19,9 @@ namespace Liascape.Player;
 // Prints `PASS` or `FAIL <reasons>`, exit 0/1.
 public static class LiascapePlayerSelfTest
 {
-    public static int Run()
+    // `only`: the assertions of that name alone (`player-selftest EndedWithoutPlayerAssertions`); those with a stand-in player
+    // then need no liascape-player
+    public static int Run(string? only = null)
     {
         var fails = new List<string>();
         // its own home, before anything reads a path (AppDirs and the caches under HOME ask at each use): the settings,
@@ -42,6 +44,14 @@ public static class LiascapePlayerSelfTest
         }
         try
         {
+            if (only != null)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(PlaylistMoves.FilePath)!); // the sections before it make this one
+                if (typeof(LiascapePlayerSelfTest).GetMethod(only, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static,
+                        [typeof(List<string>)]) is not { } one) fails.Add($"no assertions named {only}");
+                else one.Invoke(null, [fails]);
+                return Said(fails);
+            }
             MapAssertions(fails);
             OwnershipAssertions(fails);
             SceneSkipAssertions(fails);
@@ -82,17 +92,26 @@ public static class LiascapePlayerSelfTest
             VramHelloRaceAssertions(fails);
             RestartedSettingsAssertions(fails);
             EndedWithoutPlayerAssertions(fails);
+            ReplacedRotationAssertions(fails);
             PlaylistMoveAssertions(fails);
             if (fails.Count == 0) QueueDepthAssertions(fails);
             if (fails.Count == 0) VramCapRaceAssertions(fails);
             if (fails.Count == 0) VramLearnAssertions(fails);
             if (fails.Count == 0) RoundTrip(fails);
         }
-        catch (Exception e) { fails.Add($"{e.GetType().Name}: {e.Message}"); }
+        catch (Exception thrown)
+        {
+            var e = (thrown as System.Reflection.TargetInvocationException)?.InnerException ?? thrown; // `only`'s own
+            fails.Add($"{e.GetType().Name}: {e.Message}");
+        }
         finally { try { Directory.Delete(home, true); } catch { } }
-        if (fails.Count == 0) { Console.WriteLine("PASS"); return 0; }
-        Console.WriteLine("FAIL " + string.Join("; ", fails));
-        return 1;
+        return Said(fails);
+    }
+
+    private static int Said(List<string> fails)
+    {
+        Console.WriteLine(fails.Count == 0 ? "PASS" : "FAIL " + string.Join("; ", fails));
+        return fails.Count == 0 ? 0 : 1;
     }
 
     // ---- screens: the target a switch on some outputs was for, a target's player alias ---------------------------------
@@ -3103,6 +3122,22 @@ public static class LiascapePlayerSelfTest
         public string Transitions { get; set; } = "[]"; // `state.transitions`
         public string Graph { get; set; } = "{}"; // `state.graph`
         public string SpanWith { get; set; } = ""; // the waiting switch that takes an `outputs.span` ("" = set now)
+        // other programs it holds, by id: listed and destroyed, nothing else
+        public HashSet<string> Also { get; } = new();
+        // what each output shows (its connector → a path), in `state.graph`: a `transition` puts its B on its outputs at once.
+        // null: `Graph`, and a switch waits
+        public Dictionary<string, string>? Shows { get; set; }
+        private string Showing() => "{" + string.Join(",", Shows!.Select((s, i) =>
+            $$$"""{{{JsonSerializer.Serialize($"lay:{s.Key}:main")}}}:{"kind":"layer","content":"src{{{i}}}"},"src{{{i}}}":{"kind":"video","path":{{{JsonSerializer.Serialize(s.Value)}}}}""")) + "}";
+        private string Shown(string outputs, string path)
+        {
+            using var outs = JsonDocument.Parse(Outputs);
+            foreach (var o in outs.RootElement.EnumerateArray())
+                if (outputs == "out:*" || outputs == "outs:" + o.GetProperty("group").GetString()) Shows![o.GetProperty("name").GetString()!] = path;
+            return $$"""{"corr":"tr-shown-{{++_switches}}"}""";
+        }
+        // runs after a request was read, before its answer
+        public Action<string>? BeforeAnswer { get; set; }
         private readonly string _id; // its program's
         private readonly int _pid;
         private readonly Dictionary<string, string> _props = new(); // its program's other props, as JSON
@@ -3133,6 +3168,11 @@ public static class LiascapePlayerSelfTest
             }) { IsBackground = true }.Start();
         }
         public void Clear() { lock (_gate) _log.Clear(); }
+        // its program is there already, as a snapshot brings it back
+        public void Holds(string key, params string[] paths)
+        {
+            lock (_gate) { _exists = true; _key = key; _items = JsonSerializer.Serialize(paths.Select(p => new { path = p, props = new { }, skip = false })); }
+        }
         // the process is gone: nothing answers, its connections end; a crash leaves its socket file behind
         public void Gone(bool crash)
         {
@@ -3175,6 +3215,7 @@ public static class LiascapePlayerSelfTest
                     var path = Arg("path");
                     lock (_gate) _log.Add((cmd, path, cmd is "create" or "program.rekey" or "program.play" or "outputs.span" or "transition" && args.ValueKind == JsonValueKind.Object ? args.GetRawText() : Arg(cmd == "destroy" ? "id" : "value")));
                     var id = idEl.ValueKind == JsonValueKind.String ? JsonSerializer.Serialize(idEl.GetString()) : idEl.GetRawText();
+                    BeforeAnswer?.Invoke(cmd);
                     if (DelayMs.TryGetValue(cmd is "set" or "get" ? cmd + ":" + path : cmd, out var ms)) Thread.Sleep(ms);
                     string reply;
                     if (Refuse.Contains(cmd == "set" ? "set:" + path : cmd))
@@ -3187,11 +3228,12 @@ public static class LiascapePlayerSelfTest
                             result = cmd switch
                             {
                                 "hello" => $"{{\"pid\":{_pid},\"capabilities\":[]}}",
-                                "state" => $"{{\"programs\":[{(_exists ? $"{{\"id\":\"{_id}\"}}" : "")}],\"outputs\":{Outputs},\"transitions\":{Transitions},\"graph\":{Graph}}}",
+                                "state" => $"{{\"programs\":[{string.Join(",", (_exists ? Also.Append(_id) : Also).Select(p => $"{{\"id\":\"{p}\"}}"))}],\"outputs\":{Outputs},\"transitions\":{Transitions},\"graph\":{(Shows != null ? Showing() : Graph)}}}",
+                                "transition" when Shows != null => Shown(Arg("outputs"), args.GetProperty("to").GetProperty("path").GetString()!),
                                 "transition" => Switching(),
                                 "outputs.span" when SpanWith.Length > 0 => $"{{\"targets\":[],\"waiting\":[],\"with\":\"{SpanWith}\"}}",
                                 "create" => Created(args.GetProperty("props")),
-                                "destroy" => _exists && Arg("id") == _id ? Destroyed() : null,
+                                "destroy" => _exists && Arg("id") == _id ? Destroyed() : Also.Remove(Arg("id")) ? "{}" : null,
                                 "program.rekey" when Arg("key") is { Length: > 0 } k => SetKey(k),
                                 "program.rekey" => Moved(args.GetProperty("moves")),
                                 "program.play" => "{\"corr\":\"tr-1\",\"path\":\"/a.mp4\"}",
@@ -4166,6 +4208,249 @@ public static class LiascapePlayerSelfTest
             foreach (var p in PlayerProgram.Known) p.Forget();
             LiascapePlayerMedia.ForgetIntent();
             File.Delete(ScreensService.FilePath);
+            try { Directory.Delete(tmp, true); } catch { }
+        }
+    }
+
+    // ---- a wallpaper picked in place of a playlist while no player could be started, then the app closed: the next player
+    // brings the playlist back from its snapshot, and who meets it (the app, `liascape restore`) knows the pick only from the
+    // saved session. That one says the playlist ended, so it goes and the pick plays; any other session, or a pick that can't
+    // play now, leaves the playlist alone (LiascapePlayerProgram.EndReplaced) --------------------------------------------
+    private static void ReplacedRotationAssertions(List<string> fails)
+    {
+        var tmp = Path.Combine("/tmp", $"lsp-replaced-{Environment.ProcessId}");
+        Directory.CreateDirectory(tmp);
+        string a = Path.Combine(tmp, "a.mp4"), b = Path.Combine(tmp, "b.mp4"), pick = Path.Combine(tmp, "pick.mp4"), gone = Path.Combine(tmp, "gone.mp4");
+        foreach (var f in new[] { a, b, pick }) File.WriteAllText(f, "");
+        var binWas = Environment.GetEnvironmentVariable("LIASCAPE_PLAYER_BIN");
+        int n = 0;
+        LastSession One(string path) => new() { Paths = [path] };
+        LastSession List() => new() { Paths = [a, b], Playlist = true };
+        void Saved(LastSession? all, LastSession? own, bool follow)
+        {
+            SettingsService.Update(s => { s.LastSession = all; s.AutoMute = false; });
+            ScreensService.Update(f =>
+            {
+                f.NextId = 3;
+                f.Screens = [new() { Id = "s1", Name = "Left", Connector = "VIRTUAL-1" },
+                    new() { Id = "s2", Name = "Right", Connector = "VIRTUAL-2", Follow = follow, Session = own }];
+            });
+        }
+        void Settle(string what) { for (int i = 0; i < 4; i++) if (!LiascapePlayerMedia.Drain().Wait(8000)) fails.Add($"{what}: the queue never drained"); }
+        void NewApp(string sock)
+        {
+            LiascapePlayerProgram.Serving = false;
+            LiascapePlayerMedia.ForgetIntent(); LiascapePlayerMedia.ForgetScreenIntent(null);
+            LiascapePlayerClient.ResetShared();
+            foreach (var p in PlayerProgram.Known) p.Forget();
+            LiascapePlayerClient.Shared = new LiascapePlayerClient(sock) { AutoSpawn = false };
+            LiascapePlayerMedia.Hook();
+        }
+        // the programs ended, the switches and the plays, in the order the player was sent them
+        List<string> Did(ProgramPlayer p) => p.Log().Where(x => x.Cmd is "destroy" or "create" or "transition" or "program.play").Select(x =>
+        {
+            if (x.Cmd == "destroy") return "end " + x.Value;
+            if (x.Cmd != "transition") return x.Cmd;
+            using var req = JsonDocument.Parse(x.Value);
+            return $"{req.RootElement.GetProperty("outputs").GetString()} → {Path.GetFileName(req.RootElement.GetProperty("to").GetProperty("path").GetString())}";
+        }).ToList();
+        // a player back from its snapshot: `id` plays a and b (at b now), `also` run beside it
+        ProgramPlayer Restored(string sock, string id, string[] also, bool own)
+        {
+            var player = new ProgramPlayer(sock, id)
+            {
+                Outputs = $$"""[{"name":"VIRTUAL-1","group":"all","enabled":true},{"name":"VIRTUAL-2","group":"{{(own ? "s2" : "all")}}","enabled":true}]""",
+                Shows = new() { ["VIRTUAL-1"] = b, ["VIRTUAL-2"] = b },
+            };
+            player.Holds("name:A", a, b);
+            foreach (var p in also) player.Also.Add(p);
+            return player;
+        }
+        void Case(string what, string id, string[] also, LastSession? all, LastSession? own, bool follow, params string[] want)
+        {
+            foreach (var by in new[] { "the app", "a restore" })
+            {
+                var said = $"replaced × {what} × met by {by}";
+                var sock = Path.Combine(tmp, $"{++n}.sock");
+                Saved(all, own, follow);
+                using var player = Restored(sock, id, also, own: also.Contains("prog:s2") || id == "prog:s2" || !follow);
+                try
+                {
+                    NewApp(sock);
+                    if (by == "the app") { LiascapePlayerProgram.Startup(); _ = LiascapePlayerScreens.Sync(); }
+                    else
+                        try { PlayerHelper.Restore(); }
+                        catch (InvalidOperationException e) { fails.Add($"{said}: {e.Message}"); }
+                    Settle(said);
+                    var did = Did(player);
+                    if (!did.SequenceEqual(want)) fails.Add($"{said}: the player was sent [{string.Join(", ", did)}], want [{string.Join(", ", want)}]");
+                    foreach (var p in also.Append(id))
+                        if (PlayerProgram.For(p == "prog:main" ? "all" : p[5..]).IsActive == want.Contains("end " + p)) fails.Add($"{said}: the backend counts {p} as {(want.Contains("end " + p) ? "playing" : "ended")}");
+                }
+                finally { NewApp(Path.Combine(tmp, "none.sock")); }
+            }
+        }
+        try
+        {
+            Case("a wallpaper on All", "prog:main", [], One(pick), null, true, "end prog:main", "out:* → pick.mp4");
+            Case("a wallpaper on a screen", "prog:s2", [], One(b), One(pick), false, "end prog:s2", "outs:s2 → pick.mp4");
+            Case("a wallpaper on a screen, All's playlist beside it", "prog:s2", ["prog:main"], List(), One(pick), false, "end prog:s2", "outs:s2 → pick.mp4");
+            Case("a wallpaper on All, a screen's playlist beside it", "prog:main", ["prog:s2"], One(pick), List(), false, "end prog:main", "outs:all → pick.mp4");
+            Case("a wallpaper on All, a screen's playlist ended with it", "prog:main", ["prog:s2"], One(pick), null, true, "end prog:s2", "end prog:main", "out:* → pick.mp4");
+            Case("the wallpaper the playlist is at", "prog:main", [], One(b), null, true, "end prog:main");
+            // the playlist plays on: it is the saved session, at whatever item; nothing is saved; the pick is gone
+            Case("the playlist played last", "prog:main", [], List(), null, true);
+            Case("a playlist per screen", "prog:main", ["prog:s2"], List(), List(), false);
+            Case("no saved session", "prog:main", ["prog:s2"], null, null, false);
+            Case("a pick whose file is gone", "prog:main", [], One(gone), null, true);
+
+            // an edit of its bar waits, and is pushed before the app has compared anything: it never reaches the playlist
+            {
+                const string said = "replaced × an edit pushed first";
+                var sock = Path.Combine(tmp, "edit.sock");
+                Saved(One(pick), null, true);
+                PlaylistService.UpdateState("all", _ => new CustomPlaylist { VideoPaths = [b], Name = "A" });
+                using var player = Restored(sock, "prog:main", [], own: false);
+                NewApp(sock);
+                MissedEdits.Keep("all", new(0, [new("name:A", MissedEdits.ListId([a, b]))]));
+                if (MissedEdits.Of("all") == null) fails.Add($"{said}: no edit waited, proved nothing");
+                PlayerProgram.All.PushItems();
+                LiascapePlayerProgram.Startup();
+                Settle(said);
+                if (player.Sets("prog:main.items").Count > 0) fails.Add($"{said}: the playlist about to end was given it");
+                if (!Did(player).SequenceEqual(["end prog:main", "out:* → pick.mp4"])) fails.Add($"{said}: the player was sent [{string.Join(", ", Did(player))}]");
+                if (MissedEdits.Of("all") != null) fails.Add($"{said}: it still waits");
+                File.Delete(PlaylistService.StatePath("all"));
+                NewApp(Path.Combine(tmp, "none.sock"));
+            }
+
+            // the player refuses the pick's switch: `liascape restore` says so, never an exit 0 over the playlist's last frame
+            {
+                const string said = "replaced × the switch refused";
+                var sock = Path.Combine(tmp, "refused.sock");
+                Saved(One(pick), null, true);
+                using var player = Restored(sock, "prog:main", [], own: false);
+                player.Refuse.Add("transition");
+                NewApp(sock);
+                string? why = null;
+                try { PlayerHelper.Restore(); } catch (InvalidOperationException e) { why = e.Message; }
+                if (why?.Contains("pick.mp4") != true) fails.Add($"{said}: the restore said {why ?? "nothing"}");
+                Settle(said);
+                NewApp(Path.Combine(tmp, "none.sock"));
+            }
+
+            // the player ends the playlist and then stalls, at the unpause or a read before the switch: once it answers again the
+            // pick goes on, playing, with nobody asking for anything (`twice`: it stalls once more while that is made up for)
+            foreach (var (at, nth, twice) in new[] { ("set", 1, false), ("state", 1, false), ("state", 2, false), ("set", 1, true) })
+            {
+                string said = $"replaced × a stall after its end, at `{at}` {nth}{(twice ? ", twice" : "")}";
+                var sock = Path.Combine(tmp, $"stall-{at}-{nth}-{twice}.sock");
+                Saved(One(pick), null, true);
+                using var answers = new ManualResetEventSlim();
+                using var again = new ManualResetEventSlim(!twice);
+                using var player = Restored(sock, "prog:main", [], own: false);
+                bool ended = false, stalled = false, stalledAgain = false;
+                int seen = 0;
+                player.BeforeAnswer = cmd =>
+                {
+                    if (cmd == "destroy") { ended = true; return; }
+                    if (answers.IsSet) { stalledAgain |= cmd == at; if (stalledAgain) again.Wait(20_000); return; }
+                    if (ended && !stalled && cmd == at && Interlocked.Increment(ref seen) == nth) stalled = true;
+                    if (stalled) answers.Wait(20_000);
+                };
+                NewApp(sock);
+                LiascapePlayerProgram.Startup();
+                Settle(said);
+                if (!stalled || Did(player).Contains("out:* → pick.mp4")) fails.Add($"{said}: it never stalled before the switch, proved nothing");
+                player.Clear();
+                answers.Set();
+                if (twice)
+                {
+                    for (var sw = Stopwatch.StartNew(); !stalledAgain && sw.ElapsedMilliseconds < 10_000; Thread.Sleep(50)) { }
+                    Settle(said);
+                    if (!stalledAgain || Did(player).Count > 0) fails.Add($"{said}: it never stalled again before the switch, proved nothing");
+                    player.Clear();
+                    again.Set();
+                }
+                for (var sw = Stopwatch.StartNew(); Did(player).Count == 0 && sw.ElapsedMilliseconds < 10_000; Thread.Sleep(50)) { }
+                Settle(said);
+                if (!Did(player).SequenceEqual(["out:* → pick.mp4"])) fails.Add($"{said}: answering again it was sent [{string.Join(", ", Did(player))}], want [out:* → pick.mp4]");
+                if (at == "set" && !player.Sets("player.paused").SequenceEqual(["false"])) fails.Add($"{said}: answering again it was sent player.paused [{string.Join(", ", player.Sets("player.paused"))}], want [false]");
+                NewApp(Path.Combine(tmp, "none.sock"));
+            }
+
+            // picked with the player up, which crashed before its snapshot had it: the same, in the app that picked it
+            {
+                const string said = "replaced × a snapshot from before the pick";
+                var sock = Path.Combine(tmp, "behind.sock");
+                Saved(List(), null, true);
+                using var player = Restored(sock, "prog:main", [], own: false);
+                NewApp(sock);
+                LiascapePlayerProgram.Startup();
+                Settle(said);
+                using var snapshot = new ProgramPlayer(Path.Combine(tmp, "snapshot.sock"));
+                snapshot.Holds("name:A", a, b);
+                LiascapePlayerProgram.End();
+                LiascapePlayerMedia.QueueSwitch(pick, SettingsService.Load(), null);
+                SettingsService.Update(s => s.LastSession = One(pick));
+                Settle(said);
+                player.Gone(crash: true);
+                using var next = new ProgramPlayer(sock, "prog:main", player, snapshot) { Outputs = player.Outputs, Shows = new() { ["VIRTUAL-1"] = b, ["VIRTUAL-2"] = b } };
+                for (int i = 0; i < 3 && LiascapePlayerClient.Shared.TryCall("hello", null, 2000) == null; i++) { }
+                Settle(said);
+                if (!Did(next).SequenceEqual(["end prog:main", "out:* → pick.mp4"])) fails.Add($"{said}: the new player was sent [{string.Join(", ", Did(next))}]");
+                NewApp(Path.Combine(tmp, "none.sock"));
+            }
+
+            // a Play in the new app, before the player is back: that playlist plays, whatever was saved before
+            {
+                const string said = "replaced × a Play since";
+                var sock = Path.Combine(tmp, "play.sock");
+                Saved(One(pick), null, true);
+                NewApp(sock);
+                LiascapePlayerProgram.Startup();
+                ProgramPlayer? player = null;
+                LiascapePlayerMedia.QueueEssential(() => player = Restored(sock, "prog:main", [], own: false));
+                _ = LiascapePlayerProgram.Load(LiascapePlayerProgram.BuildSpec([a, b], new AppSettings(), null, false, 30, false, key: "name:A"), "start", 0, keepPause: true);
+                Settle(said);
+                if (!Did(player!).SequenceEqual(["program.play"])) fails.Add($"{said}: the player was sent [{string.Join(", ", Did(player!))}], want its play alone");
+                player!.Dispose();
+                NewApp(Path.Combine(tmp, "none.sock"));
+            }
+
+            // …and a Play is saved as the session before the player has its playlist: whoever meets that player in between (the
+            // app starting while a keybind plays it) would take the wallpaper saved before for a pick made since
+            {
+                const string said = "replaced × a Play's session";
+                var sock = Path.Combine(tmp, "order.sock");
+                var bin = Path.Combine(tmp, "stub");
+                File.WriteAllText(bin, "#!/bin/sh\nexit 1\n");
+                File.SetUnixFileMode(bin, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                Environment.SetEnvironmentVariable("LIASCAPE_PLAYER_BIN", bin);
+                Saved(One(pick), null, true);
+                bool? list = null;
+                using var player = new ProgramPlayer(sock) { Shows = new() };
+                player.BeforeAnswer = cmd => { if (cmd == "create") list ??= SettingsService.Load().LastSession?.Playlist; };
+                NewApp(sock);
+                // another process holds the settings for a moment, so the save can't win by luck
+                using var held = new ManualResetEventSlim();
+                var hold = Task.Run(() => { using var _ = new FileStream(SettingsService.FilePath + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); held.Set(); Thread.Sleep(1500); });
+                held.Wait(5000);
+                var why = Liascape.Web.AppOps.PlayPlaylist([a, b], new PlaylistSettings { OverrideGlobalSettings = true, IntervalSeconds = 30 });
+                hold.Wait(5000);
+                Settle(said);
+                if (why != "") fails.Add($"{said}: not played ({why})");
+                else if (list != true) fails.Add($"{said}: the player was given the playlist while the saved session was {(list == null ? "unread (no `create`)" : "still the wallpaper")}");
+                NewApp(Path.Combine(tmp, "none.sock"));
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("LIASCAPE_PLAYER_BIN", binWas);
+            LiascapePlayerClient.ResetShared();
+            LiascapePlayerMedia.ForgetIntent(); LiascapePlayerMedia.ForgetScreenIntent(null); LiascapePlayerMedia.ForgetLayouts();
+            foreach (var p in PlayerProgram.Known) p.Forget();
+            foreach (var file in new[] { ScreensService.FilePath, SettingsService.FilePath, PlaylistService.StatePath("all") }) File.Delete(file);
             try { Directory.Delete(tmp, true); } catch { }
         }
     }

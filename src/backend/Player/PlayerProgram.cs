@@ -406,6 +406,40 @@ public sealed class PlayerProgram
         DestroyNow();
     }
 
+    // The player holds this program: has the user picked a single wallpaper in its place since (LiascapePlayerProgram.EndReplaced)?
+    // Every Play saves its playlist as its target's session (AppOps.PlayPlaylist, PlayOnScreen) before the player has the
+    // program, and nothing the playlist does afterwards writes it, so a single wallpaper there was picked later. Null: no,
+    // or it can't be told, and the playlist plays on (one this backend loaded; no session, no such screen; a pick that can't
+    // play now). Else the target whose wallpaper that pick is, and its path. Read after the player said it holds the program.
+    private (string Target, string? Pick)? Replaced()
+    {
+        lock (_lock) if (_model != null) return null;
+        static string? Single(LastSession? s) => s is { Playlist: false, Paths: [{ Length: > 0 } path, ..] } ? path : null;
+        var screen = Target == "all" ? null : ScreensService.Load().Screens.FirstOrDefault(s => s.Id == Target);
+        if (Target != "all" && screen == null) return null;
+        // a screen that follows All has no rotation of its own, whatever All plays
+        bool follows = screen is { Follow: true };
+        var pick = Single(screen == null || follows ? SettingsService.Load().LastSession : screen.Session);
+        var target = follows ? "all" : Target;
+        if (pick != null && !LiascapePlayerMedia.CanPutBack(pick, target)) pick = null;
+        return pick != null || follows ? (target, pick) : null;
+    }
+
+    // On the queue's worker: ended when a pick replaced it. → that pick (its path null: none to show), null = it plays on
+    internal (string Target, string? Pick)? EndIfReplaced()
+    {
+        if (Replaced() is not { } by) return null;
+        LiascapePlayerClient.Log($"program: {Id} was replaced while the player was away ({(by.Pick is { } p ? "by " + Path.GetFileName(p) : "its screen follows All")}) — ending it");
+        lock (_lock)
+        {
+            if (_model != null) return null; // played since
+            _paths = null; _exists = false; _path = null; _index = -1; _wantKey = null; _barWas.Clear(); _epoch++;
+        }
+        DropMissed(); // the bar edited before the pick or after it: the next Play's alone
+        DestroyNow();
+        return by;
+    }
+
     // `stop` (the player destroys every program itself): forget it.
     public void Forget()
     {
@@ -739,6 +773,7 @@ public sealed class PlayerProgram
     // → false: the player didn't get them
     private bool SendItems()
     {
+        LiascapePlayerProgram.EndReplaced(); // a playlist about to end takes no edit
         EnsureSynced();
         var client = C;
         List<string>? paths; string? wantKey;
@@ -873,6 +908,7 @@ public sealed class PlayerProgram
     {
         var client = C;
         if (!client.SocketExists) return;
+        LiascapePlayerProgram.EndReplaced();
         if (whole) SendMoves(client); // the program under its playlist's name before its key is compared
         EnsureSynced();
         bool gone = false;

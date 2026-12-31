@@ -699,6 +699,7 @@ public static class LiascapePlayerMedia
         _corrTarget.Clear();
         _layoutOf.Clear(); // the sync the reapply makes finds what its snapshot has
         QueueEssential(LiascapePlayerProgram.RetryLostDestroy); // first: it would play over the wallpaper put back
+        QueueEssential(LiascapePlayerProgram.EndReplaced); // and one the player ended, back from an older snapshot
         QueueEssential(ReconcileShown);
         QueueEssential(AnnounceShownAfterRestart);
         foreach (var (k, w) in _waiters) { _waiters.TryRemove(k, out _); w.TrySetResult("failed:player restarted"); }
@@ -851,12 +852,12 @@ public static class LiascapePlayerMedia
 
     // The gates of an apply for a saved wallpaper (no switch of this backend's): one that can't play now (a scene with scenes
     // off, a file gone) is left to the restore, which says so (PlayerHelper.RestoreAll, RestoreScreens)
-    private static bool Playable(string path, string target, string why)
+    private static bool Playable(string path, string target, string why, IReadOnlyCollection<string>? connected = null)
     {
         try
         {
             PlayerHelper.CheckApplicable(path);
-            if (ScreenRules.SceneRefusal(target, PlayerHelper.IsScenePath(path), ScreensService.Load(), LiascapePlayerScreens.ConnectedIds) is string no)
+            if (ScreenRules.SceneRefusal(target, PlayerHelper.IsScenePath(path), ScreensService.Load(), connected ?? LiascapePlayerScreens.ConnectedIds) is string no)
                 throw new InvalidOperationException(no);
             return true;
         }
@@ -866,6 +867,36 @@ public static class LiascapePlayerMedia
             return false;
         }
     }
+
+    // The same for a pick that ends a playlist (LiascapePlayerProgram.EndReplaced), whose file must be there too: an
+    // unmounted folder is no reason to end what plays. Asked before the first screen sync: any screen may be connected
+    internal static bool CanPutBack(string path, string target) =>
+        (File.Exists(path) || Directory.Exists(path))
+        && Playable(path, target, "met with a playlist replaced since", ScreensService.Load().Screens.Select(s => s.Id).ToList());
+
+    // `picks` (target → path): wallpapers that reached no player, now what this backend last put on screen there: each goes on
+    // its target's outputs unless it is there (a screen not connected: at its replug), playing, as its Apply would have left
+    // it. A page may have read that the playlist plays: with no switch to tell it, it is told here. A stall in here swallows
+    // the unpause or the reads before a switch: counted as a lost switch, so the answer after it puts the pick on, playing.
+    internal static void PutBack(LiascapePlayerClient client, IReadOnlyDictionary<string, string> picks)
+    {
+        foreach (var (target, path) in picks) if (IntentOf(target) == null) SetIntent(target, new Intent(path, null));
+        if (picks.Count > 0) UnpausePick(client);
+        LiascapePlayerScreens.SyncNow(client); // each target's outputs, before a switch names them
+        ReconcileShown("met with a playlist replaced since");
+        foreach (var target in picks.Keys)
+            if (IntentOf(target)?.Corr == null) PlayerHelper.AnnounceWallpaper(CurrentPathOrLast(target), target);
+        if (picks.Count > 0 && client.IsStalled) LostToStall("the wallpaper picked in a playlist's place");
+    }
+
+    private static volatile bool _unpauseLost; // PutBack's, in a stall
+    private static void UnpausePick(LiascapePlayerClient client) =>
+        _unpauseLost = client.TryCall("set", new Dictionary<string, object?> { ["path"] = "player.paused", ["value"] = false }, LiascapePlayerClient.QuickMs) == null && client.IsStalled;
+
+    // `restore`: this process's last wallpaper for `target` went out in no switch (a pick PutBack couldn't put on), and
+    // something else is there
+    internal static bool NotPutOn(string target) =>
+        IntentOf(target) is { Path: { } path, Corr: null } && ShownOn(target) is { Count: > 0 } shown && !shown.Contains(path);
 
     // This backend's last word on All was a stop, and the player still shows something: the stop is global (the player's
     // `stop` takes no outputs), so it's checked on every output this backend stopped — All's, and each screen of its own
@@ -985,7 +1016,9 @@ public static class LiascapePlayerMedia
         if (!_lostToStall) return;
         _lostToStall = false; // a switch below that is lost again sets it again
         LiascapePlayerProgram.RetryLostDestroy(); // a single wallpaper replaced a rotation in the stall: end it first
+        if (_unpauseLost) UnpausePick(C);
         ReconcileShown("answered again after a stall");
+        if (C.IsStalled) LostToStall("what a stall swallowed"); // again, maybe at a read before the switch
     }
 
     private static int _reapplyCount;

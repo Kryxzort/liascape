@@ -69,6 +69,9 @@ public static class AppOps
             try { SaveSent("all", was => new CustomPlaylist { VideoPaths = persistPaths ?? paths, Settings = ps, Name = was?.Name ?? "" }); }
             catch { }
         }
+        // Before the player has the program: one it holds while a single wallpaper is the saved session was replaced by it
+        // (PlayerProgram.Replaced). Guard: player-selftest ReplacedRotationAssertions
+        void SaveSession() => SettingsService.Update(x => x.LastSession = new LastSession { Paths = paths, Playlist = true });
         var s = SettingsService.Load();
         bool shuffle = ps.Order == PlaylistOrder.Shuffle;
         int interval = EffInterval(s, ps);   // advance-on-end: the minimum play time; else the timer
@@ -85,10 +88,9 @@ public static class AppOps
         // counts from the load on, a scene skipped from the first item. Guard: adapter IT § "screens: what plays across
         // replugs, restarts and screens out of use" ("a Play of [scene, a] on All")
         if (PlayerHelper.LoadProgram(paths, s, ps, shuffle, interval, adv, from: playFrom != null ? "index" : null, index: playFrom ?? 0,
-                key: LiascapePlayerProgram.KeyOf(bar?.Name), beforeLoad: () => { Persist(); ScreenOps.RejoinAll(); },
+                key: LiascapePlayerProgram.KeyOf(bar?.Name), beforeLoad: () => { Persist(); SaveSession(); ScreenOps.RejoinAll(); },
                 screens: ScreenOps.AfterRejoin(ScreensService.Load())) == null)
             return PlayerHelper.NoPlayableInPlaylist;
-        Save(s, new LastSession { Paths = paths, Playlist = true });
         return "";
     }
 
@@ -138,9 +140,6 @@ public static class AppOps
         // playlist's own order; the player shuffles the rest of a shuffled cycle
         return PlayPlaylist(paths, ps, playFrom: startIndex, target: target, listOf: listOf);
     }
-
-    // only LastSession: `s` was loaded before the switch, and saving it whole reverted any /settings change since
-    private static void Save(AppSettings s, LastSession sess) { s.LastSession = sess; SettingsService.Update(x => x.LastSession = sess); }
 
     // animated preview in an acquired workshop folder (preview.gif/webp), if any
     private static string? ResolveLocalAnimatedPreview(string dir)

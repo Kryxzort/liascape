@@ -169,6 +169,7 @@ public static class LiascapePlayerProgram
         if (!Serving) return;
         LiascapePlayerMedia.QueueEssential(() =>
         {
+            EndReplaced();
             LiascapePlayerScreens.SyncNow(client);
             LiascapePlayerMedia.SyncLive(); // the player's own settings and what plays, as a restart's reapply does
             foreach (var p in PlayerProgram.Known) p.ReconcileUnloaded();
@@ -177,6 +178,40 @@ public static class LiascapePlayerProgram
     public static Task<string?> Load(Spec spec, string from, int index, bool keepPause) => A.Load(spec, from, index, keepPause);
     public static void End() => A.End();
     internal static void RetryLostDestroy() { foreach (var p in PlayerProgram.Known) p.RetryLostDestroy(); }
+
+    // ---- a playlist the player brought back though a wallpaper was picked in its place ---------------------------------
+    // Picked while no player could be started (or just before a crash its snapshot missed), it reached no player; the app it
+    // was picked in may be closed since (PlayerProgram._destroyLost goes with it), so the saved session decides
+    // (PlayerProgram.Replaced). On the queue's worker, once per player process, before anything steps or counts the playlist or
+    // sends it an edit (every compare and items push asks first): it ends, and the pick goes on screen unless it is there. A
+    // player that didn't answer is asked again by the next caller. A one-shot run calls it only where it waits for it:
+    // exiting between the end and the switch would leave what the playlist was at.
+    // Guards: player-selftest ReplacedRotationAssertions, scripts/test-saved-playlists.sh § picked
+    private static (LiascapePlayerClient Client, int Generation)? _checked;
+
+    internal static void EndReplaced()
+    {
+        var client = LiascapePlayerMedia.C;
+        bool Checked() => _checked is { } c && ReferenceEquals(c.Client, client) && c.Generation == client.Generation;
+        if (!client.SocketExists || Checked()) return;
+        JsonElement st;
+        try { st = client.Call("state", null, LiascapePlayerClient.QuickMs); }
+        catch (LiascapePlayerException e) { LiascapePlayerClient.Log($"program: no state to compare with the saved session — {e}"); return; }
+        if (Checked()) return;
+        _checked = (client, client.Generation);
+        PlayerProgram.Meet(st);
+        var picks = new Dictionary<string, string>(StringComparer.Ordinal);
+        bool ended = false;
+        if (st.TryGetProperty("programs", out var progs) && progs.ValueKind == JsonValueKind.Array)
+            foreach (var pr in progs.EnumerateArray())
+                if (PlayerProgram.OfEvent(pr)?.EndIfReplaced() is { } by)
+                {
+                    ended = true;
+                    if (by.Pick != null) picks[by.Target] = by.Pick;
+                }
+        if (ended) LiascapePlayerMedia.PutBack(client, picks);
+    }
+
     public static void Forget() { foreach (var p in PlayerProgram.Known) p.Forget(); MissedEdits.Drop(null); } // `stop` destroys every program, not only those met
     public static bool PrevIsNoOp() => A.PrevIsNoOp();
     public static bool? ToggleKeep() => A.ToggleKeep();

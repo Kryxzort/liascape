@@ -34,6 +34,9 @@
 #            wallpaper and a stop end the wait; nothing is written while the player takes the edits. A python stand-in answers
 #            on the player's socket. With a real player: scripts/test-liascape-player-adapter.sh § "screens: playlist settings
 #            saved while the player restarts"
+#  picked:   a wallpaper picked in place of the playlist while the player is away, the bar edited before or after it and the app
+#            closed: the next app, `liascape restore` or a volume key ends the playlist, puts the pick on and leaves no edit
+#            waiting; an edit alone, or a Play since the pick, keeps the playlist and gives it the edit; on All and on a screen
 # Runs in its own network namespace (`unshare -rnm` + `scripts/test-netns.sh`), a temp HOME + XDG dirs and a private backend
 # whose player is an `exit 1` stub, or § missed's stand-in (nothing plays: the rotation's side is the UI matrix's plDelete / plRename cells, and per
 # screen test-liascape-player-adapter.sh § "screens: a saved playlist renamed and deleted").
@@ -64,7 +67,7 @@ if [ -z "${LIASCAPE_SAVEDPL_T:-}" ]; then
   trap cleanup EXIT
   trap 'exit 130' INT TERM HUP
   export DOTNET LIASCAPE_SAVEDPL_T=$T
-  timeout -k 10 420 unshare -rnm bash "$ROOT/scripts/test-netns.sh" "$T" bash "${BASH_SOURCE[0]}"
+  timeout -k 10 720 unshare -rnm bash "$ROOT/scripts/test-netns.sh" "$T" bash "${BASH_SOURCE[0]}"
   exit $?
 fi
 
@@ -91,7 +94,8 @@ cat > "$C/settings.json" <<EOF
 {"AutoAddWeWallpapersToLibrary":false,"NoAudio":true,"ShowTrayIcon":false}
 EOF
 # § screens: three with a playlist of their own and one back on All (s4); with no player none is connected
-jq -n '{Screens: [range(1; 5) | {Id: "s\(.)", Name: "Screen \(.)", Connector: "VIRTUAL-\(.)", Follow: (. == 4)}], NextId: 5}' > "$C/screens.json"
+screens_own() { jq -n '{Screens: [range(1; 5) | {Id: "s\(.)", Name: "Screen \(.)", Connector: "VIRTUAL-\(.)", Follow: (. == 4)}], NextId: 5}' > "$C/screens.json"; }
+screens_own
 mkdir -p "$D/library/imported/a" "$D/library/imported/b"
 head -c 4096 /dev/urandom > "$D/library/imported/a/a.mp4"; head -c 4096 /dev/urandom > "$D/library/imported/b/b.mp4"
 A=$D/library/imported/a/a.mp4 B=$D/library/imported/b/b.mp4
@@ -412,6 +416,11 @@ sock, snap, log = sys.argv[1:]
 progs = json.load(open(snap)); out = open(log, "a", buffering=1); gate = threading.Lock()
 OUTPUTS = [{"name": "VIRTUAL-1", "group": "s1", "enabled": True}, {"name": "VIRTUAL-2", "group": "s2", "enabled": True},
            {"name": "VIRTUAL-3", "group": "s3", "enabled": True}, {"name": "VIRTUAL-4", "group": "all", "enabled": True}]
+shows = {}  # what a switch put on an output (its connector -> a path): shown at once
+def graph():
+    g = {}
+    for i, (c, p) in enumerate(shows.items()): g["lay:%s:main" % c] = {"kind": "layer", "content": "src%d" % i}; g["src%d" % i] = {"kind": "video", "path": p}
+    return g
 def save():
     with open(snap + ".tmp", "w") as f: json.dump(progs, f)
     os.replace(snap + ".tmp", snap)
@@ -419,10 +428,17 @@ def answer(cmd, a):
     path = a.get("path") or ""
     pid, _, prop = path.partition(".")
     if cmd == "hello": return {"pid": os.getpid(), "capabilities": []}
-    if cmd == "state": return {"programs": [{"id": p} for p in progs], "outputs": OUTPUTS, "transitions": [], "graph": {}}
+    if cmd == "state": return {"programs": [{"id": p} for p in progs], "outputs": OUTPUTS, "transitions": [], "graph": graph()}
     if cmd == "create": progs[a["id"]] = dict(a["props"]); return {}
     if cmd == "destroy": return {} if progs.pop(a["id"], None) else None
-    if cmd == "stop": progs.clear(); return {}
+    if cmd == "stop": progs.clear(); shows.clear(); return {}
+    if cmd == "transition":
+        shows.update({o["name"]: a["to"]["path"] for o in OUTPUTS if a["outputs"] in ("out:*", "outs:" + o["group"])})
+        return {"corr": "tr-2"}
+    if cmd == "set" and path.startswith("out:") and prop == "group":
+        for o in OUTPUTS:
+            if "out:" + o["name"] == pid: o["group"] = a["value"]
+        return {}
     if cmd == "program.play": return {"corr": "tr-1", "path": progs[a["id"]]["items"][0]["path"]}
     if cmd == "program.rekey" and "moves" in a:
         for m in a["moves"]:
@@ -440,7 +456,7 @@ def serve(c):
         for line in c.makefile("r"):
             r = json.loads(line); a = r.get("args") or {}
             with gate:
-                res = answer(r["cmd"], a); out.write(json.dumps([r["cmd"], a.get("path") or a.get("id") or ""]) + "\n"); save()
+                res = answer(r["cmd"], a); out.write(json.dumps([r["cmd"], a["outputs"] + " " + os.path.basename(a["to"]["path"]) if r["cmd"] == "transition" else a.get("path") or a.get("id") or ""]) + "\n"); save()
             c.sendall((json.dumps({"id": r["id"], "ok": True, "result": res} if res is not None else
                 {"id": r["id"], "ok": False, "error": {"code": "no_such_node", "message": "no such node"}}) + "\n").encode())
     except (OSError, ValueError): pass
@@ -466,8 +482,9 @@ compared() { grep -q '"prog:.*\.while_parked"' "$PLOG" && echo yes || echo no; }
 # the app opens with the player there (it must be seen comparing) and has sent what it will
 next_app() { player_up; startbe; [ "$(until_is 100 yes compared)" = yes ] || bad "the next app never compared the rotation, proved nothing"; sleep 0.7; }
 disturbed() { grep -cE '^\["(create|destroy|transition|stop|program\.play|program\.next)"' "$PLOG"; }
-# a fresh start: nothing waits, the bar holds [a, b] with no name, the player [a, b] under the key "bar"
-fresh() { stopbe; player_gone; rm -f "$MF"; jq -n --argjson l "$(list "$A" "$B")" '{VideoPaths: $l, Name: ""}' > "$C/playlist_state.json"; program prog:main bar "$A" "$B" > "$SNAP"; }
+# a fresh start: nothing waits, the bar holds [a, b] with no name, the player [a, b] under the key "bar"; no session is saved
+# (a wallpaper there would say it replaced the playlist) and the screens are as at the start (a Play on All made every one follow)
+fresh() { stopbe; player_gone; rm -f "$MF"; screens_own; edit "$C/settings.json" 'del(.LastSession)' "$C/settings.json"; jq -n --argjson l "$(list "$A" "$B")" '{VideoPaths: $l, Name: ""}' > "$C/playlist_state.json"; program prog:main bar "$A" "$B" > "$SNAP"; }
 
 for gone in "" crash; do
   fresh; next_app
@@ -551,6 +568,53 @@ check "another process's own is kept, the write waits for it" "$early $(waits_fo
 check "…and no temp file is left" "$(find "$D" -maxdepth 1 -name '.playlist-missed*.tmp' | wc -l)" "0"
 echo '{"all":{"was":[nu' > "$MF"; edit_bar "$B" "$Cc"
 check "one that can't be read is written anew" "$(waits_for | grep -c '^"all ')" "1"
+
+echo "== picked"
+# With the player away: the bar edited and a wallpaper picked in the playlist's place, either first, then the app closed. Who
+# meets the player next ends the playlist it brings back, whatever edit of its bar waits (no edit goes to it or waits on), and
+# puts the pick on. With no pick, or a Play since, the playlist plays with the edit. On All, and on a screen of its own beside
+# All's playlist (an apply or a Play on All ends every screen's own)
+# "pick edit" met by the app doesn't need EndIfReplaced's DropMissed: the app's compare drops the edits of a playlist that is
+# gone by itself (PlayerProgram.Reconcile, `gone`). The restore and the key don't compare: only theirs fail without it
+PICK=$D/library/imported/p/p.mp4; mkdir -p "${PICK%/*}"; head -c 4096 /dev/urandom > "$PICK"
+went_on() { jq -rs 'map(select(.[0] == "transition") | .[1]) | unique | join(", ")' "$PLOG"; }   # the switches the player was sent
+now_is() { echo "$(held prog:main) | $(held prog:s1) | $(went_on)"; }
+picked() { # $1 = who meets the player, $2 = all | s1, $3 = programs and switches wanted, $4... = what is done meanwhile
+  local by=$1 on=$2 want=$3 x said; shift 3; said="$* on $on, met by the $by"
+  fresh
+  jq -n --argjson l "$(list "$A" "$B")" '{VideoPaths: $l, Name: ""}' > "$C/playlist_state.s1.json"
+  jq -s add <(program prog:main bar "$A" "$B") <(program prog:s1 bar:s1 "$A" "$B") > "$T/two"; mv "$T/two" "$SNAP"
+  next_app; player_gone   # the app has seen its screens
+  for x in "$@"; do
+    case $x in
+      edit) E_ON=${on#all}; edit_bar "$B" "$Cc"; E_ON="" ;;
+      pick) [ "$(post /apply "{\"path\":\"$PICK\",\"screen\":\"$on\"}")" = 200 ] || bad "$said: the pick was refused: $(cat "$T/body")" ;;
+      play) [ "$(post /playlist/play "{\"paths\":$(list "$A" "$B"),\"screen\":\"$on\",\"settings\":{\"overrideGlobalSettings\":false}}")" = 200 ] && [ "$(jq -r '.message // ""' "$T/body")" = "" ] || bad "$said: the Play was refused: $(cat "$T/body")" ;;
+    esac
+  done
+  stopbe
+  case "$*" in *edit) [ "$(waits_for)" != none ] || bad "$said: no edit waited, proved nothing" ;; esac
+  player_up
+  case $by in
+    app) startbe ;;
+    restore) "$DOTNET" "$DLL" restore >> "$LOG" 2>&1 || bad "$said: the restore exits $?" ;;
+    key) "$DOTNET" "$DLL" volume up >> "$LOG" 2>&1 ;;
+  esac
+  x=$(until_is 50 "$want" now_is); sleep 0.5
+  check "$said" "$x, then $(now_is)" "$want, then $want"
+  case "$*" in *pick*play*|edit) ;; *) check "…no edit waits any more" "$(until_is 20 none waits_for)" "none" ;; esac
+}
+for by in app restore key; do
+  for do in "edit pick" "pick edit"; do
+    picked $by all "none | none | out:* p.mp4" $do
+    picked $by s1 "bar: a b | none | outs:s1 p.mp4" $do
+  done
+  [ $by = key ] && continue   # it sends the playlist nothing: the next of the two others does
+  picked $by all "bar: b c | bar:s1: a b | " edit
+  picked $by s1 "bar: a b | bar:s1: b c | " edit
+  picked $by all "bar: b c | none | " pick play edit
+  picked $by s1 "bar: a b | bar:s1: b c | " pick play edit
+done
 stopbe; player_gone
 echo "RESULT pass=$PASS fail=$FAIL"
 [ "$FAIL" = 0 ]

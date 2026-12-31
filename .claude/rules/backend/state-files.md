@@ -68,6 +68,6 @@ The CLI, `serve` and the player-side processes all read and write them concurren
 - `PauseWhenCovered`, `GlobalPlaylistStart` / `PlaylistStart`, `RotateWhileParked`, the GPU/VRAM settings, and `SceneFps` (the `scene_fps` of every output whose screen has none of its own, 0–480) are liascape-player props, all live.
 
 ## `LastSession`
-- Written by `AppOps` on apply / random / next / play-playlist; replayed by `liascape restore` only when the player shows nothing.
+- Written by `AppOps` on apply / random / next / play-playlist (a playlist's before its program loads, never by its own switches); replayed by `liascape restore` when the player shows nothing, or a playlist this session replaced (`.claude/rules/backend/player-adapter.md` § Program wiring).
 - `POST /settings` preserves `LastSession` from disk whatever the body says (the UI posts a stale copy). `WatchedFolders` likewise: only `/library/watched` and `/library/import-found` edit it (`Web/FolderImportOps.cs`).
 - It holds only the paths and whether they are a playlist (`Playlist`). A restored playlist takes its order, rotation, limits and transitions from the playlist bar (`playlist_state.json`) and the settings as they are then (`PlayerHelper.EffectiveRotation`), never a copy saved when it started: a live edit since changed them there. Guard: adapter IT "restore × a rotation changed since the playlist started".

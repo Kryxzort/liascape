@@ -97,7 +97,7 @@ public static class LiascapePlayerScreens
             LiascapePlayerMedia.QueueSet("screens:seen", () =>
             {
                 if (starts) LiascapePlayerMedia.Ready(SettingsService.Load()); // syncs the screens itself
-                else SyncIfNew(LiascapePlayerMedia.C);
+                else { LiascapePlayerProgram.EndReplaced(); SyncIfNew(LiascapePlayerMedia.C); }
             }).Wait(TimeSpan.FromSeconds(starts ? 10 : 3));
         }
         catch (Exception e) { LiascapePlayerClient.Log($"screens: no first sync ({e.Message})"); }

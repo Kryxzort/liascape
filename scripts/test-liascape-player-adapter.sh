@@ -2557,6 +2557,36 @@ restore_cli; waitfor $WAIT eval '[ -n "$(pst)" ]'
 prog_num interval_ms 75000 && ok "restore × a rotation changed since the playlist started → interval_ms 75000 (the setting now)" \
   || bad "restore × a changed rotation: interval_ms $(prog interval_ms), program $(pst)"
 cli stop; waitfor $WAIT nothing_shown; set_file '.GlobalIntervalSeconds = 60'
+# A wallpaper picked in place of the playlist while no player can be started, by a process gone since (the CLI's; a closed
+# app's is the same): the next player brings the playlist back, and whoever meets it first, `liascape restore` or the app,
+# ends it and puts the pick on. The playlist played last (nothing picked) plays on for both: the restores above, and here.
+# `no-start` is there and exits at once: with no binary at all an apply is refused, and picks nothing.
+sq0=$(jq -c .LastSession "$SF"); printf '#!/bin/sh\nexit 1\n' > "$HB/no-start"; chmod +x "$HB/no-start"
+for by in restore app; do
+  # the player is up, only stopped: its log has the playlists and switches before this one, so both counts are from here on
+  c0=$(ncur); restore_cli; waitfor $WAIT eval '[ -n "$(pst)" ] && [ "$(ncur)" -gt "$c0" ] && settled' || bad "precondition: restore → program $(pst)"
+  if [ "$by" = app ]; then
+    ns=$(nsch); backend_up backend-kept.log
+    waitfor $WAIT grep -q 'program: prog:main compared with what is saved' "$T/backend-kept.log" || bad "proved nothing: the app never compared the playlist"
+    [ -n "$(pst)" ] && [ "$(nsch)" = "$ns" ] && ok "the app opened on a playlist that never stopped: it plays on" || bad "the app opened on a playing playlist: program $(pst), switches $ns → $(nsch)"
+    backend_down
+  fi
+  player_quit
+  LIASCAPE_PLAYER_BIN=$HB/no-start cli apply "$L1"
+  [ "$(jq -c .LastSession.Paths "$SF")" = "[\"$L1\"]" ] || bad "precondition: picked with no player → LastSession $(jq -c .LastSession "$SF"), $(tail -1 "$T/cli.log")"
+  if [ "$by" = restore ]; then restore_cli
+  else
+    serve_player serve-pick.log -- --headless --outputs "$MONITORS" --clock real --ao null --restore
+    waitfor $WAIT eval '[ -n "$(pst)" ]' || bad "proved nothing: the player came back without the playlist"
+    backend_up backend-pick.log
+  fi
+  waitfor $WAIT cur_is path "$L1"; waitfor $WAIT settled
+  [ "$(cur path)" = "$L1" ] && [ -z "$(pst)" ] && cur_is loop true \
+    && ok "a wallpaper picked in place of a playlist with no player, met by the $by: it plays, the playlist is gone" \
+    || bad "picked in place of a playlist, met by the $by: cur $(cur path), loop $(cur loop), program $(pst)"
+  [ "$by" = app ] && backend_down
+  cli stop; waitfor $WAIT nothing_shown; set_file ".LastSession = $sq0"
+done
 # A restored layer waits for its source's first frame (`state.outputs[].pending`): a `restore` during that wait (boot,
 # autostart) counts it as shown and never replays LastSession over it; once it is ready the layer shows it.
 SL=$T/slow-restore-scene; SLJ='{"pattern":"solid","rgb":[0,200,100],"native":[640,360]'

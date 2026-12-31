@@ -112,12 +112,11 @@ Every rule runs in the player's program `prog:main` (`.claude/rules/player/runti
   IT § "screens: playlist settings saved while the player restarts".
 - B becomes the session's current item when its effect STARTS (`transition.started`), not at the handoff.
 - "Keep playing this one" (`liascape toggle-loop-current`) toggles `prog:main.keep`; it lives in the player only (kept across player restarts, never carried by `Reapply`); a Play / play-from clears it.
-- Removed and gone: "Wait for video to end after interval", `GlobalMinPlaySeconds`, `ResumeFromLast`. Old files' keys load as unknown ones; no in-app migration.
 
 ## Program wiring (liascape-player)
-- Load via `BuildSpec` + `Load` (essential); reuse an existing program (`set key` first, so the old playlist keeps its resume point), made again when its fixed `outputs` aren't its alias. A single `Apply` destroys the target's program first; a `destroy` no player took (none runs, a stall) is sent before the next switch or reapply (`RetryLostDestroy`), unless the backend loaded a rotation since. Guard: self-test `EndedWithoutPlayerAssertions`.
+- Load via `BuildSpec` + `Load` (essential); reuse an existing program (`set key` first, so the old playlist keeps its resume point), made again when its fixed `outputs` aren't its alias. A single `Apply` destroys the target's program first; one no player took is sent before the next switch or reapply (`RetryLostDestroy`), unless the backend loaded a rotation since. Guard: self-test `EndedWithoutPlayerAssertions`.
+- A program whose saved session is a single wallpaper was replaced: it ends (`EndReplaced`) before a missed edit goes out. Save a Play's session before its load. Guards: self-test `ReplacedRotationAssertions`, `test-saved-playlists.sh` § picked.
 - One program per output set (`src/backend/Player/PlayerProgram.cs`): All's `prog:main` on `outs:all`, a screen's own `prog:<id>` on `outs:<id>` with its own bar (`PlaylistService.StatePath`, key `bar:<id>`); `program.*` events go to the program their `id` names. `LiascapePlayerProgram` is All's facade; a push of items or defaults goes to every known program. A Play on All ends every screen's program (most recent wins), `next`/`prev`/`random` on All also step every screen of its own (`ScreenOps.Step`). Guard: adapter IT § "screens: a playlist per screen".
-- Verbs: next/prev/random → `program.next|prev|random`.
 - Send a changed key only through `PlayerProgram.SetKey`, right before its items: the player's own list under it goes on
   as that playlist (`program.rekey {id, key}`: the bar saved, its playlist deleted or undone), another list is another
   playlist (`set key`). Only a Play's load sets it outright. Guard: self-test `ProgramCommandAssertions`.

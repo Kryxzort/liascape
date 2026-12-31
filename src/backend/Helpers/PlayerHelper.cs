@@ -289,6 +289,8 @@ public static class PlayerHelper
         if (!LiascapePlayerClient.Shared.EnsureRunning(restore: true, sessionStart: true))
             throw new InvalidOperationException($"liascape-player could not start: {LiascapePlayerClient.Shared.LastError ?? "unknown reason"}");
         AudioMonitor.AfterRestore(settings);
+        // a playlist it brought back that a wallpaper picked since replaced: ended, the pick put on
+        LiascapePlayerMedia.QueueEssential(LiascapePlayerProgram.EndReplaced).Wait(TimeSpan.FromSeconds(10));
         // each output's group first: what All shows and what each screen of its own shows are asked apart
         LiascapePlayerScreens.Sync().Wait(TimeSpan.FromSeconds(3));
         // every screen of its own is tried whatever All's replay did; each one that didn't come back is said, never an exit 0
@@ -313,8 +315,8 @@ public static class PlayerHelper
         {
             if (s.Follow || !s.Use || !connected.ContainsKey(s.Id) || s.Session is not { Paths.Count: > 0 } session) continue;
             // its own rotation restored with the player's snapshot, or something on it, or no answer: nothing to replay
-            if (PlayerProgram.For(s.Id).IsActive || LiascapePlayerMedia.ShowsAnything(s.Id) != false) continue;
-            LiascapePlayerClient.Log($"restore: {s.Name} shows nothing — replaying its own {(session.Playlist ? "playlist" : "wallpaper")}");
+            if (PlayerProgram.For(s.Id).IsActive || LiascapePlayerMedia.ShowsAnything(s.Id) != false && !LiascapePlayerMedia.NotPutOn(s.Id)) continue;
+            LiascapePlayerClient.Log($"restore: {s.Name} doesn't show it — replaying its own {(session.Playlist ? "playlist" : "wallpaper")}");
             try
             {
                 if (!session.Playlist)
@@ -349,7 +351,7 @@ public static class PlayerHelper
         }
         switch (LiascapePlayerMedia.ShowsAnything())
         {
-            case true:
+            case true when !LiascapePlayerMedia.NotPutOn("all"):
                 LiascapePlayerClient.Log("restore: the player shows its restored wallpaper — nothing to replay");
                 return;
             case null:
@@ -358,7 +360,7 @@ public static class PlayerHelper
         }
         var session = settings.LastSession;
         if (session == null || session.Paths.Count == 0) { LiascapePlayerClient.Log("restore: nothing shown, no last session to replay"); return; }
-        LiascapePlayerClient.Log($"restore: nothing shown — replaying the last session ({session.Paths.Count} item(s))");
+        LiascapePlayerClient.Log($"restore: the last session isn't on screen — replaying it ({session.Paths.Count} item(s))");
         if (!session.Playlist)
         {
             var switched = Apply(session.Paths[0], keepPause: false)
