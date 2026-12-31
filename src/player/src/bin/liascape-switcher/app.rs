@@ -32,7 +32,7 @@ use crate::anim::{self, Spring, ease_out, progress, spring_soft_at};
 use crate::data::{self, Listing, Look};
 use crate::ime::Ime;
 use crate::layout::{Geo, REACH, Rect, hit_drawn};
-use crate::model::{Model, Step, Tab, View};
+use crate::model::{Early, Model, Step, Tab, View};
 use crate::render::{Card, Renderer, Texture, delete_texture, hex, pm, texture, texture_of};
 use crate::stills::Stills;
 use crate::text::{self, Fonts, Weight};
@@ -140,6 +140,8 @@ pub struct App {
     pub keyboard: Option<(WlKeyboard, WlSeat)>,
     pub pointers: Vec<(WlPointer, Option<WpCursorShapeDeviceV1>, WlSeat)>,
     pub mods: Modifiers,
+    /// Keys pressed before it opened, each with the modifiers held then.
+    early: Early<(KeyEvent, Modifiers)>,
 
     pub gfx: Gfx,
     pub win: Option<WindowTarget>,
@@ -275,6 +277,7 @@ impl App {
             keyboard: None,
             pointers: Vec::new(),
             mods: Modifiers::default(),
+            early: Early::default(),
             gfx,
             win: None,
             r,
@@ -508,6 +511,7 @@ impl App {
                 self.opened_at = Some(now);
                 self.entrance_motion = Some(self.motion());
                 self.dirty = true;
+                self.early_keys();
             }
         }
         if self.closing_at.is_some() && self.closed(now) && !self.picking {
@@ -585,10 +589,22 @@ impl App {
 
     // ------------------------------------------------------------------ input
 
+    /// It just opened: do what was typed before that. One that closes it (Enter) leaves the rest undone, as when open.
+    /// Guard: scripts/test-switcher.sh § drive "keys pressed before it opens"
+    fn early_keys(&mut self) {
+        for (ev, mods) in self.early.opened() {
+            let held = std::mem::replace(&mut self.mods, mods);
+            self.key(&ev, false);
+            self.mods = held;
+        }
+    }
+
     pub fn key(&mut self, ev: &KeyEvent, repeat: bool) {
         if self.closing_at.is_some() || self.opened_at.is_none() {
             if !repeat && ev.keysym == Keysym::Escape {
                 self.close();
+            } else if !repeat && self.closing_at.is_none() {
+                self.early.keep((ev.clone(), self.mods));
             }
             return;
         }

@@ -355,6 +355,31 @@ impl Model {
     }
 }
 
+/// Keys pressed once the window has the keyboard but before its list is in: kept in their order and done as it opens, so
+/// Right and Enter pressed from habit play the card they mean, never the one it opens on, and no first letter is lost.
+/// Guard: tests::keys_pressed_before_it_opens_are_done_as_it_opens
+pub struct Early<K>(Vec<K>);
+
+impl<K> Default for Early<K> {
+    fn default() -> Early<K> {
+        Early(Vec::new())
+    }
+}
+
+impl<K> Early<K> {
+    /// As many as a search takes, at most.
+    pub fn keep(&mut self, key: K) {
+        if self.0.len() < MAX_QUERY {
+            self.0.push(key);
+        }
+    }
+
+    /// It opens: the keys kept, in order, each once.
+    pub fn opened(&mut self) -> Vec<K> {
+        std::mem::take(&mut self.0)
+    }
+}
+
 /// The longest query, in characters: longer than any title, and it keeps a held key from growing the search box's text
 /// (laid out on the loop at every key) without end. Guard: tests::typing_stops_at_the_query_limit
 pub const MAX_QUERY: usize = 200;
@@ -397,6 +422,19 @@ pub fn search(items: &[Item], q: &str) -> Vec<usize> {
 mod tests {
     use super::*;
     use crate::data::{Item, Preview};
+
+    #[test]
+    fn keys_pressed_before_it_opens_are_done_as_it_opens() {
+        let mut early = Early::default();
+        early.keep("Right");
+        early.keep("Return");
+        assert_eq!(early.opened(), vec!["Right", "Return"], "both, in order");
+        assert!(early.opened().is_empty(), "once");
+        for _ in 0..1000 {
+            early.keep("x");
+        }
+        assert_eq!(early.opened().len(), MAX_QUERY);
+    }
 
     #[test]
     fn ctrl_backspace_cuts_after_a_wide_space() {

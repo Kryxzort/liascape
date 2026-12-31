@@ -703,6 +703,21 @@ PY
   check "drive: a click on the centre card plays it" "$(ev '.ev == "pick"' 3 | jq -r .path) $(gone 15)" "$P1 exit 0"
   check "drive: …the player shows it" "$(waitshown "$P1" && echo yes || echo "no ($(shown))")" yes
 
+  # Keys pressed before it opens (the list still being made; here held back a second and a half): kept, and done as it
+  # opens, so the card played is the one beside what plays (model.rs `Early`).
+  nb
+  printf 'sleep 1.5\n' > "$T/slow-list.sh"
+  export LIASCAPE_TEST_SWITCHER_AFTER_READ=$T/slow-list.sh
+  open; ev '.ev == "frame"' 5 >/dev/null; sleep 0.3   # its first, transparent frame: it has the keyboard
+  key $KF; key Return
+  early=$(nev '.ev == "shown"')
+  unset LIASCAPE_TEST_SWITCHER_AFTER_READ
+  played="$(ev '.ev == "pick"' 5 | jq -r .path) $(gone 15)"
+  if [ "$early" != 0 ]; then bad "drive: keys pressed before it opens: it had opened already: it proves nothing"
+  else check "drive: keys pressed before it opens are done as it opens: $KF, Enter → the one beside what plays" "$played" "$P1 exit 0"; fi
+  [ -s "$SWL.rc" ] || { key Escape; gone >/dev/null; }
+  waitshown "$P1"
+
   nb
   open; ev '.ev == "shown"' 10 >/dev/null; sleep 0.5
   # a mouse on another seat comes and goes (its pointer made and gone at once): this seat's pointer must stay bound
