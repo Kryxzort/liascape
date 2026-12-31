@@ -25,8 +25,8 @@ and output removal stash the outbox instead of dropping it.
   `cancelled` drops the pending step; another client's switch makes the program request nothing until it settles,
   then either an item's path is current (reason `items`) or the program goes `idle` — never for an output whose
   rejoin waits (`rejoin_due`), which still shows the group it left.
-- **Timer** (`mode: timer`, `interval_ms > 0`): countdown at 0 → `align: now`, mid-video. A 1-item program only
-  restarts its countdown.
+- **Timer** (`mode: timer`, `interval_ms > 0`): countdown at 0 → `align: now`, mid-video. With nothing else that can
+  play (one item, or every other one skipped, broken or failed) it only restarts its countdown (`Prog::can_rotate`).
 - **On end** (`mode: on_end`, `interval_ms` = the minimum): max reached → `align: now`. A still or scene past its
   minimum → `align: now` (the `scenes_after_ms` rule with separate scene timing). A video, once its effect handed
   off: minimum reachable within the current loop → `align: end` (`program.armed`), else held with `loop` on and
@@ -36,7 +36,8 @@ and output removal stash the outbox instead of dropping it.
 - **B's props:** `defaults` ∪ the item's `props` (item wins) + `path`, plus `loop: true` under `on_end` with a
   minimum so a short clip loops until the reaching loop.
 - **Breaks:** an `Error` from the current item → the next playable item at once (`align: now`), reason `vram`
-  for a VRAM stop (not marked), else `broken` (marked and passed over).
+  for a VRAM stop (not marked), else `broken` (marked and passed over). Nothing else playable: its last frame stays
+  until something is, which then comes at once (`Prog::stuck`: the error comes once, and it has no end to wait for).
 - **Low video memory:** under the low-VRAM hold's `switch` mode, the runtime asks `Programs::vram_next` for the
   next playable item that fits (never the shown one), reason `low_vram`, the one switch a hold starts
   ([scene-gpu-budget.md](scene-gpu-budget.md) § The low-VRAM rule).

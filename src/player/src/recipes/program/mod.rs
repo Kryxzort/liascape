@@ -484,6 +484,9 @@ struct Prog {
     /// A broken current item seen while the program was frozen, with that item's source: it
     /// moves on once unfrozen, if that source is still current.
     broke_held: Option<(Reason, Option<String>)>,
+    /// A broken current item seen with nothing else to play, with that item's source (its error comes
+    /// once, and it has no end to wait for): the rules move on as soon as something can play.
+    stuck: Option<(Reason, Option<String>)>,
     /// The play order changed by itself (a cycle's reshuffle): `program.json` is due.
     def_changed: bool,
     /// The key whose playlist plays now (set by a play and by each item's start). It isn't
@@ -587,6 +590,7 @@ impl Prog {
             has_scene: false,
             empty_logged: false,
             broke_held: None,
+            stuck: None,
             parked: false,
             def_changed: false,
             playing_key: None,
@@ -616,8 +620,18 @@ impl Prog {
             == Some("scene")
     }
 
+    /// Something other than what plays can be switched to: with none, no rule moves it (a switch would
+    /// only start it over). A current item that left the list goes on to the one left. Guards: the units
+    /// `with_nothing_else_playable_the_current_item_stays`,
+    /// `a_removed_item_goes_on_to_the_only_one_left`.
     fn can_rotate(&self) -> bool {
-        self.cfg.items.len() > 1
+        let cur = self.order.current();
+        self.cfg.items.iter().any(|i| Some(i.path.as_str()) != cur && !self.skipped(&i.path))
+    }
+
+    /// Its outputs' picture is `path`'s: moving on from a failure to it would start it over.
+    fn plays(&self, g: &Graph, path: &str) -> bool {
+        self.cur_src.as_deref().is_some_and(|s| src_str(g, s, "path") == path)
     }
 
     fn index_of(&self, path: &str) -> i64 {
@@ -752,7 +766,7 @@ impl Prog {
         if let Some(pos) = self.start_position.take().filter(|p| *p > 0.0) {
             to.insert("position".into(), json!(pos));
         }
-        if self.cfg.on_end && self.cfg.interval_ms > 0 && self.can_rotate() {
+        if self.cfg.on_end && self.cfg.interval_ms > 0 && self.cfg.items.len() > 1 {
             // a clip shorter than the minimum loops on until the loop that reaches it
             to.insert("loop".into(), Value::Bool(true));
         }
@@ -1254,8 +1268,11 @@ impl Prog {
             {
                 acts.push(ProgramAction::Cancel { corr: c });
             }
-            if let Some(step) = self.plan_next(id, now) {
-                acts.push(self.start(id, step, reason, Align::Now, false, defaults_of));
+            // …unless what broke is all there is (a VRAM stop isn't marked): its last frame stays, or it
+            // would load and be stopped over and over
+            match self.plan_next(id, now).filter(|s| !self.plays(g, &s.path)) {
+                Some(step) => acts.push(self.start(id, step, reason, Align::Now, false, defaults_of)),
+                None => self.stuck = Some((reason, self.cur_src.clone())),
             }
             self.set_observed(id, g);
             return acts;
@@ -1270,7 +1287,7 @@ impl Prog {
             }
             self.backoff_until = None;
             if self.pending.is_none()
-                && let Some(step) = self.plan_next(id, now)
+                && let Some(step) = self.plan_next(id, now).filter(|s| !self.plays(g, &s.path))
             {
                 acts.push(self.start(id, step, Reason::FailedSkip, Align::Now, false, defaults_of));
             }
@@ -1294,7 +1311,15 @@ impl Prog {
         } else if !in_flight_now && !foreign_busy && !parked_wait && self.cur_src.is_some() {
             let can_rotate = self.can_rotate();
             let played = self.played_ms.max(0.0) as u64;
-            if !self.cfg.on_end {
+            // Guard: the unit `a_break_moves_on_as_soon_as_something_else_can_play`
+            if can_rotate
+                && !held
+                && let Some((reason, _)) = self.stuck.take().filter(|(_, src)| *src == self.cur_src)
+            {
+                if let Some(step) = self.plan_next(id, now) {
+                    acts.push(self.start(id, step, reason, Align::Now, false, defaults_of));
+                }
+            } else if !self.cfg.on_end {
                 // the plain timer ("Switch every"): align now, even mid-video
                 if self.cfg.interval_ms > 0 && self.remaining_ms <= 0.0 && !held {
                     if !can_rotate {
@@ -2224,7 +2249,7 @@ impl Programs {
         if p.running.is_some() || p.pending.as_ref().is_some_and(|x| x.align == Align::Now) {
             return VramNext::NotYet;
         }
-        if !p.started || p.cfg.keep || !p.can_rotate() {
+        if !p.started || p.cfg.keep || p.cfg.items.len() <= 1 {
             return VramNext::NoRotation;
         }
         if !p.cur_src.as_ref().is_some_and(|s| held_src.contains(s)) {
@@ -2899,6 +2924,137 @@ mod store_tests {
         p.broken.insert("a".into());
         assert!(!ps.status()[0].can_prev);
         assert!(ps.verb("prev", "prog:main", Duration::ZERO, &|_| None).unwrap().is_empty());
+    }
+
+    fn tick(
+        ps: &mut Programs,
+        g: &mut Graph,
+        ms: u64,
+        tr: &[TransitionEvent],
+        src: &[(String, SourceEvent)],
+    ) -> Vec<ProgramAction> {
+        let none = BTreeSet::new();
+        ps.tick(
+            g,
+            tr,
+            src,
+            Duration::from_millis(ms),
+            &|_, _| SetState::Shown,
+            &[],
+            false,
+            &none,
+            &none,
+            &none,
+            &|_| None,
+        )
+    }
+
+    /// `prog:main`'s items: each path, and whether it is passed over.
+    fn set_items(ps: &mut Programs, g: &mut Graph, items: &[(&str, bool)]) {
+        let items: Vec<Value> = items.iter().map(|(p, skip)| json!({"path": p, "skip": skip})).collect();
+        g.set_json(&PropPath("prog:main.items".into()), &Value::Array(items)).unwrap();
+        ps.configure("prog:main", g);
+    }
+
+    /// The one switch asked for: its B, when and why.
+    fn started(acts: &[ProgramAction]) -> Option<(&str, Align, Reason)> {
+        acts.iter().find_map(|a| match a {
+            ProgramAction::Start { step, req, reason, .. } => Some((step.path.as_str(), req.align, *reason)),
+            ProgramAction::Cancel { .. } => None,
+        })
+    }
+
+    /// The switch in `acts` was requested, and its B failed.
+    fn fail_b(ps: &mut Programs, g: &Graph, acts: Vec<ProgramAction>, ms: u64) -> TransitionEvent {
+        let Some(ProgramAction::Start { id, step, reason, .. }) = acts.into_iter().next() else {
+            panic!("no switch");
+        };
+        let corr = CorrId("tr-1".into());
+        let path = step.path.clone();
+        ps.on_requested(&id, corr.clone(), None, step, reason, false, g, Duration::from_millis(ms));
+        let kind = TransitionEventKind::Failed { path, reason: "no such file".into() };
+        TransitionEvent { corr, at_ms: ms as f64, kind }
+    }
+
+    /// b plays and everything else is passed over: the timer, a failed switch and a stop for video
+    /// memory leave it alone, and the rotation goes on once something else can play.
+    #[test]
+    fn with_nothing_else_playable_the_current_item_stays() {
+        let rig = || {
+            let (mut g, mut ps, src) = setup();
+            let sn = store::ProgramSnap { index: 1, ..snap(5) };
+            ps.restore("prog:main", &def(&["a", "b", "c", "d"], 1), Some(&sn), 5, Some(src.clone()), &mut g);
+            set_items(&mut ps, &mut g, &[("a", true), ("b", false), ("c", true), ("d", true)]);
+            assert!(tick(&mut ps, &mut g, 0, &[], &[]).is_empty());
+            (g, ps, src)
+        };
+        // the timer (7.8 s were left of its 9 s)
+        let (mut g, mut ps, _) = rig();
+        assert_eq!(started(&tick(&mut ps, &mut g, 8000, &[], &[])), None, "b would start over");
+        assert_eq!(ps.status()[0].remaining_ms, 9000.0, "a full interval again");
+        set_items(&mut ps, &mut g, &[("a", true), ("b", false), ("c", false), ("d", true)]);
+        assert_eq!(started(&tick(&mut ps, &mut g, 17_100, &[], &[])), Some(("c", Align::Now, Reason::Timer)));
+        // c, the only other one, fails to load
+        let (mut g, mut ps, _) = rig();
+        set_items(&mut ps, &mut g, &[("a", true), ("b", false), ("c", false), ("d", true)]);
+        let acts = ps.verb("next", "prog:main", Duration::ZERO, &|_| None).unwrap();
+        let failed = fail_b(&mut ps, &g, acts, 0);
+        tick(&mut ps, &mut g, 10, &[failed], &[]);
+        assert_eq!(ps.status()[0].phase, ProgPhase::Backoff);
+        assert_eq!(started(&tick(&mut ps, &mut g, 1100, &[], &[])), None, "b would start over");
+        assert_eq!(ps.status()[0].phase, ProgPhase::Playing);
+        // b is stopped for its video memory: never loaded again only to be stopped again
+        let (mut g, mut ps, src) = rig();
+        let stop = [(src.clone(), SourceEvent::Error { reason: "b (vram_exceeded)".into() })];
+        assert_eq!(started(&tick(&mut ps, &mut g, 100, &[], &stop)), None);
+        assert_eq!(ps.status()[0].path.as_deref(), Some("b"));
+        set_items(&mut ps, &mut g, &[("a", true), ("b", false), ("c", false), ("d", true)]);
+        assert_eq!(started(&tick(&mut ps, &mut g, 200, &[], &stop)), Some(("c", Align::Now, Reason::Vram)));
+        // a next asked for still plays the one there is
+        let (_, mut ps, _) = rig();
+        let acts = ps.verb("next", "prog:main", Duration::ZERO, &|_| None).unwrap();
+        assert_eq!(started(&acts), Some(("b", Align::Now, Reason::Next)));
+    }
+
+    /// What plays was taken out of the list and one item is left: that one comes next.
+    #[test]
+    fn a_removed_item_goes_on_to_the_only_one_left() {
+        let (mut g, mut ps, src) = setup();
+        ps.restore("prog:main", &def(&["a", "b", "c", "d"], 1), Some(&snap(5)), 5, Some(src), &mut g);
+        set_items(&mut ps, &mut g, &[("d", false)]);
+        tick(&mut ps, &mut g, 0, &[], &[]);
+        assert_eq!(started(&tick(&mut ps, &mut g, 8000, &[], &[])), Some(("d", Align::Now, Reason::Timer)));
+    }
+
+    /// b breaks once, or is stopped for its video memory, with nothing else to play: nothing is asked of
+    /// it, and the first other item that can play comes at once, never at b's end (which won't come).
+    #[test]
+    fn a_break_moves_on_as_soon_as_something_else_can_play() {
+        for (why, reason) in [("b (vram_exceeded)", Reason::Vram), ("the worker crashed", Reason::Broken)] {
+            for mode in ["timer", "on_end"] {
+                let (mut g, mut ps, src) = setup();
+                for (prop, v) in [("mode", json!(mode)), ("interval_ms", json!(60_000))] {
+                    g.set_json(&PropPath(format!("prog:main.{prop}")), &v).unwrap();
+                }
+                ps.configure("prog:main", &mut g);
+                let sn = store::ProgramSnap { index: 1, remaining_ms: 60_000.0, ..snap(5) };
+                ps.restore("prog:main", &def(&["a", "b", "c", "d"], 1), Some(&sn), 5, Some(src.clone()), &mut g);
+                g.set_observed_on(&src, "duration", PropValue::F64(100.0)).unwrap();
+                g.set_observed_on(&src, "time_pos", PropValue::F64(10.0)).unwrap();
+                set_items(&mut ps, &mut g, &[("a", true), ("b", false), ("c", true), ("d", true)]);
+                assert!(tick(&mut ps, &mut g, 0, &[], &[]).is_empty());
+                let stop = [(src, SourceEvent::Error { reason: why.into() })];
+                assert!(tick(&mut ps, &mut g, 100, &[], &stop).is_empty(), "{mode}, {why}");
+                let rng = ps.progs["prog:main"].rng.clone().next_u64();
+                for ms in 1..20 {
+                    assert!(tick(&mut ps, &mut g, 100 + ms * 100, &[], &[]).is_empty(), "{mode}, {why}");
+                }
+                assert_eq!(ps.progs["prog:main"].rng.clone().next_u64(), rng, "{mode}, {why}: planned again");
+                set_items(&mut ps, &mut g, &[("a", true), ("b", false), ("c", false), ("d", true)]);
+                let acts = tick(&mut ps, &mut g, 2100, &[], &[]);
+                assert_eq!(started(&acts), Some(("c", Align::Now, reason)), "{mode}, {why}");
+            }
+        }
     }
 
     #[test]

@@ -101,7 +101,7 @@ Every rule runs in the player's program `prog:main` (`.claude/rules/player/runti
 - Toggle OFF: a scene's minimum reached is its end; no minimum → the maximum moves it; neither → it stays. Both set → the minimum.
 - `rule.rs` `item_rule(kind, min, max, separate, scenes_after)` is the whole table. Guard: `rule.rs` `item_rule_table`.
 - Play time counts wall clock (never speed-scaled), not while paused, resets on every switch (an aligned B from its effect's start), never on an edit.
-- A 1-item playlist never switches by itself (`can_rotate` in `src/player/src/recipes/program/mod.rs`), but takes a user next/random.
+- A playlist with one playable item never switches by itself (`can_rotate` in `recipes/program/mod.rs`), but takes a user next/random.
 - Live edits (`/settings` for a playlist following globals, `/playlist/state` diffed prev → now) never reset the countdown or play time; a new minimum re-arms the armed end switch to the same B; a transition change re-arms it.
 - A settings save reaches every running program that follows the globals, each resolved against its own bar
   (`AppOps.ApplySettingsToRotations` → `PlayerProgram.ApplyChange`, a bar's save through the same); never All's alone. Guards:
