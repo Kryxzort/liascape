@@ -2176,7 +2176,7 @@ public static class LiascapePlayerMedia
     // MpvPropertyMap: a volume/speed literal (`/volume {value}`) is the PLAYING item's transient value in
     // a resolver pass (every other source keeps its own — never a `srcs:*` broadcast); a mute change is a
     // forced resolver pass from PlayerHelper.IsMuted (SetMute / SetUserMute send exactly that); anything
-    // else → `Set`. `cycle pause` toggles; mpv-playlist plumbing (loadfile/playlist-*/loop-file/
+    // else → `Set`. mpv-playlist plumbing (loadfile/playlist-*/loop-file/
     // loop-playlist) has no liascape-player meaning — liascape's timed machinery owns rotation and the
     // transition recipe owns A's loop — so it's acknowledged and dropped.
     public static bool Mpv(object[] args)
@@ -2186,7 +2186,6 @@ public static class LiascapePlayerMedia
         var name = args.Length > 1 ? args[1] as string ?? args[1]?.ToString() ?? "" : "";
         switch (cmd)
         {
-            case "cycle" when name == "pause": QueueEssential(() => TogglePause()); return true; // a toggle reads the state: never coalesced
             case "loadfile" or "playlist-clear" or "playlist-next" or "playlist-prev" or "playlist-shuffle" or "playlist-unshuffle":
                 return true;
             case "set" or "set_property" when name is "loop-file" or "loop-playlist":
@@ -2214,14 +2213,21 @@ public static class LiascapePlayerMedia
     // `srcs:*.paused` ruling (write every source directly, nothing recipe-aware) is gone.
     // I3: no copy of the pause state lives here — `get player.paused` is the truth (it survives
     // a player restart via its snapshot, and a toggle from any process).
-    public static bool TogglePause()
+    // `said`: the new value, once the player took it; a toggle it didn't take says nothing.
+    public static bool TogglePause(Action<bool>? said = null)
     {
         var client = C;
         if (!client.SocketExists) return false;
         if (PlayerPaused(client) is not bool paused) return false;
         bool now = !paused;
-        return client.TryCall("set", new Dictionary<string, object?> { ["path"] = "player.paused", ["value"] = now }, LiascapePlayerClient.QuickMs) != null;
+        if (client.TryCall("set", new Dictionary<string, object?> { ["path"] = "player.paused", ["value"] = now }, LiascapePlayerClient.QuickMs) == null) return false;
+        said?.Invoke(now);
+        return true;
     }
+
+    // A toggle reads the state, so it is never coalesced. `said` runs on the queue's worker: toggles say their values in the
+    // order the player took them, however long the queue made them wait.
+    public static void QueuePauseToggle(Action<bool> said) => QueueEssential(() => { TogglePause(said); });
 
     // `get player.paused` (null = no player / no answer). Synchronous but quick (QuickMs).
     public static bool IsPlayerPaused() => C is { SocketExists: true } client && PlayerPaused(client) == true;

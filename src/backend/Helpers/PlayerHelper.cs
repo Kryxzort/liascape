@@ -435,13 +435,14 @@ public static class PlayerHelper
         PlayerStatus.ScenesPlayable(settings)
         && ScreenRules.SceneRefusal(target, true, ScreensService.Load(), LiascapePlayerScreens.ConnectedIds) == null;
 
-    // the player owns the pause: one essential toggle that reads `player.paused` and sets the opposite
-    public static void TogglePause()
+    // the player owns the pause: one essential toggle that reads `player.paused` and sets the opposite. `said` gets the new
+    // value once the player has it (LiascapePlayerMedia.QueuePauseToggle)
+    public static void TogglePause(Action<bool> said)
     {
-        lock (_lock) SendCommand("cycle", "pause");
+        lock (_lock) LiascapePlayerMedia.QueuePauseToggle(said);
     }
 
-    // An mpv-style command (`set_property volume 80`, `cycle pause`): MpvPropertyMap translates it and
+    // An mpv-style command (`set_property volume 80`): MpvPropertyMap translates it and
     // LiascapePlayerMedia queues it.
     public static void SendCommand(params object[] args) => LiascapePlayerMedia.Mpv(args);
 

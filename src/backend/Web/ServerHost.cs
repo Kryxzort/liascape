@@ -1163,7 +1163,7 @@ public static class ServerHost
                 }
                 catch (InvalidOperationException e) { return Results.Conflict(new { error = e.Message }); }
             });
-        app.MapPost("/pause", () => { PlayerHelper.TogglePause(); return Results.Ok(); });
+        app.MapPost("/pause", () => { AppOps.TogglePause(); return Results.Ok(); });
         app.MapPost("/volume", (ValueReq r) =>
         {
             if (r.Delta is int d) AppOps.VolumeKey(d);

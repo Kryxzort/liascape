@@ -94,6 +94,7 @@ public static class LiascapePlayerSelfTest
             EndedWithoutPlayerAssertions(fails);
             ReplacedRotationAssertions(fails);
             PlaylistMoveAssertions(fails);
+            PauseToggleAssertions(fails);
             if (fails.Count == 0) QueueDepthAssertions(fails);
             if (fails.Count == 0) VramCapRaceAssertions(fails);
             if (fails.Count == 0) VramLearnAssertions(fails);
@@ -2347,6 +2348,39 @@ public static class LiascapePlayerSelfTest
             if (c != (null, LiascapePlayerMedia.VramLearnTries, null)) fails.Add($"a VRAM sample that never comes: total {c.total}, asked {c.asked}, want unknown after {LiascapePlayerMedia.VramLearnTries} tries");
         }
         finally { LiascapePlayerMedia.TestPlayerProp = null; PlayerStatus.VramTotalForTest = keep; }
+    }
+
+    // ---- a pause toggle that waits in the queue: every page hears the value the player took, in that order ----------------
+    private static void PauseToggleAssertions(List<string> fails)
+    {
+        var tmp = Directory.CreateTempSubdirectory("lsp-pause-").FullName;
+        var told = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        bool paused = false;
+        using var fake = new ScriptedPlayer(Path.Combine(tmp, "p.sock"));
+        fake.Result = cmd =>
+        {
+            if (cmd == "set" && fake.Asked.Last().Args is var sent && sent.Contains("player.paused")) paused = sent.Contains("true");
+            return cmd switch { "hello" => "{\"pid\":1,\"capabilities\":[]}", "get" => $"{{\"value\":{(paused ? "true" : "false")}}}", _ => "{}" };
+        };
+        try
+        {
+            LiascapePlayerClient.Shared = new LiascapePlayerClient(fake.Path) { AutoSpawn = false };
+            LiascapePlayerClient.Shared.Call("hello", null, 5000);
+            Liascape.Web.EventBus.Tap = (type, json) => { if (type == "pause-changed") told.Enqueue(json.Contains("\"paused\":true") ? "paused" : "playing"); };
+            _ = LiascapePlayerMedia.Queue(() => Thread.Sleep(300)); // a switch the toggles wait behind
+            foreach (var press in new[] { "first", "second", "third" })
+                if (Liascape.Web.AppOps.RunAction("toggle-pause") is string why) fails.Add($"pause toggle: the {press} press → {why}");
+            if (!LiascapePlayerMedia.Drain().Wait(8000)) fails.Add("pause toggle: the queue never drained");
+            var sets = fake.Asked.Count(a => a.Cmd == "set" && a.Args.Contains("player.paused"));
+            if (sets != 3 || !paused) fails.Add($"pause toggle: three presses set the pause {sets} times and left it {(paused ? "on" : "off")}, want 3 and on");
+            if (!told.SequenceEqual(["paused", "playing", "paused"])) fails.Add($"pause toggle: the pages heard {string.Join(", ", told)}, want paused, playing, paused");
+        }
+        finally
+        {
+            Liascape.Web.EventBus.Tap = null;
+            LiascapePlayerClient.ResetShared();
+            try { Directory.Delete(tmp, true); } catch { }
+        }
     }
 
     private static void QueueDepthAssertions(List<string> fails)

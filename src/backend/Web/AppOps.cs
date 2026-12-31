@@ -470,9 +470,7 @@ public static class AppOps
         },
         ["toggle-pause"] = () =>
         {
-            PlayerHelper.TogglePause();
-            // the in-app background follows at once (a switch's resume reaches it through /current). Guard: probe-matrix pause:appBg
-            EventBus.Broadcast("pause-changed", new Events.PauseChanged(PlayerHelper.IsPausedNow()));
+            TogglePause();
             return null;
         },
         ["stop"] = StopAndSay,
@@ -524,6 +522,12 @@ public static class AppOps
             ScreensService.Update(f => { if (f.Screens.FirstOrDefault(s => s.Id == target) is { Follow: false } s) s.Session = new LastSession { Paths = [shown] }; });
         LiascapePlayerScreens.Announce();
     }
+
+    // The in-app background and the tray's Pause / Resume follow at once (a switch's resume reaches them through /current): told
+    // the value the player took, once it took it. The toggle waits in the queue, so a read right after asking still says the
+    // old one. Guards: player-selftest PauseToggleAssertions, probe-matrix pause:appBg
+    public static void TogglePause() =>
+        PlayerHelper.TogglePause(paused => EventBus.Broadcast("pause-changed", new Events.PauseChanged(paused)));
 
     // the user's mute changed (toggle-mute, POST /mute): the tray's Mute follows. Guard: scripts/test-tray.sh § mute
     public static void MuteChanged() => EventBus.Broadcast("mute-changed", new Events.MuteChanged(PlayerHelper.IsMuted));
