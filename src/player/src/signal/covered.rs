@@ -9,8 +9,9 @@
 //!   maximized, 2 = fullscreen, 3 = both). Hyprland's `visible` field is never read (it isn't
 //!   "on screen").
 //! - **Sway** ([`sway_cover`]): a container with `fullscreen_mode` 1 that is visible (it, or a
-//!   view inside it) covers its output; `fullscreen_mode` 2 (global) covers every output. Sway
-//!   has no maximized state.
+//!   view inside it) covers its output; `fullscreen_mode` 2 (global) covers every output. A
+//!   workspace never covers: Sway writes 1 on each of them, whatever is on it. Sway has no
+//!   maximized state.
 //! - **wlr-foreign-toplevel** ([`Toplevels`]): a toplevel that is fullscreen/maximized and not
 //!   minimized covers every output it entered, whatever its focus. It can't see workspaces: a
 //!   fullscreen window on a hidden workspace still covers (the fallback's known false positive).
@@ -243,10 +244,12 @@ fn sway_window(n: &Value) -> Cover {
     Cover::by(CoverState::Fullscreen, app_id, pid)
 }
 
-/// Every fullscreen, visible container under `n`: `(fullscreen_mode, cover)`.
+/// Every fullscreen, visible container under `n`: `(fullscreen_mode, cover)`. A workspace is not
+/// one: its `fullscreen_mode` is a constant 1 (i3's), and only a container can be made fullscreen.
 fn sway_fullscreens(n: &Value, out: &mut Vec<(i64, Cover)>) {
     let mode = num(n, "fullscreen_mode");
-    if mode > 0 && sway_visible(n) {
+    let workspace = n.get("type").and_then(Value::as_str) == Some("workspace");
+    if mode > 0 && !workspace && sway_visible(n) {
         out.push((mode, sway_window(n)));
     }
     for c in sway_children(n) {
@@ -567,17 +570,83 @@ mod tests {
 
     fn sway_tree(ws1: Value, ws2: Value) -> Value {
         json!({"type": "root", "nodes": [
-            {"type": "output", "name": "__i3", "nodes": []},
+            {"type": "output", "name": "__i3", "nodes": [
+                {"type": "workspace", "name": "__i3_scratch", "fullscreen_mode": 1, "nodes": []}]},
             {"type": "output", "name": "DP-1", "nodes": [ws1]},
             {"type": "output", "name": "DP-2", "nodes": [ws2]}
         ]})
     }
 
+    /// What Sway 1.12 answered `GET_TREE` with on two outputs, cut to the fields read here: every
+    /// workspace says `fullscreen_mode` 1, so only a container's own may count.
+    #[test]
+    fn sway_ordinary_windows_never_cover() {
+        let real = |ws1: Value, floating1: Value, ws2: Value| {
+            json!({"id": 1, "type": "root", "name": "root", "fullscreen_mode": 0, "floating_nodes": [], "nodes": [
+                {"id": 2147483647, "type": "output", "name": "__i3", "fullscreen_mode": 0, "floating_nodes": [], "nodes": [
+                    {"id": 2147483646, "type": "workspace", "name": "__i3_scratch", "fullscreen_mode": 1,
+                     "nodes": [], "floating_nodes": []}]},
+                {"id": 4, "type": "output", "name": "HEADLESS-2", "fullscreen_mode": 0, "floating_nodes": [], "nodes": [
+                    {"id": 5, "type": "workspace", "name": "2", "fullscreen_mode": 1,
+                     "nodes": ws2, "floating_nodes": []}]},
+                {"id": 3, "type": "output", "name": "HEADLESS-1", "fullscreen_mode": 0, "floating_nodes": [], "nodes": [
+                    {"id": 6, "type": "workspace", "name": "1", "fullscreen_mode": 1,
+                     "nodes": ws1, "floating_nodes": floating1}]}
+            ]})
+        };
+        let win = |id: i64, kind: &str, fs: i64, app: &str, pid: i64| {
+            json!([{"id": id, "type": kind, "name": null, "fullscreen_mode": fs, "visible": true,
+                    "app_id": app, "pid": pid, "nodes": [], "floating_nodes": []}])
+        };
+        let one = |kind, fs| win(7, kind, fs, "ordinary", 3790469);
+        let none = || json!([]);
+        let (free, full) = (CoverState::None, CoverState::Fullscreen);
+        // (what is open, the tree, HEADLESS-1, HEADLESS-2)
+        let cases = [
+            ("nothing", real(none(), none(), none()), free, free),
+            ("ordinary", real(one("con", 0), none(), none()), free, free),
+            (
+                "floating",
+                real(none(), one("floating_con", 0), none()),
+                free,
+                free,
+            ),
+            (
+                "ordinary on both",
+                real(one("con", 0), none(), win(8, "con", 0, "second", 3792875)),
+                free,
+                free,
+            ),
+            (
+                "fullscreen on one",
+                real(one("con", 1), none(), none()),
+                full,
+                free,
+            ),
+            (
+                "fullscreen global",
+                real(one("con", 2), none(), none()),
+                full,
+                full,
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (open, tree, h1, h2) in cases {
+            let m = sway_cover(&tree);
+            for (output, want) in [("HEADLESS-1", h1), ("HEADLESS-2", h2)] {
+                let app = (want == full).then_some("ordinary");
+                if st(&m, output) != want || m[output].app_id.as_deref() != app {
+                    wrong.push(format!("{open}: {output} is {:?}", m[output]));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
     #[test]
     fn sway_visible_fullscreen_covers_and_global_covers_all() {
         let view = |fs: i64, vis: bool, app: &str| json!({"type": "con", "fullscreen_mode": fs, "visible": vis, "app_id": app, "pid": 55});
-        let ws =
-            |nodes: Vec<Value>| json!({"type": "workspace", "nodes": nodes, "floating_nodes": []});
+        let ws = |nodes: Vec<Value>| json!({"type": "workspace", "fullscreen_mode": 1, "nodes": nodes, "floating_nodes": []});
         let m = sway_cover(&sway_tree(
             ws(vec![view(1, true, "mpv")]),
             ws(vec![view(0, true, "foot")]),

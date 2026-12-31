@@ -62,10 +62,12 @@ non-`hidden` clients whose `workspace.id` is its open special workspace or its a
 
 ## Sway
 
-Not running here; from the i3 IPC docs + the recon (§1.2). `SUBSCRIBE ["window","workspace","output","shutdown"]`,
+From the i3 IPC docs + the recon (§1.2). `SUBSCRIBE ["window","workspace","output","shutdown"]`,
 `GET_TREE` on a second connection. A container's `fullscreen_mode` is 0 none, 1 workspace, 2 global; `visible` is set
-on views and is a real on-screen flag. A fullscreen split container counts as visible through its views. No
-maximized state: both modes mean fullscreen. Tested against a fake socket (`signal::sway`).
+on views and is a real on-screen flag. A fullscreen split container counts as visible through its views. A workspace
+carries a constant `fullscreen_mode` 1 (Sway 1.12's `ipc-json.c`; its man page says the field is on containers and
+windows only), so a workspace never counts. No maximized state: both modes mean fullscreen. Tested against a fake
+socket (`signal::sway`) and on trees a headless Sway sent (`signal::covered`).
 
 ## Other wlroots compositors (wlr-foreign-toplevel)
 

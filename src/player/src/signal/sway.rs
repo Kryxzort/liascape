@@ -185,6 +185,8 @@ mod tests {
                 {"type": "con", "fullscreen_mode": fs, "visible": true, "app_id": "mpv", "pid": 77}]}]}
         ]})
         .to_string()
+        // As Sway writes every workspace.
+        .replace(r#""workspace""#, r#""workspace","fullscreen_mode":1"#)
     }
 
     /// A fake sway: GET_TREE answers from `tree`; a subscriber gets a `window` event on demand.

@@ -22,7 +22,8 @@ Headless uses the `headless.cover` verb. `LIASCAPE_PLAYER_COVER_SOURCE` forces o
   `activewindow` also fires on every title change of the focused window, so only an address change counts. The
   socket dir is found under `$XDG_RUNTIME_DIR/hypr/<sig>`, else `/run/user/<uid>/hypr/<sig>` (so a private
   `XDG_RUNTIME_DIR` still finds it), else `/tmp/hypr/<sig>`. Field names: `docs/player/spikes/cover-sources.md`.
-- **Sway:** i3 IPC subscribe on one connection, `GET_TREE` on another; a visible `fullscreen_mode` 1 container
+- **Sway:** i3 IPC subscribe on one connection, `GET_TREE` on another. Only a container counts (a tiled or floating
+  window, a split), never a workspace: Sway writes 1 on each, whatever is on it. A visible `fullscreen_mode` 1 container
   covers its output, 2 every output; Sway has no maximized state.
 - **Waiting** (`signal/wait.rs`, both IPC sources): the thread sleeps in one `poll` on the event socket and its stop's
   eventfd, with a timeout only while a query is due, so an idle desktop never wakes it. A lost connection ends the

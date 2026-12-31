@@ -110,6 +110,8 @@ programs in [recipes.md](recipes.md); snapshot and supervisor in [persistence.md
 ## Signals (`signal/`)
 - "Covered" means visible, never focused: never read wlr-ft `activated`, Hyprland client `visible`, or
   `activewindow` title churn (`hypr::Relevance`). Always read state back after `fullscreen` (it names no window).
+  On Sway only a container's `fullscreen_mode` counts, never a workspace's (always 1). Guard:
+  `signal/covered.rs::sway_ordinary_windows_never_cover`.
 - Compose the cover hold (and the low-VRAM hold) into the effective pause in `update_player_paused`; never
   write `player.paused`, so a user pause survives the release. `cover_tick` runs before it each tick.
 - The hold engages only when every output showing content is covered for `COVER_ENGAGE_MS`.
