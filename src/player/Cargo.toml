@@ -53,6 +53,10 @@ ab_glyph = { version = "0.2.32", features = ["variable-fonts"] }
 rustybuzz = "0.20"
 unicode-bidi = "0.3"
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
+# Not used directly: zbus connects its socket on this pool. 1.7.0's idle pool threads never exit and wake every 500 ms
+# for good; 1.6's leave after 500 ms with nothing to do. Drop the pin once a release after 1.7.0 is out: its fix
+# (smol-rs/blocking issue 83) is in the crate's repository, not published yet.
+blocking = "=1.6.2"
 
 [build-dependencies]
 bindgen = "0.72"

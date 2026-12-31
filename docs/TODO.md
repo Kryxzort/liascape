@@ -382,16 +382,15 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       delay (today, pinned by `autoMute:mpris:statusFlip`) or stay muted until the sound stops? Change the cell with the answer.
 - [ ] The macro feature = the rules system: triggers → actions with exceptions, run inside the player. A design for it
       and one of its first triggers, noticing by itself that a game is running (Steam, Proton without Steam, gamescope,
-      GameMode), are written but not in Liascape yet: both wait on the branch `game-detection` until
-      the rules are built, where the detection is off until a rule needs it, because it wakes the player while nothing
-      happens. Measured with it on instead of off: quiet 4.2 wakes/s instead of 0.2 and 0.07 ms of CPU a second instead
-      of 0.01, busy (four programs started a second) 9.1 instead of 1.7 and 1.0 ms/s instead of 0.08. The whole quiet
-      part is `blocking-1` and `blocking-2` at 2 a second each: idle threads of the `blocking` crate's pool, which zbus
-      uses. 1.7.0, the version locked in `src/player/Cargo.lock`, never ends an idle thread and wakes it every 500 ms;
-      the tray pins `=1.6.2` for that (`src/tray/Cargo.toml`), not yet tried in the player, whose scene worker reaches
-      zbus too (`media.rs`, what is playing: not measured). (owner) Read § 13 of the rules system's design on that
-      branch (among its specs, dated 2026-12-30): nine questions, each with the default that gets built on a plain "go". (owner) Detection was only tested on stand-ins: with it turned on, start and quit a real
-      Steam game, a Steam shortcut and a Proton game without Steam, and see each once. Research:
+      GameMode), are written but not in Liascape yet: both wait on the branch `game-detection` until the rules are
+      built, where the detection is off until a rule needs it, because it wakes the player while nothing happens.
+      Measured with it on instead of off: quiet 4.2 wakes/s instead of 0.2 and 0.07 ms of CPU a second instead of 0.01,
+      busy (four programs started a second) 9.1 instead of 1.7 and 1.0 ms/s instead of 0.08. The whole quiet part was
+      two idle threads of the `blocking` crate's pool (behind zbus), which `src/player/Cargo.toml` has since pinned to a
+      version that ends them: measure it again with that. (owner) Read § 13 of the rules system's design on that branch
+      (among its specs, dated 2026-12-30): nine questions, each with the default that gets built on a plain "go".
+      (owner) Detection was only tested on stand-ins: with it turned on, start and quit a real Steam game, a Steam
+      shortcut and a Proton game without Steam, and see each once. Research:
       `docs/superpowers/specs/2026-10-29-rules-recon.md` and
       `docs/superpowers/plans/2026-10-29-game-running-signal-DRAFT.md` (cases to compose with). Settled: general-purpose
       enough for intricate setups the built-in triggers / actions can't express, scripting as the way out for advanced
