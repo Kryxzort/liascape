@@ -27,6 +27,7 @@ and output removal stash the outbox instead of dropping it.
   rejoin waits (`rejoin_due`), which still shows the group it left.
 - **Timer** (`mode: timer`, `interval_ms > 0`): countdown at 0 → `align: now`, mid-video. With nothing else that can
   play (one item, or every other one skipped, broken or failed) it only restarts its countdown (`Prog::can_rotate`).
+  This and the other rules wait for the handoff of an effect longer than their time.
 - **On end** (`mode: on_end`, `interval_ms` = the minimum): max reached → `align: now`. A still or scene past its
   minimum → `align: now` (the `scenes_after_ms` rule with separate scene timing). A video, once its effect handed
   off: minimum reachable within the current loop → `align: end` (`program.armed`), else held with `loop` on and

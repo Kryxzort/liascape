@@ -1147,7 +1147,7 @@ impl Prog {
                         json!({ "id": id, "reason": reason }),
                     );
                 }
-                TransitionEventKind::Cancelled { .. }
+                TransitionEventKind::Cancelled { .. } | TransitionEventKind::Failed { .. }
                     if self.running.as_ref() == Some(&ev.corr) =>
                 {
                     self.running = None;
@@ -1324,7 +1324,9 @@ impl Prog {
         }
 
         // 7. the rotation rules (`docs/player/adapter.md` § Rotation wiring); while parked they go on
-        // under `rotate` (no sooner than PARKED_MIN_PLAY_MS apart) and stop under `hold`
+        // under `rotate` (no sooner than PARKED_MIN_PLAY_MS apart) and stop under `hold`. One that comes true
+        // while the effect still runs (a time shorter than the effect) waits for its handoff: a switch then would
+        // jump to B's full picture. Guard: `tests/program.rs::a_time_shorter_than_the_effect_waits_for_its_end`
         let in_flight_now = self.pending.as_ref().is_some_and(|p| p.align == Align::Now);
         let parked_wait = parked && (frozen || self.played_ms < PARKED_MIN_PLAY_MS);
         if self.cfg.keep {
@@ -1336,7 +1338,12 @@ impl Prog {
             {
                 let _ = g.set(&PropPath(format!("{cur}.loop")), PropValue::Bool(true));
             }
-        } else if !in_flight_now && !foreign_busy && !parked_wait && self.cur_src.is_some() {
+        } else if !in_flight_now
+            && !foreign_busy
+            && !parked_wait
+            && self.running.is_none()
+            && self.cur_src.is_some()
+        {
             let can_rotate = self.can_rotate(g);
             let played = self.played_ms.max(0.0) as u64;
             // Guard: the unit `a_break_moves_on_as_soon_as_something_else_can_play`

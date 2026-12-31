@@ -692,6 +692,29 @@ fn timer_mode_switches_every_interval() {
     assert_eq!(c.get("prog:main.path"), json!(items[0]));
 }
 
+/// "Switch every" or a maximum shorter than the transition: each effect runs to its end before the next switch,
+/// never cut short with a jump to the full picture.
+#[test]
+fn a_time_shorter_than_the_effect_waits_for_its_end() {
+    for rule in [json!({"mode": "timer", "interval_ms": 500}), json!({"mode": "on_end", "max_ms": 500})] {
+        let Some(srv) = Serve::start() else { return };
+        let mut c = srv.client();
+        let items = [clip("ta", 4.0), clip("tb", 4.0), clip("tc", 4.0)];
+        let items: Vec<&str> = items.iter().map(String::as_str).collect();
+        let mut props = rule.clone();
+        props["transition"] = fade(1500);
+        program(&mut c, &items, props);
+        c.ok("program.play", json!({"id": "prog:main"}));
+        step_until(&mut c, 16, 12_000, "4 currents", n_currents(4));
+        for cur in &currents(&c)[1..3] {
+            let done = c.named("transition.handoff").into_iter().find(|e| e["corr"] == cur["corr"]);
+            let done = done.unwrap_or_else(|| panic!("{rule}: no handoff of {cur}"));
+            assert_eq!(done["committed"], json!(false), "{rule}: the effect was cut short: {done}");
+            close(ms_of(&done) - ms_of(cur), 1500.0, 34.0, "the effect's length");
+        }
+    }
+}
+
 #[test]
 fn timer_countdown_scales_with_speed() {
     let Some(srv) = Serve::start() else { return };
