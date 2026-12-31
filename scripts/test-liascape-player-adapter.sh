@@ -3242,6 +3242,9 @@ echo "== screens: apply on a screen (most recent wins)"
 # A plain Apply on a screen gives it its own wallpaper and leaves the others as they are; Apply on All brings every
 # screen back to All (Web/ScreenOps.cs ApplyOn; docs/decisions.md § "The most recent action wins").
 S2=$(sid_on VIRTUAL-2)
+started_n() { ctl logs '{"kind_prefix":"transition.started","limit":10000}' | jq '.events|length'; }
+# the pictures the first switch to $2 after the $1 first ones started from
+started_from() { ctl logs '{"kind_prefix":"transition.started","limit":10000}' | jq -r --argjson n "$1" --arg p "$2" '[.events[$n:][] | select(.b.path==$p)][0].a // [] | map(.path) | sort | join(" ")'; }
 curj() { curl -sf -m 5 "$U/current"; }
 on_out() { oget "cur:$1.path"; }
 src_on() { oget "lay:$1:main.content"; }
@@ -3267,10 +3270,14 @@ grep -F '"wallpaper-changed"' "$T/ws-screens.log" | grep -F "\"path\":\"$Bc\"" |
   && bad "WS: b announced on all too" || ok "…and never on all"
 kill "$WSP" 2>/dev/null; WSP=""
 c=$(code_of /apply "{\"path\":\"$Bc\",\"screen\":\"nope\"}"); [ "$c" = 409 ] && ok "/apply on an unknown screen → 409" || bad "/apply on screen nope → $c"
+n0=$(started_n)
 post /apply "{\"path\":\"$C\"}" >/dev/null
 all_back() { both_show "$C" && [ "$(oget out:VIRTUAL-2.group)" = all ] && scr | jq -e '[.screens[] | select(.connected)] | all(.follows)' >/dev/null; }
 waitfor $WAIT all_back && ok "/apply c on All → both outputs show c, every screen follows All again, out:VIRTUAL-2.group all" \
   || bad "/apply c on All: V1 $(basename "$(on_out VIRTUAL-1)"), V2 $(basename "$(on_out VIRTUAL-2)"), group $(oget out:VIRTUAL-2.group), follows $(scr | jq -c '[.screens[] | .follows]')"
+# …each from its own picture: All's old one never comes up on the screen that had its own
+[ "$(started_from "$n0" "$C")" = "$(printf '%s\n' "$A" "$Bc" | LC_ALL=C sort | paste -sd' ')" ] && ok "…VIRTUAL-2's switch starts from its own b, not from All's a" \
+  || bad "/apply c on All started from [$(started_from "$n0" "$C")], want a and b"
 # a screen whose group has no peer and no program: unplugged and plugged back, it shows its own wallpaper again
 post /apply "{\"path\":\"$Bc\",\"screen\":\"$S2\"}" >/dev/null; waitfor 3000 own_b || bad "precondition: b on $S2 → $(basename "$(on_out VIRTUAL-2)")"
 ctl headless.remove_output '{"name":"VIRTUAL-2"}' >/dev/null; sleep 0.5

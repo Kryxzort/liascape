@@ -133,6 +133,15 @@ fn switch_wait() -> Duration {
     .unwrap_or(Duration::from_secs(1))
 }
 
+/// An output in `Runtime::awaiting_switch`.
+struct AwaitingSwitch {
+    /// The source it showed when it was regrouped.
+    shown: String,
+    /// The switch reached it: from then on it waits for that switch, not until `until`.
+    asked: bool,
+    until: Instant,
+}
+
 /// The corr of a restored source's pending fade-in (`Runtime::fade_in`).
 const RESTORE_FADE: &str = "restore-fade";
 
@@ -907,6 +916,9 @@ pub struct Runtime {
     /// with what its layer showed then: an output moved in from another group still shows that
     /// group's picture, which no switch of its new group replaced.
     rejoin_due: BTreeMap<String, String>,
+    /// Outputs moved to another group ahead of a switch of it, still showing the picture they
+    /// came with ([`Runtime::settle_awaiting`]).
+    awaiting_switch: BTreeMap<String, AwaitingSwitch>,
     /// When each `pending_show` entry started waiting (moved on while a hold keeps sources
     /// from loading): past `pending_timeout` it is given up.
     pending_since: BTreeMap<String, Instant>,
@@ -2578,9 +2590,12 @@ impl Runtime {
         // Already in the event log → subscribers via the tap; the dropout probe
         // also watches for Started/Done here to track each transition's audio window.
         let mut tr_events = std::mem::take(&mut self.tr_backlog);
-        tr_events.extend(self.tr.drain_events());
+        let drained = self.tr.drain_events();
+        self.note_scheduled(&drained);
+        tr_events.extend(drained);
         self.record_dropout_windows(&tr_events);
         self.tick_programs(&tr_events, &evs, self.rotation_now());
+        self.settle_awaiting();
         self.tick_skipped();
         self.refresh_srcs();
         // Resolve any `AwaitingFlow` gate against this tick's events —
@@ -2660,6 +2675,7 @@ impl Runtime {
     /// tap); the programs get these events with the next tick's.
     pub(crate) fn stash_tr_events(&mut self) {
         let evs = self.tr.drain_events();
+        self.note_scheduled(&evs);
         self.tr_backlog.extend(evs);
     }
 
@@ -2710,8 +2726,9 @@ impl Runtime {
         let active: Vec<(CorrId, Vec<String>)> =
             self.tr.status().into_iter().map(|s| (s.corr, s.outputs)).collect();
         let held = self.player_paused() || self.held();
-        // the aliases with an output whose rejoin waits (`rejoin_due`): what it shows is the
-        // group it left, not another client's switch
+        // the aliases with an output whose rejoin waits (`rejoin_due`) or whose group's switch
+        // is still to come (`awaiting_switch`): what it shows is the group it left, not another
+        // client's switch
         let rejoining: BTreeSet<String> = self
             .programs
             .aliases()
@@ -2719,7 +2736,9 @@ impl Runtime {
             .filter(|a| {
                 self.graph.resolve(a).iter().any(|o| {
                     o.strip_prefix("out:")
-                        .is_some_and(|c| self.rejoin_due.contains_key(c))
+                        .is_some_and(|c| {
+                            self.rejoin_due.contains_key(c) || self.awaiting_switch.contains_key(c)
+                        })
                 })
             })
             .collect();
@@ -4602,7 +4621,14 @@ impl Runtime {
     /// request (handlers change only the graph and the recipes); the sources follow in the
     /// iteration's `sync_sources`. Guards: `tests/api.rs::disabled_output_shows_nothing_and_is_never_a_target`,
     /// `reenabled_output_shows_what_its_group_shows`, `disabling_an_output_retires_what_only_it_showed`.
-    pub(crate) fn output_membership_changed(&mut self, conn: &str, was: (bool, String)) {
+    ///
+    /// `switch_follows`: the caller sends a switch of the new group right after ([`Runtime::regroup`]).
+    pub(crate) fn output_membership_changed(
+        &mut self,
+        conn: &str,
+        was: (bool, String),
+        switch_follows: bool,
+    ) {
         let id = format!("out:{conn}");
         if self.graph.kind_of(&id) != Some(NodeKind::Output) {
             return;
@@ -4610,7 +4636,7 @@ impl Runtime {
         let enabled = self.bool_prop(&id, "enabled");
         if enabled == was.0 {
             if enabled && self.str_prop(&id, "group") != was.1 {
-                self.regroup(conn, &was.1);
+                self.regroup(conn, &was.1, switch_follows);
                 self.refresh_srcs();
                 self.cover_mirror();
             }
@@ -4653,7 +4679,11 @@ impl Runtime {
     /// picture. What only it showed before is ramped out. Guards:
     /// `tests/program.rs::leaving_a_group_mid_effect_drops_the_output`,
     /// `joining_a_group_mid_effect_joins_the_effect`, `a_program_whose_set_empties_holds_and_rejoins`.
-    fn regroup(&mut self, conn: &str, old: &str) {
+    ///
+    /// `switch_follows`: it keeps the picture it shows for that switch to start from, else the
+    /// new group's old wallpaper would flash up in between ([`Runtime::settle_awaiting`]).
+    fn regroup(&mut self, conn: &str, old: &str, switch_follows: bool) {
+        self.awaiting_switch.remove(conn);
         let (id, layer) = (format!("out:{conn}"), format!("lay:{conn}:main"));
         let group = self.str_prop(&id, "group");
         log::event(
@@ -4713,13 +4743,73 @@ impl Runtime {
             self.refresh_srcs();
             candidates.extend(committed.into_iter().map(|(_, b)| b));
         }
-        let (corr, content) = self.join_peers(conn);
-        if corr.is_none() && content.is_none() {
-            self.rejoin_group(conn);
+        let shown = self.str_prop(&layer, "content");
+        if switch_follows
+            && self.graph.kind_of(&shown) == Some(NodeKind::Source)
+            && self.pending_on(conn).is_none()
+            && !self.switching(&id)
+        {
+            self.stash_tr_events(); // a switch asked for before the wait isn't the one it waits for
+            let wait = AwaitingSwitch { shown, asked: false, until: Instant::now() + switch_wait() };
+            self.awaiting_switch.insert(conn.to_string(), wait);
+        } else {
+            let (corr, content) = self.join_peers(conn);
+            if corr.is_none() && content.is_none() {
+                self.rejoin_group(conn);
+            }
         }
         for c in candidates {
             if self.str_prop(&c, "kind") != "snapshot" {
                 self.retire_unused(&c);
+            }
+        }
+    }
+
+    /// A live transition covers output `id`.
+    fn switching(&self, id: &str) -> bool {
+        self.tr.status().iter().any(|s| s.outputs.iter().any(|o| o == id))
+    }
+
+    /// Every switch asked for, as its events are drained: the outputs of `awaiting_switch` it
+    /// reaches have theirs. One that fails as it loads can begin and end within a tick, and
+    /// [`Runtime::settle_awaiting`] would never find it live.
+    fn note_scheduled(&mut self, events: &[crate::recipes::TransitionEvent]) {
+        for e in events {
+            let TransitionEventKind::Scheduled { outputs, .. } = &e.kind else { continue };
+            for conn in outputs.iter().filter_map(|o| o.strip_prefix("out:")) {
+                if let Some(wait) = self.awaiting_switch.get_mut(conn) {
+                    wait.asked = true;
+                }
+            }
+        }
+    }
+
+    /// The outputs regrouped ahead of a switch ([`Runtime::regroup`]): done once their picture
+    /// changed (it started). One whose switch failed, or never came within [`switch_wait`], shows
+    /// what its new group shows. Guards: `tests/api.rs`
+    /// `an_output_regrouped_for_a_switch_keeps_its_picture_until_it`,
+    /// `an_output_regrouped_for_a_switch_that_never_shows_joins_its_group`.
+    fn settle_awaiting(&mut self) {
+        for (conn, mut wait) in std::mem::take(&mut self.awaiting_switch) {
+            let id = format!("out:{conn}");
+            if self.graph.kind_of(&id) != Some(NodeKind::Output)
+                || !self.in_use(&conn)
+                || self.str_prop(&format!("lay:{conn}:main"), "content") != wait.shown
+            {
+                continue;
+            }
+            if self.switching(&id) {
+                wait.asked = true;
+                self.awaiting_switch.insert(conn, wait);
+            } else if !wait.asked && Instant::now() < wait.until {
+                self.awaiting_switch.insert(conn, wait);
+            } else {
+                let (corr, content) = self.join_peers(&conn);
+                if corr.is_none() && content.is_none() {
+                    self.rejoin_group(&conn);
+                }
+                self.retire_unused(&wait.shown);
+                self.cover_mirror();
             }
         }
     }
@@ -7750,6 +7840,7 @@ pub fn serve(opts: ServeOpts) -> Result<(), ServeError> {
         pending_show: BTreeMap::new(),
         pending_behind: BTreeMap::new(),
         rejoin_due: BTreeMap::new(),
+        awaiting_switch: BTreeMap::new(),
         pending_since: BTreeMap::new(),
         skipped: BTreeMap::new(),
         player_paused: false,

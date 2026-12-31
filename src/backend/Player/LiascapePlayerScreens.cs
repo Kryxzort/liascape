@@ -158,7 +158,7 @@ public static class LiascapePlayerScreens
             if (want.TryGetValue(seen.Connector, out var w) && w.Group != group)
             {
                 sets++;
-                if (Set(client, $"out:{seen.Connector}.group", w.Group)) continue;
+                if (Set(client, $"out:{seen.Connector}.group", w.Group, switchFollows && w.Group == "all")) continue;
                 taken = false;
                 groupOf[seen.Connector] = group; // it is still there: a switch on the group it should have had reaches nothing
             }
@@ -335,9 +335,14 @@ public static class LiascapePlayerScreens
 
     // → whether the player took it; logged either way: a sync after a reconnect that sets nothing is how a test sees the
     // groups survived
-    private static bool Set(LiascapePlayerClient client, string path, object value)
+    // `switchFollows` (a group): All takes the screen back with a switch, so it keeps its picture until that starts; joining
+    // at once, it would show All's old wallpaper in between. Guards: player-selftest ScreenLayoutAssertions, adapter IT
+    // § "screens: apply on a screen (most recent wins)"
+    private static bool Set(LiascapePlayerClient client, string path, object value, bool switchFollows = false)
     {
-        bool taken = client.TryCall("set", new Dictionary<string, object?> { ["path"] = path, ["value"] = value }, LiascapePlayerClient.QuickMs) != null;
+        var args = new Dictionary<string, object?> { ["path"] = path, ["value"] = value };
+        if (switchFollows) args["switch_follows"] = true;
+        bool taken = client.TryCall("set", args, LiascapePlayerClient.QuickMs) != null;
         LiascapePlayerClient.Log($"screens: set {path} = {value}{(taken ? "" : " not taken")}");
         return taken;
     }

@@ -11,7 +11,8 @@ from the output's description, else from `MonitorDetector` (off the queue, ≤ e
 `all` while its screen follows All, else the screen's id; `enabled` is the setup's `Use`, but the first connected
 screen in the carousel's order is in use while every one in use is unplugged. The sync sets only what differs, into
 use before groups before out of use (the player keeps its last output in use); an output whose set isn't taken stays
-known in the group it has, and the next switch syncs again. `GroupOf` / `ConnectorsOf` / `Connected` read the last
+known in the group it has, and the next switch syncs again. A screen All takes back with an apply or a Play is
+regrouped with `switch_follows`: it keeps its picture until that switch starts, or All's old one would flash up on it. `GroupOf` / `ConnectorsOf` / `Connected` read the last
 sync. Triggers: `Ready` once per player process, `ReapplyAll`, an events subscribe, `output.added|removed|changed`, a
 `/screens` change; one pending at a time (`screens:sync`).
 

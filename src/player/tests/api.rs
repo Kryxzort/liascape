@@ -2705,6 +2705,112 @@ fn reenabled_output_shows_what_its_group_shows() {
     );
 }
 
+/// VIRTUAL-1 shows its group's (`all`) picture, VIRTUAL-2 another in a group of its own.
+fn all_beside_own(c: &mut Client) -> (String, String) {
+    color_transition(c, 100);
+    c.ok("set", json!({"path": "out:VIRTUAL-2.group", "value": "s1"}));
+    let r = c.ok(
+        "transition",
+        json!({"outputs": "outs:s1", "to": {"kind": "color", "color": [0, 255, 0]}}),
+    );
+    c.step_until_event(16, 60, "transition.done", r["corr"].as_str().unwrap());
+    let (all, own) = (content(c, "VIRTUAL-1"), content(c, "VIRTUAL-2"));
+    assert_ne!(all, own, "two pictures first");
+    (all, own)
+}
+
+/// Back in `all` ahead of a switch of it (`switch_follows`: a wallpaper put on All while a screen has
+/// its own), an output keeps its picture until that switch starts, which starts from it: the group's
+/// old picture never shows there.
+#[test]
+fn an_output_regrouped_for_a_switch_keeps_its_picture_until_it() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    let (all, own) = all_beside_own(&mut c);
+    c.ok(
+        "set",
+        json!({"path": "out:VIRTUAL-2.group", "value": "all", "switch_follows": true}),
+    );
+    for _ in 0..5 {
+        c.step(16);
+        assert_eq!(content(&mut c, "VIRTUAL-2"), own, "its picture until the switch");
+    }
+    let r = c.ok(
+        "transition",
+        json!({"outputs": "outs:all", "to": {"kind": "color", "color": [255, 255, 0]},
+               "effect_id": "fade", "duration_ms": 200}),
+    );
+    let corr = r["corr"].as_str().unwrap().to_string();
+    let evs = c.step_until_event(16, 60, "transition.started", &corr);
+    let started = evs.iter().find(|e| e["event"] == "transition.started").unwrap();
+    let mut from: Vec<&str> =
+        started["a"].as_array().unwrap().iter().filter_map(|a| a["id"].as_str()).collect();
+    from.sort_unstable();
+    let mut both = vec![all.as_str(), own.as_str()];
+    both.sort_unstable();
+    assert_eq!(from, both, "the switch starts from each output's own picture");
+    c.step_until_event(16, 60, "transition.done", &corr);
+    for _ in 0..4 {
+        c.step(16);
+    }
+    let b = r["to"].as_str().unwrap();
+    assert_eq!(content(&mut c, "VIRTUAL-1"), b);
+    assert_eq!(content(&mut c, "VIRTUAL-2"), b);
+    assert!(!exists(&mut c, &own), "its old picture goes");
+}
+
+/// …and one whose switch never comes, or fails, shows what its group shows after all.
+#[test]
+fn an_output_regrouped_for_a_switch_that_never_shows_joins_its_group() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    let (all, own) = all_beside_own(&mut c);
+    let regroup = |c: &mut Client| {
+        c.ok(
+            "set",
+            json!({"path": "out:VIRTUAL-2.group", "value": "all", "switch_follows": true}),
+        );
+        c.step(16);
+        assert_ne!(content(c, "VIRTUAL-2"), all, "it waits for the switch first");
+    };
+    regroup(&mut c);
+    wait_for(Duration::from_secs(5), "it joins its group", || {
+        c.step(16);
+        (content(&mut c, "VIRTUAL-2") == all).then_some(())
+    });
+    for _ in 0..4 {
+        c.step(16);
+    }
+    assert!(!exists(&mut c, &own), "its old picture goes");
+
+    // the switch comes and fails
+    c.ok("set", json!({"path": "out:VIRTUAL-2.group", "value": "s1"}));
+    let r = c.ok(
+        "transition",
+        json!({"outputs": "outs:s1", "to": {"kind": "color", "color": [0, 255, 0]}}),
+    );
+    c.step_until_event(16, 60, "transition.done", r["corr"].as_str().unwrap());
+    regroup(&mut c);
+    let r = c.ok(
+        "transition",
+        json!({"outputs": "outs:all", "to": {"kind": "image", "path": "/nonexistent/picture.png"}}),
+    );
+    c.step_until_event(16, 400, "transition.failed", r["corr"].as_str().unwrap());
+    c.step(16);
+    c.step(16);
+    assert_eq!(content(&mut c, "VIRTUAL-2"), all, "the group's after the failure");
+
+    // one asked for in the group it left, ended by the move, isn't the switch it waits for
+    c.ok("set", json!({"path": "out:VIRTUAL-2.group", "value": "s1"}));
+    let switch = |c: &mut Client, rgb: [u8; 3]| {
+        c.ok("transition", json!({"outputs": "outs:s1", "to": {"kind": "color", "color": rgb}}))
+    };
+    let r = switch(&mut c, [0, 255, 0]);
+    c.step_until_event(16, 60, "transition.done", r["corr"].as_str().unwrap());
+    switch(&mut c, [0, 0, 255]);
+    regroup(&mut c);
+}
+
 /// "Sound from" (`player.sound_from`): the first entry that applies is heard, the others sit at `gain.heard`
 /// −96, each change a ramp; a switch to a wallpaper without sound hands the sound to the next entry at its
 /// start and a switch back takes it again, with no backend there to say so.

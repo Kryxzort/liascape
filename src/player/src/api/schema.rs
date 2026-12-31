@@ -416,6 +416,9 @@ pub struct SetArgs {
     pub path: String,
     /// Typed as `props.<kind>.properties.<prop>`.
     pub value: Value,
+    /// With `out:<c>.group`: a switch of that group comes next. The output keeps its picture for
+    /// it to start from, instead of showing the group's old one first.
+    pub switch_follows: Option<bool>,
 }
 
 /// `outputs.span`: all of it or, on an error, none of it.

@@ -2691,6 +2691,13 @@
           "description": "`<node or alias>.<prop>` (`srcs:*.gain.user`, `player.paused`).",
           "type": "string"
         },
+        "switch_follows": {
+          "description": "With `out:<c>.group`: a switch of that group comes next. The output keeps its picture for\nit to start from, instead of showing the group's old one first.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "value": {
           "description": "Typed as `props.<kind>.properties.<prop>`."
         }

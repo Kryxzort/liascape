@@ -115,7 +115,9 @@ fresh timeout for its seek. Audio is silent (mpv stays paused).
   as the rejoin is put off); meanwhile the program doesn't read that picture as another client's switch.
 - **Regrouped** (`set out:<c>.group`, `Runtime::regroup`): the same, from the picture it shows — a peer's source still
   loading is waited for behind that picture (`pending_behind`), which goes once the new one shows. A switch it was the
-  only output of ends there first (`Transitions::settle_output`): it keeps a picture that plays.
+  only output of ends there first (`Transitions::settle_output`): it keeps a picture that plays. With
+  `switch_follows` (the backend's sync ahead of a switch of All) it keeps its picture for that switch to start from, and
+  joins only once the switch failed or none came within `switch_wait` (`Runtime::settle_awaiting`).
 - **Removed:** every transition drops the output (`drop_output`; one left with no output commits at once via
   `commit_unseen`), then whatever only that output showed or held is retired so no invisible audible source
   survives. With no output left the last current wallpaper is parked: ramped to −96, paused, still in `srcs:*`

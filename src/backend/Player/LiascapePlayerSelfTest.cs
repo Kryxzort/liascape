@@ -3340,7 +3340,7 @@ public static class LiascapePlayerSelfTest
                     string Arg(string n) => args.ValueKind == JsonValueKind.Object && args.TryGetProperty(n, out var v)
                         ? (v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : v.GetRawText()) : "";
                     var path = Arg("path");
-                    lock (_gate) _log.Add((cmd, path, cmd is "create" or "program.rekey" or "program.play" or "outputs.span" or "transition" && args.ValueKind == JsonValueKind.Object ? args.GetRawText() : Arg(cmd == "destroy" ? "id" : "value")));
+                    lock (_gate) _log.Add((cmd, path, cmd is "create" or "program.rekey" or "program.play" or "outputs.span" or "transition" && args.ValueKind == JsonValueKind.Object ? args.GetRawText() : Arg(cmd == "destroy" ? "id" : "value") + (Arg("switch_follows") == "true" ? ", switch_follows" : "")));
                     var id = idEl.ValueKind == JsonValueKind.String ? JsonSerializer.Serialize(idEl.GetString()) : idEl.GetRawText();
                     BeforeAnswer?.Invoke(cmd);
                     if (DelayMs.TryGetValue(cmd is "set" or "get" ? cmd + ":" + path : cmd, out var ms)) Thread.Sleep(ms);
@@ -3725,7 +3725,9 @@ public static class LiascapePlayerSelfTest
             // All again: a Play brings it as a switch does
             fake.Outputs = Outputs("null", "null", id);
             ScreensService.Update(f => f.Screens.First(s => s.Id == id).Follow = true);
+            fake.Clear();
             LiascapePlayerScreens.SyncNow(client, switchFollows: true);
+            Is("All again, ahead of its switch: the old picture stays for it", fake.Sets("out:VIRTUAL-2.group"), "all, switch_follows");
             fake.Outputs = Outputs("null", "null"); fake.Clear();
             var spec = LiascapePlayerProgram.BuildSpec(["/a.mp4", "/b.mp4"], new AppSettings(), null, shuffle: false, intervalSeconds: 30, advance: false, key: "name:T");
             LiascapePlayerProgram.Load(spec, "start", 0, keepPause: false).Wait(15_000);

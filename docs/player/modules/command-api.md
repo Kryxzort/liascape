@@ -36,7 +36,8 @@ object (exit 1, also for no player, bad JSON args or no reply within the timeout
 - `create {kind: source|layer|effect|program}`; `destroy` returns `{ramp_ms}` (30 for an audible source ramped
   out first, else 0); outputs, main layers and `player` can't be created or destroyed.
 - `set`/`get`/`animate` take a `PropPath` with aliases ([graph-properties.md](graph-properties.md)); `animate`
-  works on numbers and gain slots, `unit: gain_linear` only on `gain.*`, and logs `anim.done {corr}`.
+  works on numbers and gain slots, `unit: gain_linear` only on `gain.*`, and logs `anim.done {corr}`. `set
+  out:<c>.group` takes `switch_follows` ([runtime.md](runtime.md), "Regrouped").
 - `outputs.span {spans: {<connector>: [x, y, w, h, canvas_w, canvas_h] | null}}` → `{targets, waiting, with?}` sets several
   outputs' parts of one picture ([composition.md](composition.md) § Spanned outputs) in one step: no frame shows half
   a layout, an error changes nothing. A connector not plugged in (`waiting`) keeps its rectangle and has it from its
