@@ -208,6 +208,15 @@ impl Tiles {
             .any(|t| t.unstarted() && wanted.iter().any(|(i, _)| *i == t.item))
     }
 
+    /// Whether a wanted card's first frame came less than `ms` ago (its picture is still fading in: frames must keep
+    /// coming). A clip's own next frames would bring them, a still picture sends no other. Guard:
+    /// tests::a_still_preview_that_just_showed_keeps_frames_coming
+    pub fn fading(&self, now: f64, ms: f64) -> bool {
+        self.tiles
+            .iter()
+            .any(|t| t.used == self.tick && t.shown_at.is_some_and(|at| now - at < ms))
+    }
+
     /// Cards whose core is being made or waits for its start (the trace's `waiting`).
     pub fn waiting(&self) -> usize {
         self.tiles.iter().filter(|t| t.job.is_some() || t.unstarted()).count()
@@ -667,6 +676,22 @@ fn release(gl: &glow::Context, t: &mut Tile, cost: &mut Cost) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_still_preview_that_just_showed_keeps_frames_coming() {
+        // a picture wallpaper's (or a scene's) only preview is a still: one frame, so nothing else asks for the frames
+        // its fade needs
+        let mut tiles = Tiles::new().unwrap();
+        tiles.tick = 1;
+        let mut t = Tile::new(0, vec!["/a.png".into()], 1);
+        t.shown_at = Some(1000.0);
+        tiles.tiles.push(t);
+        assert!(tiles.fading(1000.0, 180.0) && tiles.fading(1179.0, 180.0));
+        assert!(!tiles.fading(1180.0, 180.0), "faded in: the loop rests");
+        // scrolled past: not drawn, so its fade asks for nothing
+        tiles.tick = 2;
+        assert!(!tiles.fading(1010.0, 180.0));
+    }
 
     #[test]
     fn with_no_opener_thread_a_core_is_still_made() {

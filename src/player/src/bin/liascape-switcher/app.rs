@@ -150,6 +150,7 @@ pub struct App {
     pub configured: bool,
     pub frame_pending: bool,
     pub dirty: bool,
+    frames: anim::Frames,
 
     pub model: Option<Model>,
     pub look: Option<Look>,
@@ -282,6 +283,7 @@ impl App {
             configured: false,
             frame_pending: false,
             dirty: true,
+            frames: anim::Frames::default(),
             model: None,
             look: None,
             reduce_motion: None,
@@ -527,7 +529,7 @@ impl App {
     /// The frame callback: draw again if anything still moves.
     pub fn frame_done(&mut self) {
         self.frame_pending = false;
-        if self.dirty || self.animating(self.now()) {
+        if self.dirty || self.frames.again(self.animating(self.now())) {
             self.draw();
         }
     }
@@ -554,6 +556,7 @@ impl App {
             || self.swap_at.is_some_and(|t| now - t < anim::SWAP_MS.max(anim::FADE_MS))
             || self.more_tiles
             || self.stills.fading(now, fade)
+            || self.tiles.fading(now, fade)
             || matches!(&self.capture, Capture::Done { at, .. } if now - at < fade)
             || matches!(&self.wall, Wall::Done { at, .. } if now - at < fade)
             || self
@@ -1582,6 +1585,7 @@ impl App {
 
         // a card that rests unpicked and unhovered needs no state
         grid::retire(&mut self.lifts, now);
+        self.frames.drawn(self.animating(now));
 
         // the frame callback rides on the swap's commit
         let surface = self.layer.wl_surface().clone();

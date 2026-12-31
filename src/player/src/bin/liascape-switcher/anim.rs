@@ -150,6 +150,26 @@ impl Spring {
     }
 }
 
+/// Whether the loop draws again on a frame callback. What still moved in the frame on screen decides, not the clock at the
+/// callback: an animation that ended between the two is drawn once more, at its end (a fade stopped a frame short leaves
+/// its card part see-through for as long as nothing else draws). Guard: tests::a_fade_is_drawn_to_its_end
+#[derive(Debug, Default)]
+pub struct Frames {
+    moving: bool,
+}
+
+impl Frames {
+    /// A frame was drawn; `moving`: something still moved at that frame's own time.
+    pub fn drawn(&mut self, moving: bool) {
+        self.moving = moving;
+    }
+
+    /// At the frame callback; `moving`: something moves now.
+    pub fn again(&self, moving: bool) -> bool {
+        moving || self.moving
+    }
+}
+
 /// 0 → 1 over `ms` from `start_ms` (clamped), for fades.
 pub fn progress(now_ms: f64, start_ms: f64, ms: f64) -> f64 {
     if ms <= 0.0 {
@@ -182,6 +202,26 @@ pub fn view_amount(from: f32, to_grid: bool, p: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fade_is_drawn_to_its_end() {
+        // the loop at 60 Hz: a frame at each callback while `Frames` asks for one
+        for ms in [FADE_MS, SWAP_MS, PREVIEW_FADE_MS] {
+            let mut frames = Frames::default();
+            let (mut now, mut shown, mut n) = (0.0, 0.0, 0);
+            loop {
+                shown = progress(now, 0.0, ms).max(shown);
+                frames.drawn(now < ms);
+                n += 1;
+                now += 1000.0 / 60.0;
+                if !frames.again(now < ms) || n > 100 {
+                    break;
+                }
+            }
+            assert_eq!(shown, 1.0, "a {ms} ms fade stopped short");
+            assert!(n < 14, "and the loop rests after it: {n} frames");
+        }
+    }
 
     #[test]
     fn a_reversed_view_change_starts_from_where_it_stood() {

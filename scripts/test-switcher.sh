@@ -889,6 +889,24 @@ PY
   elif [ "$idle" -le 3 ]; then ok "drive: a search with no match while previews are made: still after it ($idle frames 1-1.8 s on)"
   else bad "drive: a search with no match while previews are made: $idle frames 1-1.8 s after it (it never goes still)"; fi
 
+  # A card whose only preview is a still picture (a picture wallpaper, a scene with a JPEG, a video with no clip yet): it
+  # sends one frame, so only its own fade keeps the frames coming (tiles.rs `Tiles::fading`), to the fade's end (anim.rs
+  # `Frames`). Found by a search, alone: at rest the card is the picture, not its dark fill or something between. The
+  # search waits until the opening has come to rest: its own frames (about 0.7 s of them) would carry the fade.
+  mkdir -p "$LIB/plain"; cp "$(P city)" "$LIB/plain/plain.mp4"; cp "$LIB/index.json" "$T/index.before"
+  ffmpeg -nostdin -loglevel error -y -f lavfi -i "color=c=red:size=320x180" -frames:v 1 "$LIB/plain/plain.jpg"
+  jq -c '.plain = {title: "Plain Red", addedAt: 1700000001}' "$T/index.before" > "$LIB/index.json"
+  open; ev '.ev == "shown"' 10 >/dev/null; sleep 1.5
+  wtype plain
+  found=$(ev '.ev == "query" and .q == "plain"' 3 | jq -r '.titles | join(", ")')
+  sleep 2; shot plain
+  read -r r g b <<<"$(px plain $((W / 2)) "$MID")"
+  if [ "$found" != "Plain Red" ]; then bad "drive: a still preview: the search found \"$found\", not the one card: it proves nothing"
+  elif [ "$r" -ge 240 ] && [ "$g" -le 20 ]; then ok "drive: a card whose only preview is a still picture shows it whole ($r,$g,$b)"
+  else bad "drive: a card whose only preview is a still picture stays part-faded: $r,$g,$b, not red"; fi
+  key Escape; gone >/dev/null
+  rm -r "$LIB/plain"; mv "$T/index.before" "$LIB/index.json"
+
   # The grid (Down from the strip): a bar of ten of the many cards (sequential, nothing of it playing), the saved
   # playlists of § list besides (Alpha, Beta, Mine); every many card with a still of its own. The look most people
   # see (the dark theme, glow on) for its screenshots: the light theme and glow off are § drive's above.

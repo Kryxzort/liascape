@@ -103,9 +103,10 @@ layer-shell client". Guard for everything below: `scripts/test-switcher.sh`.
   lifting and glowing as a Library card does: `anim::LIFT_PX`, `HOVER_MS`, `SHADOW_MS`, `app/grid.rs` `Lift`, a card's
   lift dropped the frame it isn't drawn (`grid::retire`: nothing else steps it); a click hits a card where the last
   frame drew it, lifted and grown, and only in the view coming in (`layout::topmost`; its slot answers only before a frame
-  drew that view, `layout::hit_drawn`) and the search box where it is drawn mid-glide (`app.rs` `search_hit`); a still
-  fading in, and a reversed view change running on from the grid's amount it had, keep frames coming
-  (`Stills::fading`, `anim::view_amount`); off: only `FADE_MS` opacity fades, the highlight and the
+  drew that view, `layout::hit_drawn`) and the search box where it is drawn mid-glide (`app.rs` `search_hit`); a still or
+  a preview's first frame fading in, and a reversed view change running on from the grid's amount it had, keep frames
+  coming (`Stills::fading`, `Tiles::fading`, `anim::view_amount`), up to one drawn at the animation's end
+  (`anim::Frames`); off: only `FADE_MS` opacity fades, the highlight and the
   picked card's lift at once),
   or the desktop's reduce-motion (`desktop_motion.rs`: the settings portal's `enable-animations`, else KDE's
   `AnimationDurationFactor` 0, the user's `kdeglobals` over the `XDG_CONFIG_DIRS` ones; read once at start off the loop,
