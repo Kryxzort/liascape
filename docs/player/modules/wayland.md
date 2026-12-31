@@ -15,10 +15,11 @@ never stranded.
 
 One layer surface per `wl_output`: namespace `liascape-player`, all edges anchored at size 0×0 (the configure
 decides), exclusive zone −1, no keyboard, default input region (pointer accepted), opaque region = the whole
-surface. Names come from `wl_output` v4 `name` (`.`/`:`/`*`/spaces → `-`; none → `WL-<global id>`); size is the
-current mode rotated by the transform; `refresh_hz` rounds the mode's mHz (143 981 → 144), `refresh_mhz` is exact.
-Its place and size on the desktop (`x`, `y`, `logical_width`, `logical_height`) are xdg-output's, in logical px.
-Fractional scaling isn't implemented: such an output renders at the ceiling integer scale. Hyprland advertises a
+surface. Names come from `wl_output` v4 `name` (`.`/`:`/`*`/spaces → `-`; none → `WL-<global id>`); `width`
+and `height` are the drawn buffer's, since the picture is laid out by them: the current mode rotated by the transform
+at an integer scale, more at a fractional one, which isn't implemented and renders at the next integer scale (4K at
+1.5: 5120 x 2880). `refresh_hz` rounds the mode's mHz (143 981 → 144), `refresh_mhz` is exact. Its place and size on
+the desktop (`x`, `y`, `logical_width`, `logical_height`) are xdg-output's, in logical px. Hyprland advertises a
 headless `FALLBACK` output when every monitor is disabled; it is ignored so the player parks.
 
 `out:<c>.layer` is live. On Hyprland a `set_layer` before the surface is mapped is lost, so v1 or an unmapped

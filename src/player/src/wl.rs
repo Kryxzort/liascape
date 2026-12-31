@@ -168,6 +168,12 @@ fn buffer_due(
     (drawable && has != Some(due) && failed != Some(due)).then_some(due)
 }
 
+/// An output's size in the pixels the player draws: its window target's `buffer` once there is one
+/// (a fractional scale renders at the ceiling integer scale, more than the mode has), else its `mode`.
+fn drawn_px(buffer: Option<(u32, u32)>, mode: (u32, u32)) -> (u32, u32) {
+    buffer.unwrap_or(mode)
+}
+
 /// `out:<c>.layer` → the layer-shell layer.
 pub fn layer_from_str(s: &str) -> Option<Layer> {
     match s {
@@ -1160,10 +1166,12 @@ impl OutputHandler for WlState {
             return;
         };
         o.scale = scale;
-        let (old_w, old_h) = (o.info.width, o.info.height);
+        // a new mode reaches the window target with its configure (`process`), and the size with it:
+        // the mode's own beside the old buffer would draw the picture over a part of it
+        let px = drawn_px(o.gl.as_ref().map(|g| g.size), (info.width, info.height));
         let same = info.hz == o.info.hz
             && info.refresh_mhz == o.info.refresh_mhz
-            && (info.width, info.height) == (old_w, old_h);
+            && px == (o.info.width, o.info.height);
         // another place or size on the desktop is no new picture: it only updates `out:<c>.x`/`y` and
         // `logical_width`/`logical_height`
         let place = |i: &OutputInfo| (i.x, i.y, i.logical_width, i.logical_height);
@@ -1176,8 +1184,7 @@ impl OutputHandler for WlState {
         if !same {
             o.info.hz = info.hz;
             o.info.refresh_mhz = info.refresh_mhz;
-            o.info.width = info.width;
-            o.info.height = info.height;
+            (o.info.width, o.info.height) = px;
             o.redraw = true;
         }
         if !same || moved {
@@ -1614,6 +1621,17 @@ mod tests {
         assert_eq!(buffer_due(uhd, 1, None, Some((uhd, 1))), None);
         assert_eq!(buffer_due((1920, 1080), 2, None, Some((uhd, 1))), Some((uhd, 2)));
         assert_eq!(buffer_due((0, 1080), 1, None, None), None, "no size yet");
+    }
+
+    /// News of an output (its place, its refresh) never puts the mode's size over the buffer's: at
+    /// scale 1.5 a 4K output draws 5120 x 2880.
+    #[test]
+    fn an_output_keeps_the_size_it_draws() {
+        let uhd = (3840, 2160);
+        let ((w, h), _) = buffer_due((2560, 1440), 2, None, None).unwrap();
+        assert_eq!((w, h), (5120, 2880));
+        assert_eq!(drawn_px(Some((w, h)), uhd), (5120, 2880));
+        assert_eq!(drawn_px(None, uhd), uhd, "no window target yet, or out of use");
     }
 
     #[test]

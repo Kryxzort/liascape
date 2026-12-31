@@ -5,7 +5,7 @@
 # player has no surface there; back in use, the screen shows what its group shows. Around it: a video shared with the
 # other screen (it keeps its frames, position and gain), many toggles at once and in a row, a held mouse button, a
 # layer set meanwhile, off in a transition, while paused and while a scene loads, unplugged and replugged, the last
-# screen in use, a crash restore. And a screen in use that gets another scale.
+# screen in use, a crash restore. And a screen in use that gets another scale or place.
 # Hermetic: a temp HOME / XDG dirs, its own Sway (WLR_BACKENDS=headless) and player socket, no audio (`--ao null`), the
 # fake VRAM probe, synthetic scenes (no LWE, no assets). Never the desktop's compositor or player. Takes the test lock.
 #
@@ -308,6 +308,12 @@ sees "$B at scale 2 shows the video" $B green
 swaymsg output $B scale 1 >/dev/null
 sees "back at scale 1 it covers the screen" $B green
 stays "and goes on to" $B green
+# a fractional scale draws more pixels than the mode has: news of the output must not bring the mode's size back
+swaymsg output $B scale 1.5 >/dev/null
+sees "$B at scale 1.5 is covered" $B green
+swaymsg output $B position 700 0 >/dev/null; wait_for '[ "$(get "out:$B.x")" = 700 ]' || bad "$B never moved: proves nothing"
+sees "moved on the desktop it still is" $B green; stays "and stays so" $B green
+swaymsg output $B scale 1 position 640 0 >/dev/null; sees "$B back in its place" $B green
 
 no_trouble "nothing went wrong on the way"
 

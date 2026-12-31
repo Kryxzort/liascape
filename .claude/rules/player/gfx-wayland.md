@@ -120,6 +120,8 @@ measurements: `docs/player/modules/gfx-egl.md`, `docs/player/modules/composition
 - Back off failed presents (`present_backoff`) and log `output.present_failed` rate-limited.
 - A new scale is a new buffer even with the same pixels (4K, 1 ↔ 2): the surface's `set_buffer_scale` goes with it
   (`buffer_due`). Guards: unit `a_new_scale_is_a_new_buffer`, `scripts/test-screen-unused.sh` § another scale.
+- `out:<c>.width` / `height` are the window target's buffer once there is one, never the mode (`drawn_px`): compose lays
+  the picture out by them. Guards: unit `an_output_keeps_the_size_it_draws`, the same script section.
 - On resize make the window's context current before re-creating the FBO; on failure keep the old targets.
 - Use swap interval 0 on every window — interval 1 blocks the single loop thread and drags other outputs down.
 - Terminate `eglCreatePlatformWindowSurface`'s attrib list with `ATTRIB_NONE`; an empty slice is
