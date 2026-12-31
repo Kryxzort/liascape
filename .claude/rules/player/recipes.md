@@ -97,7 +97,8 @@ scene specifics in [scenes.md](scenes.md); the backend's rotation contract in
 - Failures never spin: back off on `BACKOFF_MS`, mark the path failed, move on; when every item failed,
   retry at the ladder's pace. A restored item given up without a picture is such a failure (`on_source_given_up`), and
   the old wallpaper that comes back in its place (`Prog::stand_in`) is no other client's switch. Guard:
-  `tests/supervise.rs::a_playlist_goes_on_after_its_first_item_is_lost_in_a_crash`.
+  `tests/supervise.rs::a_playlist_goes_on_after_its_first_item_is_lost_in_a_crash`. A failed armed switch never cuts
+  the video it waited on short: the next item is armed for that end. Guard: unit `a_failed_armed_switch_waits_for_the_videos_end`.
 - Neither the ladder nor a broken item's move-on cuts off another client's switch on its way to any of the program's
   outputs, and a break held for one waits for the program's own `align: now` switch too. Guards:
   `tests/supervise.rs::a_dead_playlist_item_leaves_a_slow_switch_alone`,

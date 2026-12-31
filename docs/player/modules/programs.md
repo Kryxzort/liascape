@@ -43,7 +43,9 @@ and output removal stash the outbox instead of dropping it.
   ([scene-gpu-budget.md](scene-gpu-budget.md) § The low-VRAM rule).
 - **Failures never spin:** `transition.failed` or a refused request → `program.failed {backoff_ms}` on the ladder
   `BACKOFF_MS` (1, 2, 4, 8, 16, 30 s; a handoff resets it), the path marked failed until the items change, then the
-  next playable item. Nothing playable → `program.empty` once. When every playable item has failed the marks are
+  next playable item. A failed armed switch (`align: end`) leaves the video it waited on alone: after the backoff the
+  next playable item is armed for the same end (`Prog::armed_failed`; at once only if that end is reached). Nothing
+  playable → `program.empty` once. When every playable item has failed the marks are
   cleared and retried at the ladder's pace (≤ 6 requests a minute). A restored item with no picture in the time a
   switch's B gets is given up the same way (`Programs::on_source_given_up`). The ladder stands in a pause or a hold, and
   while another client's switch to the program's outputs is on its way.

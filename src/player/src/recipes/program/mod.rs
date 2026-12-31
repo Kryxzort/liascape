@@ -469,6 +469,9 @@ struct Prog {
     backoff_ms: u64,
     /// The backoff's end and the reason the switch after it gets.
     backoff_until: Option<Duration>,
+    /// What failed was an armed switch (`align: end`), and the item it waited on plays on: after the
+    /// backoff the rules take the next one at that item's end, never the ladder mid-video.
+    armed_failed: bool,
     /// The wallpaper that came back where this program's item never showed (`Runtime::skipped`):
     /// what its outputs show then is no other client's switch, for as long as it does.
     stand_in: Option<String>,
@@ -584,6 +587,7 @@ impl Prog {
             failures: 0,
             backoff_ms: 0,
             backoff_until: None,
+            armed_failed: false,
             stand_in: None,
             failed: BTreeSet::new(),
             broken: BTreeSet::new(),
@@ -707,6 +711,7 @@ impl Prog {
             // every playable item failed: retry them, at the ladder's pace
             self.failed.clear();
             if self.backoff_until.is_none() {
+                self.armed_failed = false;
                 self.backoff_until = Some(now + Duration::from_millis(self.backoff_ms.max(1000)));
             }
         }
@@ -949,7 +954,7 @@ impl Prog {
     }
 
     fn fail(&mut self, id: &str, path: &str, reason: &str, now: Duration) {
-        self.pending = None;
+        self.armed_failed = self.pending.take().is_some_and(|p| p.align == Align::End);
         self.failures += 1;
         self.backoff_ms = BACKOFF_MS[(self.failures as usize - 1).min(BACKOFF_MS.len() - 1)];
         self.backoff_until = Some(now + Duration::from_millis(self.backoff_ms));
@@ -1142,6 +1147,9 @@ impl Prog {
                         path.clone()
                     };
                     self.fail(id, &path, reason, now);
+                    // …at its end already (a B that never came kept it there): the next one is due
+                    let left = self.cur_src.as_deref().and_then(|s| loop_remaining_ms(g, s));
+                    self.armed_failed &= left.is_some_and(|ms| ms > rule::MIN_SLACK_MS);
                 }
                 _ => {}
             }
@@ -1286,13 +1294,25 @@ impl Prog {
                 return acts;
             }
             self.backoff_until = None;
-            if self.pending.is_none()
+            let armed = std::mem::take(&mut self.armed_failed);
+            if !armed
+                && self.pending.is_none()
                 && let Some(step) = self.plan_next(id, now).filter(|s| !self.plays(g, &s.path))
             {
                 acts.push(self.start(id, step, Reason::FailedSkip, Align::Now, false, defaults_of));
             }
-            self.set_observed(id, g);
-            return acts;
+            if !armed {
+                self.set_observed(id, g);
+                return acts;
+            }
+            // nothing to arm, and what plays can't come again itself: what failed is tried again after
+            // one more backoff, for that same end (`plan_next` sets both). Guard: the unit
+            // `a_failed_armed_switch_is_tried_again_when_nothing_else_can_play`
+            if self.pending.is_none() && !self.can_rotate() && self.plan_next(id, now).is_none() {
+                self.armed_failed = self.backoff_until.is_some();
+                self.set_observed(id, g);
+                return acts;
+            }
         }
 
         // 7. the rotation rules (`docs/player/adapter.md` § Rotation wiring); while parked they go on
@@ -3055,6 +3075,79 @@ mod store_tests {
                 assert_eq!(started(&acts), Some(("c", Align::Now, reason)), "{mode}, {why}");
             }
         }
+    }
+
+    /// The wallpaper armed for the playing video's end can't load: the one after it is armed for that
+    /// end instead, and the video isn't cut off. One already at its end goes on at once.
+    #[test]
+    fn a_failed_armed_switch_waits_for_the_videos_end() {
+        for (at, want) in [
+            (10.0, ("d", Align::End, Reason::End)),
+            (99.96, ("d", Align::Now, Reason::FailedSkip)),
+        ] {
+            let (mut g, mut ps, src) = setup();
+            for (prop, v) in [("mode", json!("on_end")), ("interval_ms", json!(0))] {
+                g.set_json(&PropPath(format!("prog:main.{prop}")), &v).unwrap();
+            }
+            ps.configure("prog:main", &mut g);
+            let sn = store::ProgramSnap { index: 1, ..snap(5) };
+            ps.restore("prog:main", &def(&["a", "b", "c", "d"], 1), Some(&sn), 5, Some(src.clone()), &mut g);
+            g.set_observed_on(&src, "duration", PropValue::F64(100.0)).unwrap();
+            g.set_observed_on(&src, "time_pos", PropValue::F64(at)).unwrap();
+            let acts = tick(&mut ps, &mut g, 0, &[], &[]);
+            assert_eq!(started(&acts), Some(("c", Align::End, Reason::End)));
+            let failed = fail_b(&mut ps, &g, acts, 0);
+            assert_eq!(started(&tick(&mut ps, &mut g, 10, &[failed], &[])), None, "backs off");
+            assert_eq!(started(&tick(&mut ps, &mut g, 1100, &[], &[])), Some(want), "at {at} s of 100");
+        }
+    }
+
+    /// The wallpaper armed for b's end can't load, and nothing else can play: b left the list, or is
+    /// skipped now. It is armed again at the ladder's pace, for b's end still. While b is in the list
+    /// and can play, b just plays on.
+    #[test]
+    fn a_failed_armed_switch_is_tried_again_when_nothing_else_can_play() {
+        let rig = |order: &str| {
+            let (mut g, mut ps, src) = setup();
+            for (prop, v) in [("mode", json!("on_end")), ("interval_ms", json!(0)), ("order", json!(order))] {
+                g.set_json(&PropPath(format!("prog:main.{prop}")), &v).unwrap();
+            }
+            ps.configure("prog:main", &mut g);
+            let sn = store::ProgramSnap { index: 1, ..snap(5) };
+            ps.restore("prog:main", &def(&["a", "b", "c", "d"], 1), Some(&sn), 5, Some(src.clone()), &mut g);
+            g.set_observed_on(&src, "duration", PropValue::F64(100.0)).unwrap();
+            g.set_observed_on(&src, "time_pos", PropValue::F64(10.0)).unwrap();
+            set_items(&mut ps, &mut g, &[("b", false), ("c", false)]);
+            let acts = tick(&mut ps, &mut g, 0, &[], &[]);
+            assert_eq!(started(&acts), Some(("c", Align::End, Reason::End)));
+            (g, ps, acts)
+        };
+        for (what, items) in [("removed", vec![("c", false)]), ("skipped", vec![("b", true), ("c", false)])] {
+            let (mut g, mut ps, mut acts) = rig("sequential");
+            set_items(&mut ps, &mut g, &items);
+            let mut ms = 0;
+            for backoff in [1000, 2000, 4000, 8000, 16_000, 30_000, 30_000] {
+                let failed = fail_b(&mut ps, &g, acts, ms);
+                acts = tick(&mut ps, &mut g, ms, &[failed], &[]);
+                let from = ms;
+                while acts.is_empty() && ms < from + 70_000 {
+                    ms += 100;
+                    acts = tick(&mut ps, &mut g, ms, &[], &[]);
+                }
+                // one backoff to find nothing else can play, one more before c is tried again
+                assert_eq!(ms - from, 2 * backoff, "b {what}");
+                assert_eq!(started(&acts), Some(("c", Align::End, Reason::End)), "b {what}");
+            }
+        }
+        let (mut g, mut ps, acts) = rig("shuffle");
+        let failed = fail_b(&mut ps, &g, acts, 0);
+        tick(&mut ps, &mut g, 0, &[failed], &[]);
+        assert!(tick(&mut ps, &mut g, 1000, &[], &[]).is_empty());
+        let rng = ps.progs["prog:main"].rng.clone().next_u64();
+        for ms in 11..700 {
+            assert!(tick(&mut ps, &mut g, ms * 100, &[], &[]).is_empty(), "b plays on");
+        }
+        assert_eq!(ps.progs["prog:main"].rng.clone().next_u64(), rng, "planned again");
     }
 
     #[test]
