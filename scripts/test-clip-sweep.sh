@@ -32,6 +32,8 @@
 #     asked for at the playlist bar's box is made at the cards' width.
 # 12. a card box that grows while a clip shrinks drops the shrink; a clip re-made at a width the item had within the
 #     grace (its file still there) becomes the item's clip again.
+# 13. an inactive app whose off-screen cards were last asked for before a quality change (their box and quality are the old
+#     ones) shrinks their clips at the quality they have now, never back to the old one.
 # Never touches ~/.config/liascape, ~/.cache or the real library; everything it started is stopped on exit.
 #
 # Usage: scripts/test-clip-sweep.sh [--no-build]   LIASCAPE_BACKEND_DLL=<dll>: another backend build (a RED run).
@@ -456,6 +458,25 @@ box w1 852 480
 rm -f "$T/no-hold"
 for _ in $(seq 1 180); do [ "$(fullw w1)" = "w1:1280" ] && break; sleep 0.5; done
 check "w1 back at 1280 px (the clip it had within the grace)" "$(fullw w1)" "w1:1280"
+stopbe
+
+echo "== 13. a shrink asked with the box and quality of before a quality change keeps the new quality"
+echo "held by the test" > "$T/no-hold"
+start run8
+box a 400 240   # the cards: 640 px at High, 320 px at Low
+check "w1 before: 1280 px at High" "$(fullw w1) $(fulls w1)" "w1:1280 w1:2"
+# w1's card went off screen at Low (its box x 0.75); the clips have been re-made at High since
+stale() { api -X POST "$U/clip/shrink" -d "$(P w1 | jq -R '{path: ., w: 300, h: 180, q: "low"}' | jq -sc '{idle: true, items: .}')" >/dev/null || bad "POST /clip/shrink"; }
+stale
+waitshrunk 1 || bad "w1 never shrank (proved nothing)"
+check "w1 shrank to its card's 640 px, still High" "$(fullw w1) $(fulls w1)" "w1:640 w1:2"
+# exactly twice Low's width now: nothing to shrink at its own quality
+stale
+waitshrunk 0 || bad "the shrinks never settled"
+check "asked again: w1 stays at 640 px, High" "$(fullw w1) $(fulls w1)" "w1:640 w1:2"
+check "one shrink in all" "$(grep -c 'clips: shrank' "$LOG")" 1
+api -X POST "$U/clip/shrink" -d '{"idle":false,"items":[]}' >/dev/null
+rm -f "$T/no-hold"
 stopbe
 
 echo "RESULT pass=$PASS fail=$FAIL"

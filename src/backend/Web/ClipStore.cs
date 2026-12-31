@@ -467,13 +467,17 @@ public static class ClipStore
             var src = full == null ? null : Probe(it.Path, stamp);
             if (full == null || src == null) continue;
             // never below what the Library's cards need: the box the page names is the last any view asked for, the
-            // playlist bar's small one included, and a grid clip shrunk to it is re-made card by card as the grid scrolls
-            int want = Math.Max(TargetWidth(src, Math.Clamp(it.W, 16, 8192), Math.Clamp(it.H, 16, 8192)), LibraryCardWidth(it.Path, src, q));
+            // playlist bar's small one included, and a grid clip shrunk to it is re-made card by card as the grid scrolls.
+            // At the stored clip's own quality: a card off screen since before a quality change names the old one, and a
+            // shrink to that would undo the sweep. Guard: test-clip-sweep.sh case 13.
+            double f = FACTOR[full.Q] / FACTOR[q];
+            int Own(int side) => Math.Clamp((int)Math.Round(side * f), 16, 8192);
+            int want = Math.Max(TargetWidth(src, Own(it.W), Own(it.H)), LibraryCardWidth(it.Path, src, full.Q));
             if (full.W < 2 * want) continue;
             lock (_lock)
             {
                 if (_jobs.ContainsKey(item) || _running?.Item == item) continue;
-                _jobs[item] = new Job { Path = it.Path, Item = item, W = want, Q = q, Asked = DateTime.UtcNow, Shrink = true };
+                _jobs[item] = new Job { Path = it.Path, Item = item, W = want, Q = full.Q, Asked = DateTime.UtcNow, Shrink = true };
                 _worker ??= Task.Run(Work);
             }
         }
@@ -573,7 +577,8 @@ public static class ClipStore
         else
         {
             w = Math.Min(j.W, src.W & ~1);
-            if (j.Shrink ? stored == null || stored.W < 2 * w || ShrinkTooNarrow(j, src, w) : stored != null && stored.W >= w && stored.Q >= j.Q) return;
+            // a shrink queued before a sweep re-made the clip at another quality is void
+            if (j.Shrink ? stored == null || stored.Q != j.Q || stored.W < 2 * w || ShrinkTooNarrow(j, src, w) : stored != null && stored.W >= w && stored.Q >= j.Q) return;
         }
         var name = NameFor(j.Item, stamp, w, j.Q, true);
         var dst = Path.Combine(Dir, name);
