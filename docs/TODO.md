@@ -417,6 +417,13 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       paused media player whose stream is still open, one app playing, many streams at once (a VR streamer). For each: the
       graph's quantum, wakes per thread, CPU, and whether our captures (`src/player/src/audio/sysmon.rs`) keep the graph
       running or shorten its quantum with nothing playing. Only the test's set-up does it: delete this item.
+- [ ] Random, Previous or a picked playlist item is lost when the playing scene breaks, or is stopped for its video memory,
+      while the picked one is still loading: the playlist's next item plays instead (`src/player/src/recipes/program/mod.rs`,
+      the break step cancels the program's own switch; another client's is already waited for with `broke_held`). Hold the
+      break while a switch the user asked for loads, and move on only if that one fails.
+- [ ] A shuffled playlist takes the wrong item as its place when another client (`liascape ctl`) switches to a wallpaper of
+      its list: the place in the list as written is used as the place in the shuffled order (`index_of` → `plan_play` in
+      `src/player/src/recipes/program/mod.rs`), so what comes next, and Previous, go on from another item.
 - [ ] The nightly player run can fail `tests/scene.rs::transport_meets_the_spike_budget` ("load: compositor update CPU
       5.94 %") while the test passes alone (33 s): its worker-CPU check says "MACHINE, NOT WORK" and skips for load when
       the per-frame work is within budget, but the compositor-update check beside it has no such branch, so a busy
@@ -521,6 +528,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       is making is left alone, marked before the items are read. Link and folder change places in one step, and a failure
       at any point puts the copy back. Waits for the owner: when the trash is emptied, as every replaced copy takes disk
       space until then (the item "The library's trash is never emptied" below).
+- [ ] Deleting the playing wallpaper of the global playlist when only wallpapers that can't play are left in it (scenes
+      turned off or marked broken): the deleted one stays on screen instead of stopping. `AppOps.StopOrAdvanceAfterDelete`
+      asks only whether the list has survivors; a screen's own playlist asks whether one can play
+      (`AdvanceScreenAfterDelete`, `PlayerHelper.IsSkippedPath`). Do the same there, with an adapter IT section.
 - [ ] (owner) The library's trash is never emptied; when should it be? Every deleted wallpaper stays on disk under
       `library/.trash`, with the staging of any copy a crash cut short: nothing calls `AppOps.PurgeTrash`. Settings →
       Deleted wallpapers and playlists shows them with their size and brings them back, but nothing there frees their space.
