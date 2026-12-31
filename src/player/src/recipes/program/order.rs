@@ -183,8 +183,9 @@ impl Order {
 
     /// Next: forward through the history first (a next after a
     /// previous, past entries skipped since they played), then the order's next item —
-    /// a cycle's end reshuffles (when shuffled; its first ≠ the old cycle's last) and wraps.
-    /// Skipped items are passed over; `None` = nothing playable.
+    /// a cycle's end reshuffles (when shuffled; its first playable ≠ what plays) and wraps.
+    /// Skipped items are passed over; `None` = nothing playable. Guard:
+    /// `tests::a_reshuffle_past_skipped_items_never_repeats_or_ends`
     pub fn plan_next(&self, skip: &dyn Fn(&str) -> bool, rng: &mut Rng) -> Option<Step> {
         let mut st = self.state();
         while st.hist_idx + 1 < st.history.len() {
@@ -196,16 +197,19 @@ impl Order {
         }
         let n = self.items.len();
         let mut items: Option<Vec<String>> = None;
-        for _ in 0..n {
+        // what plays doesn't lead the next cycle while something else can (with skipped items it isn't
+        // always the old cycle's last)
+        let others = self.items.iter().any(|p| !skip(p) && Some(p.as_str()) != self.current());
+        // the rest of this cycle, then the whole next one: a reshuffle can put every skipped item first
+        for _ in 0..2 * n {
             st.idx += 1;
             if st.idx >= n {
                 if self.shuffle {
-                    let cur = items.as_ref().unwrap_or(&self.items);
-                    let last = cur[n - 1].clone();
-                    let mut re = cur.clone();
+                    let mut re = items.as_ref().unwrap_or(&self.items).clone();
                     loop {
                         rng.shuffle(&mut re);
-                        if n <= 1 || re[0] != last {
+                        let first = re.iter().find(|p| !skip(p)).map(String::as_str);
+                        if !others || first != self.current() {
                             break;
                         }
                     }
@@ -520,6 +524,30 @@ mod tests {
                 assert_ne!(&cycle[0], pl, "a cycle's first ≠ the previous cycle's last");
             }
             prev_last = Some(cycle[4].clone());
+        }
+    }
+
+    /// Items passed over (a missing file, scenes that can't play) at a cycle's end: the reshuffle
+    /// neither starts with what plays nor comes back empty-handed.
+    #[test]
+    fn a_reshuffle_past_skipped_items_never_repeats_or_ends() {
+        let skip = |p: &str| p.starts_with('x');
+        for seed in 0..200 {
+            let mut rng = Rng::new(seed);
+            let mut o = Order::new(v(&["a", "b", "x1", "x2", "x3"]), 1, true);
+            for n in 0..10 {
+                let was = o.current().unwrap().to_string();
+                let s = o.plan_next(&skip, &mut rng).unwrap_or_else(|| panic!("seed {seed}, next {n}: nothing"));
+                assert_ne!(s.path, was, "seed {seed}, next {n}: the same one again");
+                o.commit(s);
+            }
+        }
+        // the only playable one is still a next's
+        let mut o = Order::new(v(&["a", "x1", "x2"]), 0, true);
+        for seed in 0..50 {
+            let s = o.plan_next(&skip, &mut Rng::new(seed)).expect("a");
+            assert_eq!(s.path, "a");
+            o.commit(s);
         }
     }
 
