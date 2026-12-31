@@ -975,6 +975,17 @@ public static class LiascapePlayerSelfTest
             Want("transition (override: off, 0 ms)", (so.Transition["enabled"], so.Transition["duration_ms"]), (false, 0.0));
             g.TransitionMethod = "nonsense";
             Want("method (unknown → reveal)", LiascapePlayerProgram.TransitionMap(g, null)["method"], "reveal");
+            // a damaged effect list in a file: the names that are there play, nothing throws
+            foreach (var (list, want) in new[] { ("null", ""), ("[null,\"fade\",\"\"]", "fade") })
+            {
+                var gd = JsonSerializer.Deserialize<AppSettings>($"{{\"GlobalTransitionEffectIds\":{list}}}")!;
+                var pd = JsonSerializer.Deserialize<PlaylistSettings>($"{{\"OverrideGlobalSettings\":true,\"TransitionEffectIds\":{list}}}")!;
+                string Ids(Dictionary<string, object?> t) => string.Join(",", ((IEnumerable<string?>)t["effects"]!).Select(e => e ?? "null"));
+                Want($"effects of a settings file with {list}", Ids(LiascapePlayerProgram.TransitionMap(gd, null)), want);
+                Want($"effects of a playlist file with {list}", Ids(LiascapePlayerProgram.TransitionMap(gd, pd)), want);
+                try { Want($"a copy of a playlist's settings with {list}", string.Join(",", pd.Clone().TransitionEffectIds), want); }
+                catch (Exception e) { fails.Add($"program spec: a playlist file with {list} can't be copied: {e.GetType().Name}"); }
+            }
             Want("key of a saved playlist / the bar", (LiascapePlayerProgram.KeyOf("Chill"), LiascapePlayerProgram.KeyOf(null), LiascapePlayerProgram.KeyOf(" ")), ("name:Chill", "bar", "bar"));
             Want("key of a playlist typed as a/b, as the bar and the list know it", (LiascapePlayerProgram.KeyOf(" a/b"), LiascapePlayerProgram.KeyOf("ab")), ("name:ab", "name:ab"));
             Want("start mode normalized", (AppSettings.PlaylistStartMode("RESUME"), AppSettings.PlaylistStartMode("whatever"), new PlaylistSettings().PlaylistStart, new AppSettings().GlobalPlaylistStart),

@@ -31,7 +31,8 @@ public class PlaylistSettings
     // AppSettings.GlobalTransition* fallbacks apply). TransitionEffectIds = manifest ids the user
     // enabled; empty or !Enabled => instant cut. DurationMaxMs > DurationMs => randomize per switch.
     public bool TransitionEnabled { get; set; } = false;
-    public List<string> TransitionEffectIds { get; set; } = [];
+    private List<string> _transitionEffectIds = [];
+    public List<string> TransitionEffectIds { get => _transitionEffectIds; set => _transitionEffectIds = AppSettings.EffectIds(value); }
     public int TransitionDurationMs { get; set; } = 600;
     public int TransitionDurationMaxMs { get; set; } = 0;
     public bool TransitionShuffle { get; set; } = true;

@@ -166,7 +166,10 @@ namespace Liascape.Models;
     // Global transition fallbacks (used when a playlist's OverrideGlobalSettings is off). See
     // PlaylistSettings.Transition* + TransitionService. Empty/!Enabled => instant cut.
     public bool GlobalTransitionEnabled { get; set; } = false;
-    public List<string> GlobalTransitionEffectIds { get; set; } = [];
+    private List<string> _globalTransitionEffectIds = [];
+    public List<string> GlobalTransitionEffectIds { get => _globalTransitionEffectIds; set => _globalTransitionEffectIds = EffectIds(value); }
+    // A `null` in the file, for the list or in it: the player refuses a rotation whose effects aren't all names
+    public static List<string> EffectIds(List<string>? v) => [.. (v ?? []).Where(id => !string.IsNullOrWhiteSpace(id))];
     public int GlobalTransitionDurationMs { get; set; } = 600;
     public int GlobalTransitionDurationMaxMs { get; set; } = 0;
     public bool GlobalTransitionShuffle { get; set; } = true;
