@@ -661,10 +661,10 @@ impl App {
             Keysym::Right | Keysym::KP_Right | Keysym::Tab => {
                 m.move_by(1);
             }
-            Keysym::Home if m.query.is_empty() => {
+            Keysym::Home if !m.searching() => {
                 m.select(0);
             }
-            Keysym::End if m.query.is_empty() => {
+            Keysym::End if !m.searching() => {
                 m.select(m.shown.len().saturating_sub(1));
             }
             Keysym::BackSpace if ctrl => {
@@ -1260,19 +1260,7 @@ impl App {
                 // the strip's words fade with it as the grid comes in
                 let svis = vis * strip_in;
                 // over the strip: where the list comes from
-                let header = if !m.query.is_empty() {
-                    match m.shown.len() {
-                        0 => String::new(),
-                        1 => "Library · 1 match".to_string(),
-                        k => format!("Library · {k} matches"),
-                    }
-                } else {
-                    match m.playlists[m.pl].mode.as_str() {
-                        "library" => "Library".to_string(),
-                        "shuffle" => format!("{} · shuffled", m.playlist_label()),
-                        _ => m.playlist_label(),
-                    }
-                };
+                let header = m.header();
                 let centre_top = g.mid_y() - ch * 0.5;
                 if let Some(l) = Self::label(
                     &mut self.labels,

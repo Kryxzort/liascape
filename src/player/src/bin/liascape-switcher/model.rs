@@ -94,6 +94,28 @@ impl Model {
         m
     }
 
+    /// Whether a search shows instead of the list: only spaces search nothing, whatever reads the query.
+    /// Guard: tests::a_search_of_only_spaces_is_no_search
+    pub fn searching(&self) -> bool {
+        !self.query.trim().is_empty()
+    }
+
+    /// The words over the strip: where its cards come from.
+    pub fn header(&self) -> String {
+        if self.searching() {
+            return match self.shown.len() {
+                0 => String::new(),
+                1 => "Library · 1 match".to_string(),
+                k => format!("Library · {k} matches"),
+            };
+        }
+        match self.playlists[self.pl].mode.as_str() {
+            "library" => "Library".to_string(),
+            "shuffle" => format!("{} · shuffled", self.playlist_label()),
+            _ => self.playlist_label(),
+        }
+    }
+
     /// The picked item, if the view shows any.
     pub fn picked(&self) -> Option<&Item> {
         self.shown.get(self.sel).map(|&i| &self.items[i])
@@ -160,7 +182,7 @@ impl Model {
             return false;
         }
         self.sel = i;
-        if self.query.is_empty() {
+        if !self.searching() {
             self.base_sel = i;
         }
         true
@@ -277,7 +299,7 @@ impl Model {
         };
         let found = |list: &[usize]| keep.and_then(|k| list.iter().position(|&i| i == k));
         self.base_sel = found(self.base.as_slice()).unwrap_or(fallback).min(self.base.len().saturating_sub(1));
-        if self.query.trim().is_empty() {
+        if !self.searching() {
             self.shown = self.base.clone();
             self.sel = self.base_sel;
         } else {
@@ -303,10 +325,10 @@ impl Model {
             return false;
         }
         self.query = q.to_string();
-        let (shown, sel) = if q.trim().is_empty() {
-            (self.base.clone(), self.base_sel)
-        } else {
+        let (shown, sel) = if self.searching() {
             (self.matches(q), 0)
+        } else {
+            (self.base.clone(), self.base_sel)
         };
         self.shown = shown;
         self.sel = sel.min(self.shown.len().saturating_sub(1));
@@ -560,6 +582,20 @@ mod tests {
         assert_eq!(m.query, "");
         assert_eq!(m.shown, vec![3, 1, 0], "the list again");
         assert_eq!(m.sel, 1, "where it was before the search");
+    }
+
+    #[test]
+    fn a_search_of_only_spaces_is_no_search() {
+        let mut m = model(&["Rain", "Forest", "Rainforest", "Desert"], &[3, 1, 0], 0, 4);
+        m.playlists[0].mode = "sequential".into();
+        assert!(m.type_text(" "));
+        assert_eq!((m.shown.clone(), m.header().as_str()), (vec![3, 1, 0], "Playlist"), "the list, under its own name");
+        // the card moved to meanwhile is the list's: it stays once the space is gone
+        assert!(m.move_by(1));
+        assert!(m.backspace());
+        assert_eq!((m.query.as_str(), m.picked().unwrap().title.as_str()), ("", "Forest"));
+        m.type_text(" rain");
+        assert_eq!((m.shown.clone(), m.header().as_str()), (vec![0, 2], "Library · 2 matches"));
     }
 
     #[test]
