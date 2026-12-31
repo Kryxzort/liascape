@@ -1254,6 +1254,50 @@ public static class ScraperSelfTest
         _ => node?.DeepClone(),
     };
 
+    // A video whose only picture is its GIF (needs ffmpeg): the card's still is a frame of it, and the GIF is what it plays. A
+    // GIF the Workshop replaced gives another still at another address, the old one gone; a search reads no picture for an
+    // item it leaves out.
+    private static async Task GifStill(string ws, JsonObject got)
+    {
+        string dir = Directory.CreateDirectory(Path.Combine(ws, "2001")).FullName, gif = Path.Combine(dir, "preview.gif");
+        File.WriteAllText(Path.Combine(dir, "project.json"), """{"type":"video","file":"v.mp4","title":"Grey"}""");
+        File.WriteAllText(Path.Combine(dir, "v.mp4"), "");
+        var we = new WallpaperEngineService { WorkshopPath = ws };
+        async Task<(string Url, byte[] Bytes, bool Plays)> Still(byte shade, int second)
+        {
+            File.WriteAllBytes(gif, GreyGif(shade));
+            File.SetLastWriteTimeUtc(gif, DateTime.UnixEpoch.AddSeconds(1_700_000_000 + second));
+            var r = (await we.GetLatestAsync(1)).Single();
+            return (r.ThumbnailUrl, r.ThumbnailUrl.EndsWith(".jpg", StringComparison.Ordinal) ? File.ReadAllBytes(r.ThumbnailUrl) : [], r.AnimatedThumbnailUrl == gif);
+        }
+        File.WriteAllBytes(gif, GreyGif(0x50));
+        got["local search caches nothing for the items it leaves out"] = Node(await CachedAfter(() => we.SearchAsync("rain", 1)));
+        var a = await Still(0x50, 0);
+        var b = await Still(0xb0, 1);
+        got["local gif still"] = Node(new
+        {
+            Jpeg = a.Bytes is [0xff, 0xd8, ..], Plays = a.Plays,
+            Replaced = b.Bytes is [0xff, 0xd8, ..] && !b.Bytes.SequenceEqual(a.Bytes), NewAddress = b.Url != a.Url,
+            Cached = Directory.GetFiles(WallpaperEngineScraper.GifThumbCacheDir).Length,
+        });
+        Directory.Delete(WallpaperEngineScraper.GifThumbCacheDir, recursive: true);
+    }
+
+    // a 16 x 16 GIF of one shade: its pixels as 8-bit codes, the code table cleared before it would need 9
+    private static byte[] GreyGif(byte shade)
+    {
+        const int side = 16;
+        var codes = new List<byte>();
+        for (int i = 0; i < side * side; i++) { if (i % 100 == 0) codes.Add(0x80); codes.Add(0); }
+        codes.Add(0x81);
+        var gif = new List<byte>("GIF89a"u8.ToArray()) { side, 0, side, 0, 0xf6, 0, 0 }; // 0xf6: a palette of 128 colours
+        gif.AddRange(Enumerable.Repeat(shade, 128 * 3));
+        gif.AddRange([0x2c, 0, 0, 0, 0, side, 0, side, 0, 0, 7]);
+        foreach (var block in codes.Chunk(255)) { gif.Add((byte)block.Length); gif.AddRange(block); }
+        gif.AddRange([0, 0x3b]);
+        return [.. gif];
+    }
+
     // The local Wallpaper Engine folder: a copy of the fixture's items, one at a time in name order (so "date added" sorts
     // them by name), each result's paths written relative to the copy.
     private static async Task LocalFolder(string fixture, string tmp, JsonObject got)
@@ -1277,9 +1321,7 @@ public static class ScraperSelfTest
             }))!;
         List<string> Titles(List<WallpaperResult> list) => list.Select((r) => r.Title).ToList();
 
-        // a search reads no picture for an item it leaves out: 1002 (a GIF and a preview.jpg, not matching) copies no still
-        got["local search caches nothing for the items it leaves out"] = Node(await CachedAfter(
-            () => new WallpaperEngineService { WorkshopPath = ws, AllowScenes = true, AllowPresets = true }.SearchAsync("rain", 1)));
+        await GifStill(Path.Combine(tmp, "gif-only"), got);
         var we = new WallpaperEngineService { WorkshopPath = ws };
         got["local videos only"] = Results(await we.GetLatestAsync(1), keepOrder: false);
         we.AllowScenes = true;

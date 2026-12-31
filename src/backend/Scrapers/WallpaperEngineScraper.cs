@@ -50,8 +50,8 @@ internal static class WallpaperEngineScraper
         };
     }
 
-    // null: no card, or one the query leaves out — decided before any picture is looked for, so a search copies or
-    // extracts no GIF still for an item it doesn't list
+    // null: no card, or one the query leaves out — decided before any picture is looked for, so a search extracts
+    // no GIF still for an item it doesn't list
     private static async Task<WallpaperResult?> CardAsync(string dir, bool scenes, bool presets, string? query)
     {
         string id = Path.GetFileName(dir);
@@ -113,22 +113,25 @@ internal static class WallpaperEngineScraper
         Existing(Path.Combine(dir, "preview.jpg")) ?? FirstOf(dir, "*.gif") ?? FirstOf(dir, "*.png") ?? FirstOf(dir, "*.jpg") ?? FirstOf(dir, "*.jpeg");
 
     // A video's still and, when the folder has a GIF, that GIF for the card to play. A GIF's still is preview.jpg, else the
-    // GIF's first frame that isn't blank; either is kept in GifThumbCacheDir as <workshop id>.jpg. A GIF with no still to
-    // show (no preview.jpg, no frame came out) is the still itself, not animated.
+    // GIF's first frame that isn't blank, kept in GifThumbCacheDir as <workshop id>_<the GIF's write time>.jpg: a GIF the
+    // Workshop replaced gets a new still, under a name no page has cached. A GIF with no still to show (no preview.jpg, no
+    // frame came out) is the still itself, not animated. Guard: scraper-selftest "local gif still"
     private static async Task<(string Still, string? Animated)> VideoPicturesAsync(string dir, string id)
     {
         string? preview = Existing(Path.Combine(dir, "preview.jpg"));
         if (FirstOf(dir, "*.gif") is not { } gif)
             return (preview ?? FirstOf(dir, "*.png") ?? FirstOf(dir, "*.jpg") ?? FirstOf(dir, "*.jpeg") ?? "", null);
 
-        string cached = Path.Combine(GifThumbCacheDir, id + ".jpg");
-        Directory.CreateDirectory(GifThumbCacheDir);
+        if (preview != null) return (preview, gif);
+        string cached = Path.Combine(GifThumbCacheDir, $"{id}_{File.GetLastWriteTimeUtc(gif).Ticks:x}.jpg");
         if (!File.Exists(cached))
         {
-            if (preview != null) File.Copy(preview, cached, overwrite: true);
-            else await ExtractGifStaticFrameAsync(gif, cached);
+            Directory.CreateDirectory(GifThumbCacheDir);
+            await ExtractGifStaticFrameAsync(gif, cached);
+            if (File.Exists(cached))
+                foreach (var old in Directory.GetFiles(GifThumbCacheDir, id + "_*.jpg"))
+                    if (old != cached) try { File.Delete(old); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
-        if (preview != null) return (preview, gif);
         return File.Exists(cached) ? (cached, gif) : (gif, null);
     }
 
@@ -144,13 +147,20 @@ internal static class WallpaperEngineScraper
 
     internal static async Task ExtractGifStaticFrameAsync(string gifPath, string outputPath)
     {
+        // ".tmp" says "in progress" to Settings' cache clear, and nothing to ffmpeg, which picks a format by the name: it is told
         string tmp = outputPath + ".tmp";
-        try
+        string[][] picks =
+        [
+            // the first frame that is neither black nor white (YAVG between 30 and 225), else frame 1, else frame 0
+            ["-vf", "signalstats,metadata=select:key=lavfi.signalstats.YAVG:value=30:function=greater,metadata=select:key=lavfi.signalstats.YAVG:value=225:function=less"],
+            ["-vf", "select=eq(n\\,1)"],
+            [],
+        ];
+        foreach (var pick in picks)
         {
-            // First non-black/white frame (YAVG between 30 and 225)
             try
             {
-                await RunFfmpeg("-i", gifPath, "-vf", "signalstats,metadata=select:key=lavfi.signalstats.YAVG:value=30:function=greater,metadata=select:key=lavfi.signalstats.YAVG:value=225:function=less", "-frames:v", "1", tmp, "-y");
+                await RunFfmpeg(["-i", gifPath, .. pick, "-frames:v", "1", "-f", "image2", "-update", "1", tmp, "-y"]);
                 if (File.Exists(tmp) && new FileInfo(tmp).Length > 0)
                 {
                     File.Move(tmp, outputPath, overwrite: true);
@@ -158,33 +168,10 @@ internal static class WallpaperEngineScraper
                 }
             }
             catch (Exception e) when (e is not OperationCanceledException) { }
-
-            // Fallback: frame 1
-            if (File.Exists(tmp)) File.Delete(tmp);
-            try
+            finally
             {
-                await RunFfmpeg("-i", gifPath, "-vf", "select=eq(n\\,1)", "-frames:v", "1", tmp, "-y");
-                if (File.Exists(tmp) && new FileInfo(tmp).Length > 0)
-                {
-                    File.Move(tmp, outputPath, overwrite: true);
-                    return;
-                }
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
             }
-            catch (Exception e) when (e is not OperationCanceledException) { }
-
-            // Fallback: frame 0
-            if (File.Exists(tmp)) File.Delete(tmp);
-            try
-            {
-                await RunFfmpeg("-i", gifPath, "-frames:v", "1", tmp, "-y");
-                if (File.Exists(tmp) && new FileInfo(tmp).Length > 0)
-                    File.Move(tmp, outputPath, overwrite: true);
-            }
-            catch (Exception e) when (e is not OperationCanceledException) { }
-        }
-        finally
-        {
-            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
         }
     }
 

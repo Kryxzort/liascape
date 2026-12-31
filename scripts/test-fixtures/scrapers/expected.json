@@ -1394,9 +1394,14 @@
       "workshopId": "1014"
     }
   },
-  "local gif cache": [
-    "1002.jpg"
-  ],
+  "local gif cache": [],
+  "local gif still": {
+    "cached": 1,
+    "jpeg": true,
+    "newAddress": true,
+    "plays": true,
+    "replaced": true
+  },
   "local missing folder": [],
   "local search \u0027RAIN\u0027 page 2": [
     {
