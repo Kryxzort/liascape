@@ -149,6 +149,25 @@ fn logical_dims(reported: Option<(i32, i32)>, px: (u32, u32), scale: i32) -> (u3
     }
 }
 
+/// A window target's buffer: its size in pixels, and the buffer scale its surface was given for it.
+type Buffer = ((u32, u32), u32);
+
+/// The buffer a surface configured at `logical` needs on an output of `scale`, unless its window target
+/// is that already (`has`) or couldn't be made so (`failed`). The scale counts by itself: a 4K output
+/// going from scale 1 to 2 keeps its pixels, and at the old scale the compositor would show a quarter
+/// of the picture (from 2 to 1: the picture in a quarter of the screen).
+fn buffer_due(
+    logical: (u32, u32),
+    scale: i32,
+    has: Option<Buffer>,
+    failed: Option<Buffer>,
+) -> Option<Buffer> {
+    let scale = scale.max(1) as u32;
+    let due = ((logical.0 * scale, logical.1 * scale), scale);
+    let drawable = due.0.0 > 0 && due.0.1 > 0;
+    (drawable && has != Some(due) && failed != Some(due)).then_some(due)
+}
+
 /// `out:<c>.layer` → the layer-shell layer.
 pub fn layer_from_str(s: &str) -> Option<Layer> {
     match s {
@@ -266,6 +285,8 @@ struct Gl {
     fbo: Fbo,
     /// Buffer size in pixels.
     size: (u32, u32),
+    /// The surface's buffer scale.
+    scale: u32,
 }
 
 /// A surface on its way out (output removed, or the compositor closed it): freed in
@@ -297,9 +318,9 @@ struct WlOut {
     fail_streak: u32,
     failures: u64,
     retry_at: Option<Instant>,
-    /// The buffer size a window target last failed to build at (not retried until the
-    /// size changes — no error storm).
-    gl_failed: Option<(u32, u32)>,
+    /// The buffer a window target last failed to build at (not retried until another is
+    /// due — no error storm).
+    gl_failed: Option<Buffer>,
     /// Wants a fresh frame (reported once via `take_redraws`).
     redraw: bool,
     buttons: u32,
@@ -815,21 +836,16 @@ impl OutputBackend for Wayland {
                 );
             }
         }
-        // 3. Window targets for configured surfaces; resize on a new size.
+        // 3. Window targets for configured surfaces; resize on a new size or scale.
         let compositor = st.compositor.clone();
         for o in &mut st.outs {
             let (Some((lw, lh)), Some(surface)) = (o.configured, o.surface.as_ref()) else {
                 continue;
             };
-            let scale = o.scale.max(1) as u32;
-            let size = (lw * scale, lh * scale);
-            if size.0 == 0
-                || size.1 == 0
-                || o.gl.as_ref().is_some_and(|g| g.size == size)
-                || o.gl_failed == Some(size)
-            {
+            let has = o.gl.as_ref().map(|g| (g.size, g.scale));
+            let Some((size, scale)) = buffer_due((lw, lh), o.scale, has, o.gl_failed) else {
                 continue;
-            }
+            };
             let ws = surface.wl_surface();
             ws.set_buffer_scale(scale as i32);
             if let Ok(region) = Region::new(&compositor) {
@@ -850,7 +866,7 @@ impl OutputBackend for Wayland {
                             }
                             gl.tex = gfx.tex(size.0, size.1);
                             gl.fbo = gfx.fbo(&gl.tex);
-                            gl.size = size;
+                            (gl.size, gl.scale) = (size, scale);
                             Ok(gl)
                         }
                         Err(e) => {
@@ -871,6 +887,7 @@ impl OutputBackend for Wayland {
                             tex,
                             fbo,
                             size,
+                            scale,
                         })
                     }),
             };
@@ -895,7 +912,7 @@ impl OutputBackend for Wayland {
                     }
                 }
                 Err(e) => {
-                    o.gl_failed = Some(size);
+                    o.gl_failed = Some((size, scale));
                     log::event(
                         "wl",
                         Level::Error,
@@ -1581,6 +1598,22 @@ mod tests {
         assert_eq!(logical_dims(Some((960, 1707)), (1440, 2560), 2), (960, 1707));
         assert_eq!(logical_dims(None, (3840, 2160), 2), (1920, 1080));
         assert_eq!(logical_dims(Some((0, 0)), (1920, 1080), 1), (1920, 1080));
+    }
+
+    /// A new scale is a new buffer even where the pixels stay (4K, 1 ↔ 2): the surface's buffer
+    /// scale goes with it.
+    #[test]
+    fn a_new_scale_is_a_new_buffer() {
+        let uhd = (3840, 2160);
+        assert_eq!(buffer_due(uhd, 1, None, None), Some((uhd, 1)), "the first");
+        assert_eq!(buffer_due(uhd, 1, Some((uhd, 1)), None), None, "nothing new");
+        assert_eq!(buffer_due((1920, 1080), 2, Some((uhd, 1)), None), Some((uhd, 2)), "1 to 2");
+        assert_eq!(buffer_due(uhd, 1, Some((uhd, 2)), None), Some((uhd, 1)), "2 to 1");
+        assert_eq!(buffer_due((2560, 1440), 1, Some((uhd, 1)), None), Some(((2560, 1440), 1)));
+        // a failed one waits for another
+        assert_eq!(buffer_due(uhd, 1, None, Some((uhd, 1))), None);
+        assert_eq!(buffer_due((1920, 1080), 2, None, Some((uhd, 1))), Some((uhd, 2)));
+        assert_eq!(buffer_due((0, 1080), 1, None, None), None, "no size yet");
     }
 
     #[test]

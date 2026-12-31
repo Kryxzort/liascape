@@ -5,7 +5,7 @@
 # player has no surface there; back in use, the screen shows what its group shows. Around it: a video shared with the
 # other screen (it keeps its frames, position and gain), many toggles at once and in a row, a held mouse button, a
 # layer set meanwhile, off in a transition, while paused and while a scene loads, unplugged and replugged, the last
-# screen in use, a crash restore.
+# screen in use, a crash restore. And a screen in use that gets another scale.
 # Hermetic: a temp HOME / XDG dirs, its own Sway (WLR_BACKENDS=headless) and player socket, no audio (`--ao null`), the
 # fake VRAM probe, synthetic scenes (no LWE, no assets). Never the desktop's compositor or player. Takes the test lock.
 #
@@ -300,6 +300,15 @@ swaymsg output $A disable >/dev/null
 sees "$A unplugged: $B comes into use with its video" $B green
 check "the same source, as loud" "$(source_is)" "$WAS"
 swaymsg output $A enable >/dev/null; wait_for "has $A 1" || bad "$A never came back"
+
+echo "== another scale"
+# 2 to 1 keeps the pixels: only the surface's buffer scale tells Sway to draw them over the whole screen
+use $B false; swaymsg output $B scale 2 >/dev/null; use $B true
+sees "$B at scale 2 shows the video" $B green
+swaymsg output $B scale 1 >/dev/null
+sees "back at scale 1 it covers the screen" $B green
+stays "and goes on to" $B green
+
 no_trouble "nothing went wrong on the way"
 
 echo "== a crash, restored with a screen out of use"

@@ -118,6 +118,8 @@ measurements: `docs/player/modules/gfx-egl.md`, `docs/player/modules/composition
   never `Instant`. Clear an output's `ScreenLatency` with its surface, size and refresh rate. Guards: units in
   `src/player/src/screen_latency.rs`, `scripts/test-present-latency.sh`.
 - Back off failed presents (`present_backoff`) and log `output.present_failed` rate-limited.
+- A new scale is a new buffer even with the same pixels (4K, 1 ↔ 2): the surface's `set_buffer_scale` goes with it
+  (`buffer_due`). Guards: unit `a_new_scale_is_a_new_buffer`, `scripts/test-screen-unused.sh` § another scale.
 - On resize make the window's context current before re-creating the FBO; on failure keep the old targets.
 - Use swap interval 0 on every window — interval 1 blocks the single loop thread and drags other outputs down.
 - Terminate `eglCreatePlatformWindowSurface`'s attrib list with `ATTRIB_NONE`; an empty slice is
