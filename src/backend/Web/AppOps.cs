@@ -45,16 +45,17 @@ public static class AppOps
     // `paths` are already in the desired order (the UI sends the current playlist bar order).
     // `persistPaths` = what to save as the current playlist state when it differs from what plays (a trash playing on
     // from the session's own survivors keeps the playlist bar's).
+    // `name`: the playlist the list is saved as; absent, the bar keeps the name it has.
     // `target`: "all" (every screen follows All again: the most recent action wins) or a screen's id (its own playlist,
     // `prog:<id>`, its own bar `playlist_state.<id>.json`; the others play on). Guard: adapter IT § "screens: a playlist per screen"
     public static string PlayPlaylist(List<string> paths, PlaylistSettings ps, List<string>? persistPaths = null,
-        int? playFrom = null, string target = "all", string? listOf = null)
+        int? playFrom = null, string target = "all", string? listOf = null, string? name = null)
     {
         if (paths.Count == 0) return "Playlist is empty";
         // only scenes, and the target plays none (its screen's scenes off; All while a follower has them off): why
         // Guard: adapter IT § "screens: per-screen settings live"
         if (paths.All(PlayerHelper.IsScenePath) && ScreenOps.PlayRefusal(target, paths[0]) is string noScenes) return noScenes;
-        if (target != "all") return PlayOnScreen(target, paths, ps, persistPaths, playFrom, listOf);
+        if (target != "all") return PlayOnScreen(target, paths, ps, persistPaths, playFrom, listOf, name);
         // a playlist of presets that can't play (their base gone) plays nothing: say why rather than leave the screen as
         // it was with no word. Guard: scripts/test-liascape-player-adapter.sh § presets
         // (a Workshop download Steam left empty too: test-item-actions.sh § incomplete)
@@ -66,7 +67,7 @@ public static class AppOps
         // player's next restart (PlayerProgram.AsSaved). Guard: player-selftest RestartedSettingsAssertions
         void Persist()
         {
-            try { SaveSent("all", was => new CustomPlaylist { VideoPaths = persistPaths ?? paths, Settings = ps, Name = was?.Name ?? "" }); }
+            try { SaveSent("all", was => new CustomPlaylist { VideoPaths = persistPaths ?? paths, Settings = ps, Name = name ?? was?.Name ?? "" }); }
             catch { }
         }
         // Before the player has the program: one it holds while a single wallpaper is the saved session was replaced by it
@@ -81,14 +82,13 @@ public static class AppOps
         // playlist starts again" (§ Playlist start: Start over / Resume), its identity = the bar's saved name
         bool adv = EffAdvance(s, ps);
         if (!adv && interval == 0 && paths.Count > 1) return "Set an interval greater than 0 to use timed playlists";
-        var bar = PlaylistService.LoadCurrentState();
         // nothing in it can play (scenes off and every item a scene, …): refused with why, what plays is left alone and the
         // session isn't saved. Guard: scripts/test-liascape-player-adapter.sh § "a playlist with nothing playable"
         // every screen follows All again (their own programs end) once it is known to load, before it loads; what each allows
         // counts from the load on, a scene skipped from the first item. Guard: adapter IT § "screens: what plays across
         // replugs, restarts and screens out of use" ("a Play of [scene, a] on All")
         if (PlayerHelper.LoadProgram(paths, s, ps, shuffle, interval, adv, from: playFrom != null ? "index" : null, index: playFrom ?? 0,
-                key: LiascapePlayerProgram.KeyOf(bar?.Name), beforeLoad: () => { Persist(); SaveSession(); ScreenOps.RejoinAll(); },
+                key: LiascapePlayerProgram.KeyOf(name ?? PlaylistService.LoadCurrentState()?.Name), beforeLoad: () => { Persist(); SaveSession(); ScreenOps.RejoinAll(); },
                 screens: ScreenOps.AfterRejoin(ScreensService.Load())) == null)
             return PlayerHelper.NoPlayableInPlaylist;
         return "";
@@ -99,7 +99,7 @@ public static class AppOps
     // `listOf`: whose bar the list was taken from: "all" for a screen following All, which was shown All's. Its own copy goes on
     // under that bar's name; any other list keeps the name its own bar has, given one just before or not.
     // Guard: adapter IT § "screens: a saved playlist renamed and deleted"
-    private static string PlayOnScreen(string id, List<string> paths, PlaylistSettings ps, List<string>? persistPaths, int? playFrom, string? listOf)
+    private static string PlayOnScreen(string id, List<string> paths, PlaylistSettings ps, List<string>? persistPaths, int? playFrom, string? listOf, string? name)
     {
         if (ScreenOps.OwnRefusal(id) is string refused) return refused;
         if (paths.All(p => PlayerHelper.UnplayableReason(p) != null)) return PlayerHelper.UnplayableReason(paths[0])!;
@@ -108,7 +108,7 @@ public static class AppOps
         int interval = EffInterval(s, ps);
         bool adv = EffAdvance(s, ps);
         if (!adv && interval == 0 && paths.Count > 1) return "Set an interval greater than 0 to use timed playlists";
-        string name = PlaylistService.LoadState(listOf == "all" ? "all" : id)?.Name ?? "";
+        name ??= PlaylistService.LoadState(listOf == "all" ? "all" : id)?.Name ?? "";
         void MakeOwn()
         {
             SaveSent(id, _ => new CustomPlaylist { VideoPaths = persistPaths ?? paths, Settings = ps, Name = name }); // as Persist above
@@ -129,7 +129,7 @@ public static class AppOps
     }
 
     // Clicked path plays first, the rest follow (shuffled if shuffle).
-    public static string PlayFrom(List<string> paths, int startIndex, PlaylistSettings ps, string target = "all", string? listOf = null)
+    public static string PlayFrom(List<string> paths, int startIndex, PlaylistSettings ps, string target = "all", string? listOf = null, string? name = null)
     {
         if (paths.Count == 0 || startIndex < 0 || startIndex >= paths.Count || string.IsNullOrEmpty(paths[startIndex])) return "bad index";
         // the clicked item is a preset that can't play: refused with its reason, as /apply is, never quietly the item
@@ -138,7 +138,7 @@ public static class AppOps
         if (ScreenOps.PlayRefusal(target, paths[startIndex]) is string noScene) return noScene;
         // the program plays from that item (`from: index` — an explicit play-from beats the start setting) in the
         // playlist's own order; the player shuffles the rest of a shuffled cycle
-        return PlayPlaylist(paths, ps, playFrom: startIndex, target: target, listOf: listOf);
+        return PlayPlaylist(paths, ps, playFrom: startIndex, target: target, listOf: listOf, name: name);
     }
 
     // animated preview in an acquired workshop folder (preview.gif/webp), if any
@@ -526,36 +526,23 @@ public static class AppOps
         p = WithoutTrashed(p); // a rotation would try the deleted ones too. Guard: scripts/test-item-actions.sh § the bar
         int at = from == null ? -1 : p.VideoPaths.IndexOf(from);
         if (from != null && at < 0) return $"\"{System.IO.Path.GetFileName(from.TrimEnd('/'))}\" isn't in the playlist \"{name}\" any more.";
-        // what PlayPlaylist refuses, asked first: putting it in the bar also changes a rotation that runs.
-        // Guard: scripts/test-tray.sh § play-named
-        if (p.VideoPaths.Count == 0) return "Playlist is empty";
-        if (p.VideoPaths.All(x => PlayerHelper.UnplayableReason(x) != null)) return PlayerHelper.UnplayableReason(p.VideoPaths[0]);
-        // …and the card it plays from: PlayFrom refuses one that can't play, as /apply does (never quietly the next item), but
-        // only after the bar was saved, which restarts a running rotation's history. Guard: scripts/test-switcher.sh § pick
-        // "a refused card leaves a running rotation alone"
-        if (at >= 0 && PlayerHelper.UnplayableReason(from!) is string cardWhy) return cardWhy;
-        if (at >= 0 && ScreenOps.PlayRefusal(target, from!) is string noScene) return noScene;
-        if (PlayerStatus.MissingReason() is string missing) return missing;
-        var s = SettingsService.Load();
-        if (!EffAdvance(s, p.Settings) && EffInterval(s, p.Settings) == 0 && p.VideoPaths.Count > 1)
-            return "Set an interval greater than 0 to use timed playlists";
         p.Name = name;
         if (PlayInBar(p, at, target) is { } why) return why;
         KeepPlaces(target, saved);
         return null;
     }
 
-    // `p` into `target`'s playlist bar and played there, from item `at` (-1: its own start). null = it plays.
+    // `p` into `target`'s playlist bar and played there, from item `at` (-1: its own start). null = it plays. The Play saves the bar
+    // and the session, once nothing refuses it: a refused one leaves both, and a rotation that runs, as they are.
+    // Guard: scripts/test-saved-playlists.sh § session kept; scripts/test-tray.sh § play-named; scripts/test-switcher.sh § pick "a refused
+    // card leaves a running rotation alone"
     public static string? PlayInBar(CustomPlaylist p, int at, string target)
     {
-        var prev = PlaylistService.LoadState(target);
-        SavePlaylistState(p, target);
+        var why = at >= 0 ? PlayFrom(p.VideoPaths, at, p.Settings, target, name: p.Name ?? "")
+            : PlayPlaylist(p.VideoPaths, p.Settings, target: target, name: p.Name ?? "");
+        if (why.Length > 0) return why;
         EventBus.Broadcast("playlist-changed", new Events.PlaylistChanged(null, target));
-        if ((at >= 0 ? PlayFrom(p.VideoPaths, at, p.Settings, target) : PlayPlaylist(p.VideoPaths, p.Settings, target: target)) is not { Length: > 0 } why) return null;
-        // the player refused it (nothing in it can play now): the bar, and a rotation that runs, get theirs back
-        SavePlaylistState(prev ?? new CustomPlaylist(), target);
-        EventBus.Broadcast("playlist-changed", new Events.PlaylistChanged(null, target));
-        return why;
+        return null;
     }
 
     // ---- a saved playlist's delete and rename (the Load playlist dialog) ----
@@ -864,7 +851,38 @@ public static class AppOps
             {
                 if (was != null) prog.BarEdited(was, now, wasKey); // nobody to take it now, or it doesn't arrive: kept for its return
                 if (takes) ApplyToProgram(prog, was, now);
+                SessionFollows(target);
             }
+    }
+
+    // A last session that is a playlist is this bar's: a restore replays it on the bar's order and settings and under its name, so
+    // an item taken out or deleted must not come back with it, nor one added be missing. An emptied bar leaves it, as it does the
+    // rotation. Guard: scripts/test-saved-playlists.sh § session
+    // The bar is read as the session is written, under the session's lock: a Play saves its bar first and then its session, so
+    // this sees the Play's bar or is written over by it. Guard: the same script's § session kept
+    private static void SessionFollows(string target)
+    {
+        HoldForTest();
+        List<string> paths = [];
+        bool Stale(LastSession? s) => s is { Playlist: true } && (paths = PlaylistService.LoadState(target)?.VideoPaths ?? []).Count > 0
+            && !s.Paths.SequenceEqual(paths);
+        if (target == "all")
+        {
+            if (Stale(SettingsService.Load().LastSession))
+                SettingsService.Update(s => { if (Stale(s.LastSession)) s.LastSession = new LastSession { Paths = paths, Playlist = true }; });
+        }
+        else if (ScreensService.Load().Screens.Any(s => s.Id == target && Stale(s.Session)))
+            ScreensService.Update(f => { if (f.Screens.FirstOrDefault(s => s.Id == target) is { } s && Stale(s.Session)) s.Session = new LastSession { Paths = paths, Playlist = true }; });
+    }
+
+    // tests only: while the file `LIASCAPE_TEST_SESSION_HOLD` names exists (20 s at most), an edit waits here, its bar saved and
+    // its session not, with `<file>.in` there as long as it does: a Play can come between the two on purpose
+    private static void HoldForTest()
+    {
+        if (Environment.GetEnvironmentVariable("LIASCAPE_TEST_SESSION_HOLD") is not { Length: > 0 } hold || !File.Exists(hold)) return;
+        File.WriteAllText(hold + ".in", "");
+        for (int i = 0; i < 1000 && File.Exists(hold); i++) Thread.Sleep(20);
+        File.Delete(hold + ".in");
     }
 
     // A settings save to every running rotation, All's and each screen's own: what it changes for each, by that one's own bar.

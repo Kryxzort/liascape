@@ -18,6 +18,8 @@
 #            deleted since answers why (409) and leaves the bar as it was
 #  restore:  a restore names the playlist the bar was saved as (the bar's name, above); after a backend restart the
 #            renamed playlist and the bar's name are still there
+#  session:  the playlist last played (settings.json LastSession, a screen's Session) holds what its bar holds after an edit:
+#            what a restore replays
 #  moves:    each rename, delete and Undo of one is logged for the player (playlist-moves.json: the resume point's key, old →
 #            new, a rising seq), here with none running; a refused or empty rename logs nothing, and the log outlives the
 #            backend; one move per rename, whatever the number of screens on the playlist (the player keeps a point for each
@@ -42,6 +44,8 @@
 #            the tray and the resume point as after an Undo; its name saved again refuses it with both as they are; several of
 #            one name; the Undo steps and the list agree, over two processes too; with a wallpaper in one request; one that can't
 #            be read is listed with why and hides no other; a name that isn't a deleted playlist's folder → 400
+#  kept:     the session a Play left stays: an edit of the bar made before it and still being saved (LIASCAPE_TEST_SESSION_HOLD)
+#            doesn't put its own list there, and a saved playlist that is refused writes neither the session nor the bar
 # Runs in its own network namespace (`unshare -rnm` + `scripts/test-netns.sh`), a temp HOME + XDG dirs and a private backend
 # whose player is an `exit 1` stub, or § missed's stand-in (nothing plays: the rotation's side is the UI matrix's plDelete / plRename cells, and per
 # screen test-liascape-player-adapter.sh § "screens: a saved playlist renamed and deleted").
@@ -277,6 +281,31 @@ post /playlist/rename '{"name":"Epsilon","newName":"Theta"}' >/dev/null
 stopbe; startbe
 check "after a restart the renamed playlist is listed and the bar is saved as it" "$(names) $(barname)" '["Delta","Delta (2)","Theta"] Theta'
 check "…and the tray says so" "$(trayname)" "Theta"
+
+echo "== session"
+stopbe
+SETS0=$(cat "$C/settings.json") SCR0=$(cat "$C/screens.json") BAR0=$(cat "$C/playlist_state.json") BARS1=$(cat "$C/playlist_state.s1.json")
+sess() { jq -c '.LastSession | [.Playlist, .Paths]' "$C/settings.json"; }
+sess1() { jq -c '.Screens[] | select(.Id == "s1") | .Session | [.Playlist, .Paths]' "$C/screens.json"; }
+played() { jq "$1 = {Playlist: $2, Paths: [\"$A\", \"$B\"]}" "$3" > "$T/j" && cp "$T/j" "$3"; }   # as a Play leaves it
+played .LastSession true "$C/settings.json"; played '(.Screens[] | select(.Id == "s1") | .Session)' true "$C/screens.json"
+startbe
+post /playlist/state "{\"videoPaths\":[\"$B\",\"$A\"],\"name\":\"\"}" >/dev/null
+check "the playlist last played follows a reorder of its bar" "$(sess)" "[true,[\"$B\",\"$A\"]]"
+post /playlist/state "{\"videoPaths\":[\"$B\"],\"name\":\"\"}" >/dev/null
+check "…and an item taken out of it: a restore doesn't bring it back" "$(sess)" "[true,[\"$B\"]]"
+check "…a screen's own is left alone" "$(sess1)" "[true,[\"$A\",\"$B\"]]"
+setbar s1 "[\"$A\"]" 61 ""
+check "a screen's own playlist follows its own bar" "$(sess1) $(sess)" "[true,[\"$A\"]] [true,[\"$B\"]]"
+post /playlist/state '{"videoPaths":[],"name":""}' >/dev/null
+check "an emptied bar leaves it" "$(sess)" "[true,[\"$B\"]]"
+stopbe; played .LastSession false "$C/settings.json"; startbe
+post /playlist/state "{\"videoPaths\":[\"$A\"],\"name\":\"\"}" >/dev/null
+check "a single wallpaper's session is no playlist's: a bar edit leaves it" "$(sess)" "[false,[\"$A\",\"$B\"]]"
+stopbe
+printf '%s\n' "$SETS0" > "$C/settings.json"; printf '%s\n' "$SCR0" > "$C/screens.json"
+printf '%s\n' "$BAR0" > "$C/playlist_state.json"; printf '%s\n' "$BARS1" > "$C/playlist_state.s1.json"
+startbe
 
 echo "== moves"
 # the moves logged since the $1th, a trashed playlist's own key shortened
@@ -726,6 +755,47 @@ for by in app restore key; do
   picked $by s1 "bar: a b | bar:s1: b c | " edit
   picked $by all "bar: b c | none | " pick play edit
   picked $by s1 "bar: a b | bar:s1: b c | " pick play edit
+done
+
+echo "== session kept"
+# Each on All and on a screen of its own: the session a Play left stays, whatever else saves its bar meanwhile
+sess_of() { if [ "$1" = all ]; then sess; else sess1; fi; }
+# last <all | s1> <path>...: the playlist last played there
+last() { local l; l=$(list "${@:2}"); if [ "$1" = all ]; then edit "$C/settings.json" ".LastSession = {Playlist: true, Paths: $l}" "$C/settings.json"
+  else edit "$C/screens.json" "(.Screens[] | select(.Id == \"$1\") | .Session) = {Playlist: true, Paths: $l}" "$C/screens.json"; fi; }
+barof() { [ "$1" = all ] && echo "$SB" || echo "$C/playlist_state.$1.json"; }
+export LIASCAPE_TEST_SESSION_HOLD=$T/sessionhold # while this file is there a bar's edit waits before it writes the session
+for on in all s1; do
+  fresh; last $on "$A" "$B"; cp "$SB" "$C/playlist_state.s1.json"; next_app
+  : > "$LIASCAPE_TEST_SESSION_HOLD"
+  bgpost e "/playlist/state?screen=$on" "{\"videoPaths\":$(list "$B" "$Cc")}"
+  for _ in $(seq 1 100); do [ -e "$LIASCAPE_TEST_SESSION_HOLD.in" ] && break; sleep 0.1; done
+  [ -e "$LIASCAPE_TEST_SESSION_HOLD.in" ] || bad "$on: the edit never got to the session, proved nothing"
+  post /playlist/play "{\"paths\":$(list "$A"),\"screen\":\"$on\"}" >/dev/null
+  check "a Play while an edit made before it is on its way to the session (set-up, $on)" "$(sess_of $on) $(answered e && echo early || echo waits)" "[true,[\"$A\"]] waits"
+  rm "$LIASCAPE_TEST_SESSION_HOLD"; wait "${BG[e]}"
+  check "…the edit then leaves the Play's list" "$(sess_of $on)" "[true,[\"$A\"]]"
+done
+unset LIASCAPE_TEST_SESSION_HOLD
+# a saved playlist nothing in which can play here (a scene, no Wallpaper Engine), into an emptied bar
+SC=$D/library/imported/sc; mkdir -p "$SC"; echo '{"type":"scene","file":"scene.json"}' > "$SC/project.json"; echo x > "$SC/scene.pkg"
+for on in all s1; do
+  fresh; save_none() { jq -nc '{VideoPaths: [], Name: ""}' > "$(barof $on)"; }
+  last $on "$A" "$B"; save_none; edit "$C/screens.json" ".Keybinds = \"picked\" | .Picked = \"$on\"" "$C/screens.json"; next_app
+  save Scenes "$(list "$SC")"
+  if [ $on = all ]; then route=/playlist/play-named body='{"name":"Scenes"}' SF=$C/settings.json; else route=/switcher/pick body="{\"path\":\"$SC\",\"playlist\":\"Scenes\"}" SF=$C/screens.json; fi
+  files() { stat -c %i "$(barof $on)" "$SF" | xargs; }   # a save is a new file
+  i0=$(files)
+  check "a playlist that can't play is refused, with why ($on)" "$(post $route "$body") $(jq -r '.error | test("can play")' "$T/body")" "409 true"
+  check "…the session is the one there was" "$(sess_of $on)" "[true,[\"$A\",\"$B\"]]"
+  check "…neither it nor the bar was written, even for a moment" "$(files)" "$i0"
+  # another process's change while the refused Play is on its way stays: an edit of the bar, a Play
+  hold "$(barof $on)"; bgpost r $route "$body"; soon answered r
+  edit "$(barof $on)" ".VideoPaths = [\"$B\"]" "$(barof $on)"; letgo; wait "${BG[r]}"
+  check "…an edit of the bar made meanwhile stays" "$(cat "$T/code.r") $(jq -c .VideoPaths "$(barof $on)")" "409 [\"$B\"]"
+  save_none; last $on "$A" "$B"; hold "$SF"; bgpost r $route "$body"; soon answered r
+  last $on "$B"; letgo; wait "${BG[r]}"
+  check "…and so does a Play" "$(cat "$T/code.r") $(sess_of $on)" "409 [true,[\"$B\"]]"
 done
 stopbe; player_gone
 echo "RESULT pass=$PASS fail=$FAIL"
