@@ -13,7 +13,7 @@ use sctk::reexports::protocols_wlr::screencopy::v1::client::{
 };
 use sctk::registry::{ProvidesRegistryState, RegistryState};
 use sctk::seat::keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers};
-use sctk::seat::pointer::{PointerEvent, PointerEventKind, PointerHandler};
+use sctk::seat::pointer::{AxisScroll, PointerEvent, PointerEventKind, PointerHandler};
 use sctk::seat::{Capability, SeatHandler, SeatState};
 use sctk::shell::WaylandSurface;
 use sctk::shell::wlr_layer::{LayerShellHandler, LayerSurface, LayerSurfaceConfigure};
@@ -322,25 +322,23 @@ impl PointerHandler for App {
                 PointerEventKind::Axis {
                     horizontal, vertical, ..
                 } => {
-                    let steps = if vertical.value120 != 0 {
-                        vertical.value120 as f64 / 120.0
-                    } else if vertical.discrete != 0 {
-                        vertical.discrete as f64
-                    } else if horizontal.value120 != 0 {
-                        horizontal.value120 as f64 / 120.0
-                    } else {
-                        horizontal.discrete as f64
-                    };
-                    let px = if vertical.absolute != 0.0 {
-                        vertical.absolute
-                    } else {
-                        horizontal.absolute
-                    };
-                    self.scroll(steps, px);
+                    let (notches, px) = main_axis(&vertical, &horizontal);
+                    self.scroll(notches, px);
                 }
             }
         }
     }
+}
+
+/// What one scroll event moves by, (wheel notches, px): the axis it mostly goes along. A finger's sideways swipe drifts a
+/// little up or down as well, and still counts as the swipe it is. Guard: tests::a_sideways_swipe_that_drifts_still_scrolls
+fn main_axis(vertical: &AxisScroll, horizontal: &AxisScroll) -> (f64, f64) {
+    let along = |a: &AxisScroll| {
+        let notches = if a.value120 != 0 { a.value120 as f64 / 120.0 } else { a.discrete as f64 };
+        (notches, a.absolute)
+    };
+    let (v, h) = (along(vertical), along(horizontal));
+    if (h.0.abs(), h.1.abs()) > (v.0.abs(), v.1.abs()) { h } else { v }
 }
 
 impl ShmHandler for App {
@@ -489,3 +487,27 @@ impl ProvidesRegistryState for App {
 
 sctk::delegate_registry!(App);
 sctk::delegate_dispatch2!(App);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn finger(px: f64) -> AxisScroll {
+        AxisScroll { absolute: px, ..Default::default() }
+    }
+
+    #[test]
+    fn a_sideways_swipe_that_drifts_still_scrolls() {
+        // a touchpad: 12 px to the right, half a px down with it
+        assert_eq!(main_axis(&finger(0.5), &finger(12.0)), (0.0, 12.0));
+        assert_eq!(main_axis(&finger(-0.5), &finger(-12.0)), (0.0, -12.0));
+        assert_eq!(main_axis(&finger(9.0), &finger(-2.0)), (0.0, 9.0), "mostly down");
+        // a wheel, and one tilted sideways
+        let notch = |v: i32| AxisScroll { absolute: 15.0, value120: v, ..Default::default() };
+        assert_eq!(main_axis(&notch(120), &AxisScroll::default()), (1.0, 15.0));
+        assert_eq!(main_axis(&AxisScroll::default(), &notch(60)), (0.5, 15.0));
+        // an older compositor's whole steps
+        let step = AxisScroll { discrete: 1, ..Default::default() };
+        assert_eq!(main_axis(&step, &AxisScroll::default()).0, 1.0);
+    }
+}
