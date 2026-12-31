@@ -380,12 +380,22 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       wallpaper or playlist beside All's); the unplug / replug and per-monitor scene frame rate cells are in.
 - [ ] (owner) Auto-mute "Only mute for media players": a player Paused while its sound still plays — unmute after the
       delay (today, pinned by `autoMute:mpris:statusFlip`) or stay muted until the sound stops? Change the cell with the answer.
-- [ ] The macro feature = the rules system: triggers → actions with exceptions, run inside the player (research in
-      `docs/superpowers/specs/2026-10-29-rules-recon.md`). "A game is running" is one of its first triggers, not a
-      separate setting: detection notes and the cases to compose with in
-      `docs/superpowers/plans/2026-10-29-game-running-signal-DRAFT.md`; what it does (pause, mute, stop) is the user's
-      rule, so no default to pick up front. Owner 2026-11-10: it should be general-purpose enough to build intricate
-      setups the built-in triggers/actions can't express (scripting for advanced users is the escape hatch).
+- [ ] The macro feature = the rules system: triggers → actions with exceptions, run inside the player. A design for it
+      and one of its first triggers, noticing by itself that a game is running (Steam, Proton without Steam, gamescope,
+      GameMode), are written but not in Liascape yet: both wait on the branch `game-detection` until
+      the rules are built, where the detection is off until a rule needs it, because it wakes the player while nothing
+      happens. Measured with it on instead of off: quiet 4.2 wakes/s instead of 0.2 and 0.07 ms of CPU a second instead
+      of 0.01, busy (four programs started a second) 9.1 instead of 1.7 and 1.0 ms/s instead of 0.08. The whole quiet
+      part is `blocking-1` and `blocking-2` at 2 a second each: idle threads of the `blocking` crate's pool, which zbus
+      uses. 1.7.0, the version locked in `src/player/Cargo.lock`, never ends an idle thread and wakes it every 500 ms;
+      the tray pins `=1.6.2` for that (`src/tray/Cargo.toml`), not yet tried in the player, whose scene worker reaches
+      zbus too (`media.rs`, what is playing: not measured). (owner) Read § 13 of the rules system's design on that
+      branch (among its specs, dated 2026-12-30): nine questions, each with the default that gets built on a plain "go". (owner) Detection was only tested on stand-ins: with it turned on, start and quit a real
+      Steam game, a Steam shortcut and a Proton game without Steam, and see each once. Research:
+      `docs/superpowers/specs/2026-10-29-rules-recon.md` and
+      `docs/superpowers/plans/2026-10-29-game-running-signal-DRAFT.md` (cases to compose with). Settled: general-purpose
+      enough for intricate setups the built-in triggers / actions can't express, scripting as the way out for advanced
+      users, and no default action for "a game is running" (it is the user's rule).
 
 ## liascape-player
 - [ ] The nightly player run can fail `tests/scene.rs::transport_meets_the_spike_budget` ("load: compositor update CPU
