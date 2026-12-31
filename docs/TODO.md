@@ -397,6 +397,14 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       users, and no default action for "a game is running" (it is the user's rule).
 
 ## liascape-player
+- [ ] For 0.1.0 if ordinary defaults show it too: auto-mute (on by default) may cost far more than it should while no other
+      app makes a sound. Seen once, in 20 s of a debug player on a private PipeWire with a paused stand-in media player that
+      has no stream, "Only mute for media players" on: the process woke 1001 times a second and used 47 ms of CPU a second,
+      `data-loop.0` 750 and 24.9 ms, `lia-bus` 99 and 3.4 ms, `lia-sysmon` 50 and 1.2 ms; a test wallpaper was drawn beside
+      it, so not all of it is auto-mute's. Measure at PipeWire's own defaults with auto-mute on and off: no other stream, a
+      paused media player whose stream is still open, one app playing, many streams at once (a VR streamer). For each: the
+      graph's quantum, wakes per thread, CPU, and whether our captures (`src/player/src/audio/sysmon.rs`) keep the graph
+      running or shorten its quantum with nothing playing. Only the test's set-up does it: delete this item.
 - [ ] The nightly player run can fail `tests/scene.rs::transport_meets_the_spike_budget` ("load: compositor update CPU
       5.94 %") while the test passes alone (33 s): its worker-CPU check says "MACHINE, NOT WORK" and skips for load when
       the per-frame work is within budget, but the compositor-update check beside it has no such branch, so a busy
