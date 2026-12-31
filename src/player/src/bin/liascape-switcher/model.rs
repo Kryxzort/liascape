@@ -264,7 +264,12 @@ impl Model {
         if n < 2 {
             return false;
         }
+        let strip = self.playlists[self.pl].list.get(self.strip_sel).copied();
         self.pl = (self.pl as i64 + d).rem_euclid(n) as usize;
+        // where the strip stands under the grid is a place in the old list: its card's in the new one, else the start
+        // (Guard: tests::the_strip_under_the_library_tab_follows_the_playlist)
+        let new = &self.playlists[self.pl];
+        self.strip_sel = strip.and_then(|c| new.list.iter().position(|&i| i == c)).unwrap_or(new.start);
         if self.view == View::Grid && self.tab == Tab::Library {
             let keep = self.picked_index();
             self.rebuild(keep, self.base_sel);
@@ -778,6 +783,35 @@ mod tests {
         assert_eq!(m.picked().unwrap().title, "t5");
         assert!(m.next_playlist(-1));
         assert_eq!((m.pl, m.picked().unwrap().title.as_str(), m.sel), (1, "t5", 2));
+    }
+
+    #[test]
+    fn the_strip_under_the_library_tab_follows_the_playlist() {
+        let lists: &[(Option<&str>, &[usize], usize)] = &[
+            (Some("Bar"), &[0, 1, 2, 3], 0),
+            (Some("Alpha"), &[4, 5, 6, 7], 1),
+            (Some("Beta"), &[7, 3, 6], 0),
+        ];
+        // the strip on Bar's t3, then the grid's Library tab on t8, which no playlist holds
+        let library = || {
+            let mut m = model_pl(9, 9, lists);
+            m.select(3);
+            m.open_grid();
+            m.next_tab();
+            m.select(8);
+            m
+        };
+        let back = |mut m: Model| {
+            m.close_grid();
+            (m.playlist_label(), m.picked().unwrap().title.clone())
+        };
+        assert_eq!(back(library()), ("Bar".into(), "t3".into()), "no switch: where it stood");
+        let mut m = library();
+        m.next_playlist(1);
+        assert_eq!(back(m), ("Alpha".into(), "t5".into()), "Alpha doesn't hold t3: its start");
+        let mut m = library();
+        m.next_playlist(-1);
+        assert_eq!(back(m), ("Beta".into(), "t3".into()), "Beta holds the strip's card");
     }
 
     #[test]

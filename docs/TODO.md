@@ -403,8 +403,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       - Its shortcut pressed while a pick is still starting does nothing: the faded-out switcher holds the lock until the
         CLI answers (up to seconds when no app runs) and takes the signal as a second close (`main.rs` `single_instance`,
         `app.rs` `close`). It should open again.
-      - In the grid's Library tab, Ctrl+Tab and then Esc on a card the new playlist doesn't hold: the strip stands at the
-        old playlist's place in the new one, not at its start (`model.rs` `strip_sel`).
 
 ## liascape-player
 - [ ] For 0.1.0 if ordinary defaults show it too: auto-mute (on by default) may cost far more than it should while no other
