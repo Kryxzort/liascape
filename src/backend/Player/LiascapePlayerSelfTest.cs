@@ -95,6 +95,7 @@ public static class LiascapePlayerSelfTest
             ReplacedRotationAssertions(fails);
             PlaylistMoveAssertions(fails);
             PauseToggleAssertions(fails);
+            AudioMonitorAssertions(fails);
             if (fails.Count == 0) QueueDepthAssertions(fails);
             if (fails.Count == 0) VramCapRaceAssertions(fails);
             if (fails.Count == 0) VramLearnAssertions(fails);
@@ -2380,6 +2381,61 @@ public static class LiascapePlayerSelfTest
             Liascape.Web.EventBus.Tap = null;
             LiascapePlayerClient.ResetShared();
             try { Directory.Delete(tmp, true); } catch { }
+        }
+    }
+
+    // ---- the backend's own auto-mute (AudioMonitor, for a player that can't hear other apps) over stand-in sound tools: `streams`
+    // is what `pactl list sink-inputs` says, a `pactl subscribe` leaves its pid in `subscribed` and ends when that is killed (the
+    // sound server going), every parec leaves a line in `heard` and hears a stream at full level ---------------------------------
+    private static void AudioMonitorAssertions(List<string> fails)
+    {
+        var dir = Directory.CreateTempSubdirectory("lsp-mon-").FullName;
+        var pathWas = Environment.GetEnvironmentVariable("PATH");
+        string At(string name) => Path.Combine(dir, name);
+        void Tool(string name, string body)
+        {
+            File.WriteAllText(At(name), $"#!/bin/sh\nd='{dir}'\n{body}\n");
+            File.SetUnixFileMode(At(name), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+        string[] Lines(string name) => File.Exists(At(name)) ? File.ReadAllLines(At(name)) : [];
+        bool Until(Func<bool> done, int ms)
+        {
+            for (var sw = Stopwatch.StartNew(); sw.ElapsedMilliseconds < ms; Thread.Sleep(20)) if (done()) return true;
+            return done();
+        }
+        // that many other apps play from now on (a watch that runs already isn't told)
+        void Playing(int n) => File.WriteAllText(At("streams"), string.Concat(Enumerable.Range(1, n).Select(i => $"Sink Input #{i}\n\tDriver: test\n")));
+        try
+        {
+            Tool("pactl", """
+                case "$1 $2" in
+                  "subscribe "*) echo $$ >> "$d/subscribed"; exec sleep 600 ;;
+                  "list sink-inputs") cat "$d/streams" ;;
+                esac
+                """);
+            Tool("parec", """
+                echo $$ >> "$d/heard"
+                while cat "$d/loud"; do sleep 0.02; done
+                """);
+            File.WriteAllBytes(At("loud"), Enumerable.Range(0, 160).SelectMany(_ => BitConverter.GetBytes(1f)).ToArray());
+            Environment.SetEnvironmentVariable("PATH", dir + ":" + pathWas);
+
+            // the sound server restarts: an app that plays on the new one still mutes
+            Playing(0);
+            AudioMonitor.Start(20, 20, -70);
+            if (!Until(() => Lines("subscribed").Length == 1, 5000)) fails.Add("auto-mute over a sound server restart: the first server was never watched, proved nothing");
+            else
+            {
+                Playing(1);
+                kill(int.Parse(Lines("subscribed")[0]), 15);
+                if (!Until(() => AudioMonitor.IsMuted, 8000)) fails.Add($"auto-mute over a sound server restart: an app on the new server never mutes (servers watched: {Lines("subscribed").Length}, want 2)");
+            }
+        }
+        finally
+        {
+            AudioMonitor.Stop();
+            Environment.SetEnvironmentVariable("PATH", pathWas);
+            try { Directory.Delete(dir, true); } catch { }
         }
     }
 

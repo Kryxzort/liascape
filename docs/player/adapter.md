@@ -171,14 +171,15 @@ capability on a client of its own (`AudioMonitor._probe`, `AutoSpawn = false`): 
 raced a restart's reapply, and its timeout on a player busy quitting opened the shared breaker.
 Capable → the monitor stops and settings go to the player; otherwise `AudioMonitor` runs while `serve` does.
 `toggle-mute` while auto-muted sends `automute.release`. `OwnStreamFilter` matches our streams from their first event
-(classify, then count: counting first muted our own switches).
+(classify, then count: counting first muted our own switches). After a restart of the
+sound server `WatchStreamsAsync` subscribes again.
 
 ## Debugging and tests
 
 Logs and queries: the skill `player-debug` (the adapter log repeats a line ≤ once per 10 s).
 `scripts/test-liascape-player-adapter.sh` runs the real backend over HTTP against a private headless player
-(`--clock real --ao null`), hermetic and offline; it aborts unless `/player-engine` says the player is `available`,
-every player it starts runs the backend's own binary path (so the upgrade check never replaces it under the script),
-and converging state is polled to a deadline. `LIASCAPE_IT_AUTOMUTE_ENGINE=audiomonitor` runs the auto-mute section
+(`--clock real --ao null`); it aborts unless `/player-engine` says the player is `available`,
+every player it starts runs the backend's own binary path (so the upgrade check never replaces it under the script).
+`LIASCAPE_IT_AUTOMUTE_ENGINE=audiomonitor` runs the auto-mute section
 on the old engine. `player-selftest`: pure tables, the queue behind a slow command, then a round trip against a
 private supervised player (the spawned process is the supervisor, so `hello.pid` differs from it).

@@ -136,16 +136,33 @@ public static class AudioMonitor
         public volatile bool Foreign;
     }
 
-    // Watches pactl subscribe and maintains one parec --monitor-stream per foreign (not-ours) stream.
+    // The sound server restarts (`pulseaudio -k`, an update, a crash) and `pactl subscribe` ends with it: watched again once
+    // it is back, tried at growing gaps while it isn't. Guard: player-selftest AudioMonitorAssertions
+    private const int RetryMinMs = 1000, RetryMaxMs = 10_000;
+    private static async Task WatchStreamsAsync(double thresholdDb, CancellationToken ct)
+    {
+        Interlocked.Exchange(ref _aboveThresholdCount, 0);
+        int waitMs = RetryMinMs;
+        while (!ct.IsCancellationRequested)
+        {
+            long since = Environment.TickCount64;
+            if (!await WatchServerAsync(thresholdDb, ct)) return;
+            if (Environment.TickCount64 - since > RetryMaxMs) waitMs = RetryMinMs; // it ran: a restart, not a missing server
+            await Task.Delay(waitMs, ct);
+            waitMs = Math.Min(waitMs * 2, RetryMaxMs);
+        }
+    }
+
+    // Watches pactl subscribe and maintains one parec --monitor-stream per foreign (not-ours) stream, until the sound server
+    // goes or `ct`. false: there is no pactl.
     // Classify-then-count: a stream's level never counts before `ClassifyAsync` says it isn't ours, and a stream
     // classified ours is remembered until its `remove` — its later `change` events (uncork, relink, a volume or
     // property change) never open another window. Counting a new stream at once and checking it later (or re-adding
     // an already-checked own stream on `change`) lets each switch's incoming source (liascape-player's mpv
     // `liascape-player` / scene worker `liascape-player-scene.<id>` stream, ramping in at −62 dB > the −70 dB
     // threshold) auto-mute the wallpaper for a hitch — for the whole unmute delay when > 0.
-    private static async Task WatchStreamsAsync(double thresholdDb, CancellationToken ct)
+    private static async Task<bool> WatchServerAsync(double thresholdDb, CancellationToken ct)
     {
-        Interlocked.Exchange(ref _aboveThresholdCount, 0);
         var watches = new Dictionary<uint, StreamWatch>();
         var own = new HashSet<uint>();   // classified ours; forgotten at `remove` (a sink-input index can be reused)
         var gate = new object();
@@ -216,7 +233,7 @@ public static class AudioMonitor
         }
 
         var proc = Tool("pactl", "subscribe");
-        if (proc == null) return;
+        if (proc == null) return false;
 
         try
         {
@@ -241,6 +258,7 @@ public static class AudioMonitor
             try { proc.Kill(); } catch { }
             proc.Dispose();
         }
+        return true;
     }
 
     // true = foreign (counts), false = ours (never counts), null = not listed (yet).
