@@ -80,7 +80,9 @@ isn't `scene` (`LibMeta.BaseKind` saved → "Its base is a … wallpaper"), else
 The folder Steam delivered is imported as it is (`AppOps.DownloadAsync` `delivered`), never acquired again. A base it
 can't get leaves "Needs its base scene" and its `download-progress {error}`. A "Download & apply" of a preset waits for
 the base (`PresetDownloads.Pending`, the card's "Getting its base scene…"), then applies; one that still can't play
-answers `notApplied: <reason>`. A Subscribe of a preset Steam took subscribes its base too (`SubscribeBaseAsync`; a
+answers `notApplied: <reason>`. A plain download asked to play while it ran (`endRun` in `app/ui/src/store/index.ts`)
+waits the same way through `POST /library/preset-base`, which answers once that fetch is over or the preset is gone,
+then applies as any click does. A Subscribe of a preset Steam took subscribes its base too (`SubscribeBaseAsync`; a
 to-do entry handed to the client right after it through `SteamTodo.UseSteamAppAsync`); one subscribed on its page
 leaves the base to the page's prompt. A preset folder is whole once its `project.json` parses as one
 (`TryGetMediaPath`).

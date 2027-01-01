@@ -48,6 +48,11 @@
 //                    is applied, once; cancelled it isn't; failed, its Retry downloads and applies. Each ask says "Plays once
 //                    it's downloaded: X" in the notice, gone once cancelled or failed; a card downloading to be applied is
 //                    applied by its own request alone
+//   browse:dlThenApply:base  a preset double-clicked while it downloads and in the library before its base scene: its card is under
+//                    way until the base is there, then it is applied, once, a library read older than the base notwithstanding;
+//                    the base failed: the card says so with Retry; deleted or cancelled meanwhile: nothing plays, nothing is said
+//   browse:dlThenApply:baseRead  the library read while such a preset waits: first listed then, still without its base, it is
+//                    applied all the same; listed with its base already, a second double-click adds no second /apply
 //   browse:dlThenLink  a card downloading and its link imported from the Library: no request of its own, the card's Cancel ends
 //                    both; the link importing first and its card double-clicked: no /download, applied once it is in
 //   browse:redownload  a library item Steam left empty, downloaded again from its Browse sidebar: its card's Cancel stops the
@@ -238,7 +243,8 @@ async function sweep(q, pics) {
 // a page opened with `fakeBrowse`: the Workshop's list is six fake items a page, and the backend's answers to a page's own
 // download, subscribe, undo and list are what window.__b says ({dl, sub, undo, browse, more}: an error's words, "hold" = no
 // answer, null = let it through / succeed); every one asked is recorded in __b.calls. dl "wait": each download and link import
-// stays out until __b.go[page's id](answer, status) or its abort (__b.aborted), and an /apply is recorded, never sent on
+// stays out until __b.go[page's id](answer, status) or its abort (__b.aborted), and an /apply is recorded, never sent on;
+// __b.presets: paths the library lists as presets that need their base scene (not those in __b.based), whose wait for it is __b.go["base:" + path]
 const FAKE_BROWSE = `(() => {
   if (!new URLSearchParams(location.search).has("fakeBrowse")) return;
   const b = window.__b = { calls: [], dl: null, sub: null, undo: null, browse: null, more: null, own: new URLSearchParams(location.search).get("own"), empty: false,
@@ -253,11 +259,14 @@ const FAKE_BROWSE = `(() => {
   const say = (w, ok) => (w === "hold" ? new Promise(() => {}) : w ? res({ error: w }, 500) : res(ok));
   window.fetch = (u, o = {}) => {
     const p = String(u).replace(/^https?:\\/\\/[^/]+/, "").split("?")[0], m = (o.method || "GET").toUpperCase(), body = m === "POST" && o.body ? JSON.parse(o.body) : null;
+    if (m !== "POST" && p === "/library" && b.presets) return f(u, o).then(async (r) => { const j = await r.json(); return res([...j, ...b.presets.map((x) => ({ ...j[0], videoPath: x,
+      title: x.split("/").pop(), workshopId: x.split("fb-")[1], isScene: true, isPreset: true, presetReason: b.based?.includes(x) ? null : "Needs its base scene", subscribed: false }))]); });
     if (m !== "POST") return p === "/library" && b.own ? f(u, o).then(async (r) => { const j = await r.json(); j[0] = { ...j[0], workshopId: b.own, subscribed: false, ...(b.empty ? { downloadIncomplete: true } : {}) }; return res(j); }) : f(u, o);
     if (p === "/browse" && body.filter) { b.calls.push({ p, body }); return body.page > 1 ? say(b.more, page(body.page)) : say(b.browse, page(1)); }
     if (b.dl === "wait" && p === "/download") { b.calls.push({ p, body }); return wait(body.result.workshopId, o.signal); }
     if (b.dl === "wait" && p === "/library/import-link") { b.calls.push({ p, body }); return wait(body.url.split("?id=")[1], o.signal); }
     if (b.dl === "wait" && p === "/library/redownload") { b.calls.push({ p, body }); return wait("redownload", o.signal); }
+    if (b.dl === "wait" && p === "/library/preset-base") { b.calls.push({ p, body }); return b.presets ? wait("base:" + body.path, o.signal) : res({ inLibrary: true, reason: null }); }
     if (b.dl === "wait" && p === "/library/link") return res({ kind: "workshop", id: body.url, title: "fb-link", source: "Steam Workshop", media: "video", inLibrary: false });
     if (b.dl === "wait" && p === "/apply") { b.calls.push({ p, body }); return res({}); }
     if (p === "/download") { b.calls.push({ p, body }); return say(b.dl, {}); }
@@ -1222,6 +1231,85 @@ app.whenReady().then(async () => {
         await land(C); await waitFor(async () => !(await running(C)), 5000); await sleep(400);
         if ((await applied()).length !== 1) v.push(`${C}, applied by its own request, was applied again: ${J(await applied())}`);
       }
+      await loadLibrary();
+      return v;
+    });
+
+    await cell("browse:dlThenApply:base — a preset double-clicked while it downloads is applied once its base scene is there too", async () => {
+      const v = [], [A, B, C, D, E] = [0, 1, 2, 3, 4].map((n) => String(940010 + n)), at = (id) => `/nowhere/fb-${id}`;
+      await browsePage({ dl: "wait", presets: [] });
+      if (!(await waitFor(() => js(`return !!${cardOf(A)} && !!${cardOf(E)}`), 5000))) return ["the fake Workshop's cards never came — proved nothing"];
+      await downloadSel(A, B, C, D, E);
+      const waits = async (id) => (await bCalls("/library/preset-base")).filter((c) => c.body.path === at(id)).length;
+      // the preset in the library, its base still on its way
+      const landed = async (id) => {
+        await js(`window.__b.presets.push(${J(at(id))}); window.__b.go[${J(id)}]({ videoPath: ${J(at(id))}, title: "fb-${id}" }); return true`);
+        return await waitFor(async () => (await waits(id)) || (await failLook(id)).card || !(await running(id)), 5000);
+      };
+      const base = (id, answer) => js(`const go = window.__b.go[${J("base:" + at(id))}]; if (!go) return false; go(${J(answer)}); return true`);
+      const ended = async (id) => { if (!(await waitFor(async () => !(await running(id)), 5000))) v.push(`${id}: its card still shows a download`); await sleep(400); };
+      for (const id of [A, B, C, D]) await dbl(id);
+      await landed(A); await sleep(400);
+      let l = await failLook(A);
+      if (l.card) v.push(`its base on its way, its card says ${J(l.card)}`);
+      if (!(await running(A)) || (await waits(A)) !== 1) v.push(`its base on its way: under way ${await running(A)}, ${await waits(A)} waits (want one)`);
+      await dbl(A); await sleep(400); // the library has it by now: still the same ask
+      if ((await failLook(A)).card) v.push(`asked again while it waits, its card says ${J((await failLook(A)).card)}`);
+      if ((await applied()).length) v.push(`applied before its base was in: ${J(await applied())}`);
+      await base(A, { inLibrary: true, reason: null }); // (this page's library reads go on saying it needs its base)
+      await ended(A);
+      if (J(await applied()) !== J([{ path: at(A), screen: "all" }])) v.push(`its base in, it was applied as ${J(await applied())} (want once, on all)`);
+      if ((await failLook(A)).card) v.push(`applied, its card says ${J((await failLook(A)).card)}`);
+      // the base failed
+      await landed(B); await base(B, { inLibrary: true, reason: "Needs its base scene" }); await ended(B);
+      l = await failLook(B);
+      if (l.card !== "Can't play it: it needs its base scene" || !l.retry) v.push(`its base failed: its card says ${J(l)} (want why, with Retry)`);
+      // deleted meanwhile
+      await landed(C); await js(`window.__b.presets = window.__b.presets.filter((x) => x !== ${J(at(C))}); return true`);
+      await base(C, { inLibrary: false, reason: null }); await ended(C);
+      // cancelled meanwhile
+      await landed(D);
+      if (!(await cancelCard(D))) v.push("no Cancel on the card waiting for its base");
+      await ended(D);
+      if (!(await js(`return window.__b.aborted`)).includes("base:" + at(D))) v.push("Cancel left its wait going");
+      for (const [id, what] of [[C, "deleted"], [D, "cancelled"]]) if ((await failLook(id)).card) v.push(`${what} meanwhile, its card says ${J((await failLook(id)).card)}`);
+      if (await noticed()) v.push(`nothing left to play, the notice says ${J(await noticed())}`);
+      // never asked to play: it ends as it lands
+      await landed(E); await ended(E);
+      if (await waits(E)) v.push("a plain download waited for its base");
+      if ((await applied()).length !== 1) v.push(`applied in all: ${J(await applied())} (want the first alone)`);
+      if (await js(`return !!document.querySelector(".err-modal")`)) v.push("an error modal is up");
+      await loadLibrary();
+      return v;
+    });
+
+    await cell("browse:dlThenApply:baseRead — a preset waiting for its base is applied once, whatever a library read says of it meanwhile", async () => {
+      const v = [], [A, B, C, D] = [0, 1, 2, 3].map((n) => String(940010 + n)), at = (id) => `/nowhere/fb-${id}`;
+      await browsePage({ dl: "wait", presets: [], based: [] });
+      if (!(await waitFor(() => js(`return !!${cardOf(A)} && !!${cardOf(D)}`), 5000))) return ["the fake Workshop's cards never came — proved nothing"];
+      await downloadSel(A, B, C, D);
+      const waits = async (id) => (await bCalls("/library/preset-base")).some((c) => c.body.path === at(id));
+      const go = (id, answer) => js(`window.__b.go[${J(id)}](${J(answer)}); return true`);
+      const landed = (id) => go(id, { videoPath: at(id), title: `fb-${id}` });
+      const ended = (id) => waitFor(async () => !(await running(id)), 5000);
+      const reads = async (id) => { await landed(id); if (!(await ended(id))) throw new Error("the other download never ended, so no library read — proved nothing"); await sleep(200); };
+      const appliedOnce = async (id, when) => { await sleep(400); const n = (await applied()).filter((c) => c.path === at(id)); if (J(n) !== J([{ path: at(id), screen: "all" }])) v.push(`${when}: applied as ${J(n)} (want once, on all)`); };
+      // in the library, and the page's list hasn't got it: a read during the wait lists it, older than its base
+      await dbl(A); await landed(A);
+      if (!(await waitFor(() => waits(A), 5000))) return ["the first preset never waited for its base — proved nothing"];
+      await js(`window.__b.presets.push(${J(at(A))}); return true`); await reads(C);
+      await go("base:" + at(A), { inLibrary: true, reason: null }); await ended(A);
+      await appliedOnce(A, "first listed while it waited");
+      if ((await failLook(A)).card) v.push(`first listed while it waited, its card says ${J((await failLook(A)).card)}`);
+      // listed with its base before the wait's answer: one more ask joins it
+      await js(`window.__b.presets.push(${J(at(B))}); return true`);
+      await dbl(B); await landed(B);
+      if (!(await waitFor(() => waits(B), 5000))) return [...v, "the second preset never waited for its base — proved nothing"];
+      await js(`window.__b.based.push(${J(at(B))}); return true`); await reads(D);
+      await dbl(B); await sleep(400);
+      if ((await applied()).some((c) => c.path === at(B))) v.push("asked again before the wait was over, it was applied past it");
+      await go("base:" + at(B), { inLibrary: true, reason: null }); await ended(B);
+      await appliedOnce(B, "asked again while it waited");
       await loadLibrary();
       return v;
     });

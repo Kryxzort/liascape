@@ -9,6 +9,8 @@
 #     Browse's "Wallpaper Engine (Local)" brings its base from that folder the same way (a link), one whose base isn't
 #     there needs it, one whose base there is a web wallpaper says so when that folder's project.json names the id (never
 #     added); a scene base landing beats a saved non-scene kind; trashing a preset leaves its base alone.
+#     A preset in the library before its base: the page's wait for it (POST /library/preset-base) ends once the base is there,
+#     was given up or the preset is deleted, and holds up no apply, settings save or stop.
 #  2. layered properties (SceneProperties): a preset's sidebar lists its base's properties with the preset's values as
 #     their defaults (conditions read them too); the card's own tweaks go to the preset's index entry only (a tweak equal
 #     to the preset's value drops, Reset returns to it); the base's tweaks never reach the preset or the other way round;
@@ -298,6 +300,67 @@ mk_preset "$WE/910000334" '"900000034"' "Local preset, web base by name" '{"colo
 check "a preset whose base folder there is a web wallpaper named only by its folder → needs its base scene, no kind saved" \
   "$(weadd 910000334) $(sleep 1; pf "$LIB/local/910000334" '.presetReason') $(jq -c '.["910000334"].baseKind // null' "$LIB/local/index.json")" \
   '200 "Needs its base scene" null'
+
+stopbe
+echo "== 1. asked to play: a preset in the library before its base waits for it, holding up nothing else"
+# "Use the Steam app" with no client and no sign-in: each item's page is "opened" (a stub xdg-open) and the test is Steam,
+# putting the folders there; the base comes by Steam's own prompt, so the backend waits for its folder
+printf '#!/bin/sh\nprintf "%%s\\n" "$1" >> "%s/xdg-open.urls"\n' "$T" > "$T/bin/xdg-open"; chmod +x "$T/bin/xdg-open"
+OLDPATH=$PATH; export PATH=$T/bin:$PATH LIASCAPE_WORKSHOP_POLL_MS=200
+jq -nc '[1,2,3,4] | map({"91000034\(.)": {tags: ["Preset", "Scene"], title: "Waiting preset \(.)", children: ["90000004\(.)"]},
+  "90000004\(.)": {tags: ["Scene"], title: "Late base \(.)"}}) | add' > "$LIASCAPE_STEAM_CM_FIXTURE"
+jqset "$SETTINGS" '. + {WorkshopDownloadMode: "steamapp"}'
+startbe
+STSRC=$(api "$U/sources" | jq '[.[] | select(.supportsTagFilter)][0].index')
+pageof() { echo "https://steamcommunity.com/sharedfiles/filedetails/?id=$1"; }
+opened() { grep -q "/$1\$" "$T/xdg-open.urls" 2>/dev/null; }
+till() { local n=$1; shift; for _ in $(seq 1 $((n * 10))); do "$@" && return 0; sleep 0.1; done; return 1; }
+steamput() { rm -rf "$T/put-$1"; "$2" "$T/put-$1" "${@:3}"; mv "$T/put-$1" "$WE/$1"; } # a folder Steam delivered, whole at once
+# the preset 91000034$1 downloaded plainly, its base 90000004$1 not there yet
+land() {
+  curl -s -m 60 -o "$T/dl$1" -w '%{http_code}' -H "X-Liascape-Token: $TOKEN" -H 'Content-Type: application/json' -X POST "$U/download" \
+    -d "$(jq -nc --argjson s "$STSRC" --arg u "$(pageof "91000034$1")" --arg id "91000034$1" \
+      '{source: $s, result: {title: $id, thumbnailUrl: "", pageUrl: $u, isScene: true, workshopId: $id}, apply: false}')" > "$T/dlst$1" & local d=$!
+  till 20 opened "91000034$1" || bad "91000034$1: its page never opened ($(tail -3 "$LOG"))"
+  steamput "91000034$1" mk_preset "\"90000004$1\"" "Waiting preset $1" '{"color":"0 0 1"}' ""
+  wait $d
+  till 20 grep -q "90000004$1: a preset's base — waiting" "$LOG" || bad "90000004$1 isn't on its way"
+  check "preset $1 downloaded, its base on its way: needs its base scene" "$(cat "$T/dlst$1") $(jq -r .videoPath "$T/dl$1") $(pf "$LIB/local/91000034$1" .presetReason)" \
+    "200 $LIB/local/91000034$1 \"Needs its base scene\""
+}
+# its wait, as the page asks it, in the background: the answer in $T/wait$1. $2 = the item (default: the preset)
+ask() { curl -s -m 60 -H "X-Liascape-Token: $TOKEN" -H 'Content-Type: application/json' -X POST "$U/library/preset-base" -w ' %{http_code}' \
+  -d "$(jq -nc --arg p "${2:-$LIB/local/91000034$1}" --arg u "$(pageof "91000034$1")" '{path: $p, page: $u}')" > "$T/wait$1" & WP=$!; }
+waiting() { kill -0 "$WP" 2>/dev/null && echo waiting || echo "answered $(cat "$T/wait$1")"; }
+ms() { date +%s%3N; }
+land 1; ask 1
+t0=$(ms)
+st="$(api -o /dev/null -w '%{http_code}' -X POST "$U/settings" -d '{"volume":41}') $(api -o "$T/body" -w '%{http_code}' -X POST "$U/apply" -d "$(jq -nc --arg p "$LIB/local/91000034X" '{path: $p, screen: "no-such-screen"}')")"
+took=$(($(ms) - t0))
+sleep 0.5
+check "its base on its way: the wait goes on; a settings save and an apply meanwhile are answered (under 3 s)" "$(waiting 1) $st $([ $took -lt 3000 ] && echo soon || echo "$took ms")" "waiting 200 409 soon"
+steamput 900000041 mk_base "Late base 1"
+wait $WP
+check "…its base in: answered at once, it can play" "$(cat "$T/wait1") $(pf "$LIB/local/910000341" .presetReason)" '{"inLibrary":true,"reason":null} 200 null'
+ask 1; wait $WP; check "nothing on its way: answered as it is" "$(cat "$T/wait1")" '{"inLibrary":true,"reason":null} 200'
+ask 1 "$LIB/local/nothing-here"; wait $WP; check "…an item the library doesn't have: so" "$(cat "$T/wait1")" '{"inLibrary":false,"reason":null} 200'
+land 2; ask 2; sleep 0.5; w=$(waiting 2)
+st=$(api -o /dev/null -w '%{http_code}' -X POST "$U/library/trash" -d "$(jq -nc --argjson i "$(item "$LIB/local/910000342")" '{items: [$i]}')")
+wait $WP
+check "the preset deleted while it waits: the wait is over, its base still to come" "$w $st $(cat "$T/wait2") $([ -e "$LIB/local/900000042" ] && echo base)" 'waiting 200 {"inLibrary":false,"reason":null} 200 '
+land 3; ask 3; sleep 0.5; w=$(waiting 3)
+t0=$(ms); kill "$BP"; till 10 sh -c "! kill -0 $BP 2>/dev/null"; took=$(($(ms) - t0)); wait $WP
+check "the backend stopped while one waits: gone within 3 s" "$w $([ $took -lt 3000 ] && echo "in time" || echo "$took ms")" "waiting in time"
+stopbe
+# a base that never comes: the backend gives it up (LIASCAPE_WORKSHOP_WAIT_MS), and the wait ends then
+export LIASCAPE_WORKSHOP_WAIT_MS=6000
+startbe
+land 4; ask 4; w=$(waiting 4); wait $WP
+check "a base given up: the wait ends with why" "$w $(cat "$T/wait4") $(grep -c '900000044 wasn.t fetched' "$LOG")" 'waiting {"inLibrary":true,"reason":"Needs its base scene"} 200 1'
+stopbe
+unset LIASCAPE_WORKSHOP_WAIT_MS LIASCAPE_WORKSHOP_POLL_MS; export PATH=$OLDPATH; echo '{}' > "$LIASCAPE_STEAM_CM_FIXTURE"
+jqset "$SETTINGS" 'del(.WorkshopDownloadMode)'
+startbe
 
 echo "== 1. trash: a preset goes, its base stays"
 # the base's own fields (the background facts pass may add its frame size or size on disk meanwhile)

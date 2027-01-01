@@ -196,7 +196,9 @@ themselves. How the Steam side works (sessions, the one-off and preset-base rout
 - A preset brings its base scene by the route its download took (`WorkshopDownloader.Took`) and its action, never
   another (`Web/PresetDownloads.cs`): reuse a base already in the library, never fetch one whose Steam kind isn't
   `scene`, never acquire a folder Steam delivered again. A "Download & apply" of a preset waits for its base, then
-  applies; one that still can't play answers `notApplied: <reason>`, never a 500. Unsubscribing or deleting a preset
+  applies; one that still can't play answers `notApplied: <reason>`, never a 500. One asked to play while its plain
+  download ran waits the same way through `POST /library/preset-base` (it plays nothing and holds no lock; `/apply` itself
+  never waits). Guard: `test-presets.sh` § 1 asked to play. Unsubscribing or deleting a preset
   never touches its base. The routes: `docs/backend/steam-workshop.md` § A preset's base scene. Guard:
   `test-steam-signin.sh` § 2 (presets), § 3 k.
 - Redownload of an item Steam left empty (`src/backend/Web/RedownloadOps.cs`) takes the same order: under `steamapp` the client's `DownloadItem` at high priority (`SteamClientUgc.DownloadAsync`) mends Steam's folder in place; the sign-in never stands in (it can only subscribe, and the item is subscribed); then the item's page through the Steam to-do. The library's own copy comes again by the one-off's route (`AcquireOneOffAsync`, never a page) and its files replace the empty ones at the same path. Guard: `scripts/test-item-actions.sh` § incomplete.

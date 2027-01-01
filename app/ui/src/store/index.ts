@@ -533,10 +533,10 @@ let settingsSavePending = false;
 let resyncing: Promise<boolean> | null = null;
 let resyncAgain = false;
 // each page's running download, redownload or link import, one at a time: what its Cancel stops, the screen its own request
-// plays it on, the screens an apply was asked for since it started (last ask last) and what those asks were told, and how it
-// ended (in the library, why it failed, or null: cancelled or skipped)
+// plays it on, the screens an apply was asked for since it started (last ask last) and what those asks were told, the preset in
+// the library whose base scene it waits for (`baseIn`), and how it ended (in the library, why it failed, or null: cancelled or skipped)
 type DlEnd = { path: string; title: string } | { why: string } | null;
-interface DlRun { ctrl: AbortController; on?: string; applyTo: string[]; said?: string; ended: Promise<DlEnd>; end(e: DlEnd): void }
+interface DlRun { ctrl: AbortController; on?: string; applyTo: string[]; said?: string; baseOf?: string; ended: Promise<DlEnd>; end(e: DlEnd): void }
 const dlRuns: Record<string, DlRun> = {};
 const newRun = (): DlRun => {
   let end: DlRun["end"] = () => {};
@@ -556,15 +556,29 @@ function unsayApply(get: () => State, run: DlRun) {
   if (get().status === run.said) get().refreshPlayingStatus();
   if (get().notices.screens?.text === run.said) get().notify("screens", "");
 }
+// a preset asked to play meanwhile waits for its base scene too, as "Download and apply" does: under way on its card until then,
+// so its Cancel ends the wait. The backend's answer, not a library read, says it can play now: one may be older than the base,
+// one that first lists the preset too. False: deleted meanwhile. Guard: probe-libops browse:dlThenApply:base, browse:dlThenApply:baseRead
+async function baseIn(get: () => State, id: string, run: DlRun, path: string): Promise<boolean> {
+  const it = get().libraryItems.find((i) => i.videoPath === path);
+  if (!run.applyTo.length || (it && !it.presetReason)) return true;
+  run.baseOf = path;
+  try {
+    const r = await api.libraryPresetBase(path, id, run.ctrl.signal);
+    if (r.inLibrary) get().itemChangedByBackend(path, { presetReason: r.reason });
+    return !!r.inLibrary;
+  } catch { return true; } // cancelled: no apply is left; not answered: the apply says why it can't
+}
 // It is over: off its card first, so an ask from here on is one of its own; then the applies that waited for it
 async function endRun(get: () => State, set: (p: Partial<State>) => void, id: string, run: DlRun, e: DlEnd) {
+  run.end(e);
+  const path = e && "path" in e && await baseIn(get, id, run, e.path) ? e.path : null;
   delete dlRuns[id];
   const d = { ...get().downloads }; delete d[id];
   const st = { ...get().downloadStatus }; delete st[id];
   set({ downloads: d, downloadStatus: st });
-  run.end(e);
-  if (!e || !("path" in e)) { unsayApply(get, run); return; }
-  for (const on of run.applyTo) await get().applyItem(e.path, true, on);
+  if (path === null) { unsayApply(get, run); return; }
+  for (const on of run.applyTo) await get().applyItem(path, true, on);
 }
 
 // Reset-to-defaults for the playback/mpv fields.
@@ -1563,9 +1577,10 @@ export const useStore = create<State>((set, get) => ({
     // the status line says why (the card, Enter and the sidebar's picture alike). Guard: probe-sidebar lib:preset:needsBase,
     // lib:scenesBlocked
     const it = get().libraryItems.find((i) => i.videoPath === path);
-    // an empty download being fetched again plays once it is whole, as a Browse card under way does. Guard: probe-libops
-    // browse:redownload
-    const again = it?.downloadIncomplete && it.workshopId ? dlRuns[steamPageUrl(it.workshopId)] : undefined;
+    // an empty download being fetched again plays once it is whole, as a Browse card under way does, and a preset whose
+    // download waits for its base once that is in, a library read that has the base already or not. Guard: probe-libops
+    // browse:redownload, browse:dlThenApply:base, browse:dlThenApply:baseRead
+    const again = it?.downloadIncomplete && it.workshopId ? dlRuns[steamPageUrl(it.workshopId)] : Object.values(dlRuns).find((r) => r.baseOf === path);
     if (it && again) {
       applyAfter(get, again, on ?? get().selected, it.title);
       return;

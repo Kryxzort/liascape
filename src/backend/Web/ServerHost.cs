@@ -225,11 +225,7 @@ public static class ServerHost
             // mode and bounds; a cancelled request stops waiting, the fetch goes on). One that still can't play
             // downloaded fine: the item and the reason it isn't applied, never a "Download failed".
             // Guard: test-steam-signin.sh § 2 (presets) "download & apply"
-            if (PresetDownloads.Pending(item.VideoPath) is { } baseFetch)
-            {
-                EventBus.Broadcast("download-progress", new Events.DownloadProgress(result.PageUrl, 1.0, PresetDownloads.GettingBase));
-                await baseFetch.WaitAsync(ct);
-            }
+            await PresetDownloads.BaseFetchOverAsync(item.VideoPath, result.PageUrl, ct);
             IResult NotApplied(string why)
             {
                 var o = JsonSerializer.SerializeToNode(item, new JsonSerializerOptions(JsonSerializerDefaults.Web))!.AsObject();
@@ -818,6 +814,17 @@ public static class ServerHost
             try { return Results.Json(await RedownloadOps.RedownloadAsync(r.Path, ctx.RequestAborted)); }
             catch (RedownloadOps.Refused e) { return Results.Json(new { error = e.Message }, statusCode: 400); }
             catch (Exception e) when (e is InvalidOperationException or TimeoutException) { return Results.Json(new { error = e.Message }, statusCode: 409); }
+        });
+        // a preset asked to play while its plain download ran: answers once its base's fetch is over (at once when none runs)
+        // with whether the preset is still in the library and why it can't play, if it can't; nothing is played here. `Page`:
+        // its download card. 503 = the app stops. Guard: test-presets.sh § 1 asked to play
+        app.MapPost("/library/preset-base", async (PresetBaseReq r, HttpContext ctx) =>
+        {
+            using var over = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted, app.Lifetime.ApplicationStopping);
+            try { await PresetDownloads.BaseFetchOverAsync(r.Path, r.Page, over.Token); }
+            catch (OperationCanceledException) { return Results.StatusCode(503); }
+            bool there = LibraryStore.Locate(r.Path) != null && Path.Exists(r.Path);
+            return Results.Json(new PresetBaseAnswer(there, there ? Presets.StatusOf(r.Path).Reason : null));
         });
         // a scene's user properties (project.json general.properties): the editor's list, a set / reset (saved per
         // item in its index, then live on its source(s) under liascape-player), and the drag twin (live, nothing saved)
@@ -1494,11 +1501,14 @@ public static class ServerHost
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? NotApplied = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Already = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Title = null);
+    // POST /library/preset-base: `Reason` = why the preset can't play (LibraryItem.PresetReason), null = it can
+    [ApiShape] public sealed record PresetBaseAnswer(bool InLibrary, string? Reason);
 
     // ---- request DTOs --------------------------------------------------------------------
     [ApiShape] public record BrowseReq(int Source, int Page, string? Query, WorkshopFilter? Filter, WorkshopList? List = null, BrowseSort? Sort = null);
     [ApiShape] public record DetailReq(int Source, WallpaperResult Result);
     [ApiShape] public record PathReq(string Path);
+    [ApiShape] public record PresetBaseReq(string Path, string Page);
     // the quick switcher's Enter, with the saved playlist it was picked in, if any, and the screen it opened on (SwitcherOps.Pick)
     [ApiShape] public record SwitcherPickReq(string? Path, string? Playlist, SwitcherOps.OpenedOn? OpenedOn = null);
     // `screen`: "all" (absent) or a screen's id

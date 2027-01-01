@@ -896,6 +896,14 @@ export interface ServerHostPlaylistDeletedAnswer {
 export interface ServerHostPlaylistRenamedAnswer {
   name?: string;
 }
+export interface ServerHostPresetBaseAnswer {
+  inLibrary?: boolean;
+  reason?: string | null;
+}
+export interface ServerHostPresetBaseReq {
+  path?: string;
+  page?: string;
+}
 export interface ServerHostPresetsOfReq {
   id?: string | null;
   filter?: WorkshopFilter | null;

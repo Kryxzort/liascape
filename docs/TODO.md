@@ -562,11 +562,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 - [ ] A wallpaper unsubscribed in Liascape whose Workshop folder Steam hasn't removed yet can come back when that folder is moved
       to another drive: the copy is newer than the unsubscribe, which the auto-import takes for a new subscription
       (`WorkshopUnsubQueue.SubscribedAgain`, by the folder's birth time). Read in the code, not reproduced.
-- [ ] A preset asked to play (Enter, a double-click) while its plain download runs isn't played when its base scene is still on
-      its way as the preset lands: its card says it needs the base, with a Retry. "Download and apply" waits for the base
-      (`ServerHost.DownloadResultAsync`); the apply joined to a running download (`dlRuns` in `app/ui/src/store/index.ts`)
-      should too. The page can't tell by itself when the base has failed (its events miss some ends, and one may come before
-      the preset's answer): let `/apply` wait on `PresetDownloads.Pending` when asked to.
 - [ ] An item unsubscribed in Liascape and subscribed again on Steam before Steam removed its folder stays out of the library
       until that folder is made anew: a new subscription is told from the old folder by its age alone
       (`WorkshopUnsubQueue.SubscribedAgain`), and here the folder is the old one. Steam's own `appworkshop_431960.acf` beside

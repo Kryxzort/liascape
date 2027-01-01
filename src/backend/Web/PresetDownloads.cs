@@ -48,6 +48,20 @@ public static class PresetDownloads
         lock (_forPreset) return _forPreset.GetValueOrDefault(presetPath);
     }
 
+    /// Until the base fetch the preset's download started (if any) is over, come or failed (its own bounds end it), or the
+    /// preset is gone; `page`'s download card says what it waits for. Holds no lock; a cancelled wait leaves the fetch going.
+    /// Guards: test-presets.sh § 1 asked to play, test-steam-signin.sh § 2 (presets) "download & apply"
+    public static async Task BaseFetchOverAsync(string presetPath, string page, CancellationToken ct)
+    {
+        if (Pending(presetPath) is not { } fetch) return;
+        EventBus.Broadcast("download-progress", new Events.DownloadProgress(page, 1.0, GettingBase));
+        while (!fetch.IsCompleted && System.IO.Directory.Exists(presetPath))
+        {
+            await Task.WhenAny(fetch, Task.Delay(500, ct)).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+        }
+    }
+
     static string PageUrl(string id) => $"https://steamcommunity.com/sharedfiles/filedetails/?id={id}";
 
     sealed record BaseFacts(bool Found, string? Title, string? Kind);

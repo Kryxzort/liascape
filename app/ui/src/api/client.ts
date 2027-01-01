@@ -475,6 +475,10 @@ export const api = {
   libraryWhitelist: (path: string, value: boolean) => jpost("/library/whitelist", { path, value } satisfies B.ServerHostWhitelistReq),
   // API: a crashed scene playable again (the backend broadcasts library-item-changed {hasCrashed: false})
   libraryClearCrash: (path: string) => jpost<{ cleared: boolean }>("/library/clear-crash", { path } satisfies B.ServerHostPathReq),
+  // API: answers once the preset's base scene has come or failed, or the preset is gone; `page` = its download's id, whose card
+  // says what it waits for meanwhile
+  libraryPresetBase: (path: string, page: string, signal?: AbortSignal) =>
+    jpost<B.ServerHostPresetBaseAnswer>("/library/preset-base", { path, page } satisfies B.ServerHostPresetBaseReq, signal),
   // API: every crash mark at once (Settings → Housekeeping; AppOps.ClearAllCrashes: library-item-changed per item, as above)
   libraryClearCrashAll: () => jpost<{ cleared: number }>("/library/clear-crash-all", {}),
   // API: Web/RedownloadOps.cs — the download mode's order: done = whole again; openedInSteam = its page waits in the Steam app
