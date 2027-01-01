@@ -418,14 +418,27 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       light themes, or a shadow behind the words.
 
 ## liascape-player
-- [ ] The first scene after a boot takes about 3 s to show: measured once at a real login (release player, its own scene),
-      from the restore: 0.6 s until the worker is started, 0.2 s its start, 2.2 s from `worker.ready` to `scene.fonts`, the
-      picture at 3.0 s. A debug build's synthetic scene takes 0.22 s warm, 0.28 to 0.32 s with the worker's files out of the
-      page cache, so the worker alone isn't it. Log the parts of the 2.2 s (reading the package, textures, shader builds, the
-      driver) at a cold start first, then shorten the longest.
 - [ ] After 0.1.0: on PCs with a system-wide low-latency setting (`node.latency` 64/48000) our audio bus inherits the 64 quantum
       (the player wakes 940 to 1740 times a second, 237 to 287 at PipeWire's defaults): try a larger latency request of our own,
       checking sound delay and picture sync.
+- [ ] The first scene after a boot takes about 3 s to show: at a real login 2.2 s lay between `worker.ready` and the loaded
+      scene. Nothing in our own code is worth changing for it so far; what is left is in the scene core. The same scene
+      (109 MB package, release player, load + build without the worker's start, medians): 0.69 s warm, 0.78 s with its
+      files out of the page cache, 1.3 s with empty shader caches too, 1.5 s (1.3 to 3.6) with its files out while made-up
+      CPU and disk load runs. That login wrote nothing new into either shader cache, so they were full; the busy
+      machine is the likely cause, not proven (nobody recorded its CPU and disk load). Of the build, warm / files out /
+      files out and busy: package reads 0.11 / 0.17 / 0.65 s, textures 0.07 / 0.08 / 0.12, shaders 0.06 / 0.06 / 0.09, first
+      draw 0.12 / 0.11 / 0.13, and 0.31 / 0.32 / 0.49 no phase timer names. Tried and dropped: reading the whole package
+      ahead from the moment the scene opens. It took 0.03 to 0.09 s off a quiet or lightly read disk, nothing measurable
+      off the busy case (20 pairs, 10 faster), where it held up the worker's own start. Next, in the core: name what the
+      0.3 s outside the phases is, which every load pays, then shorten it.
+- [ ] A scene's font file is read and kept in memory once per text object (the core's `CText::setup`, byte by byte into
+      each text's own copy): a library scene with ten texts in one 17 MB font reads 153 MB again and keeps ten copies.
+      6 of 106 library scenes read 39 to 153 MB again this way. Share one copy per file. With a small font in its place that
+      scene loads about 0.05 s sooner warm; the memory is the larger gain.
+- [ ] A spare worker started in the same moment as the first scene is taken before it is up, without the project load a
+      fresh worker does beside its start (seen at a real login: taken after 5 ms). Start the scene's own worker then. Worth
+      at most the project load: 0.03 s quiet, 0.05 to 0.2 s on a busy machine.
 - [ ] The nightly player run can fail `tests/scene.rs::transport_meets_the_spike_budget` ("load: compositor update CPU
       5.94 %") while the test passes alone (33 s): its worker-CPU check says "MACHINE, NOT WORK" and skips for load when
       the per-frame work is within budget, but the compositor-update check beside it has no such branch, so a busy
