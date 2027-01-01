@@ -83,6 +83,7 @@
 //                         what mounted and what was restyled
 //   perf:sidebar          right-click open / switch / Escape close re-render the sidebar, not the grid's cards or the
 //                         playlist bar (React's commit hook counts the components that ran), and force no layout
+//                         but the grid's own scroll listener's, in the frame that scrolls it
 //                         (LIASCAPE_PERF_DUMP=1: every step's trace → <LIASCAPE_OUT>/perf-trace-<n>.json)
 //   perf:listChange       on the PERF_N-item library with motion on, a search that drops most cards and its clearing (cards
 //                         leave, glide and join: app/ui/src/hooks/usePresence.ts), and the search cleared while its cards
@@ -124,6 +125,7 @@
 //                         closing it restores the grid
 // Exit 1 on any FAIL. LIASCAPE_ONLY = a regex over the cell names.
 const { app, BrowserWindow } = require("electron");
+const { listing } = require("./cell-list");
 const { cellGate } = require("./thermal-gate"); // each cell waits while the system SSD is hot (test-ui-matrix.sh). Guard: scripts/test-lock-thermal.sh
 const fs = require("fs");
 const path = require("path");
@@ -208,6 +210,7 @@ async function reducedMotion(on) {
 // ---- perf cells: a library the size of a real one, a React commit counter, a trace per step ----
 const PERF_N = 160;           // library items the perf cells add (copies of the 10 s clip)
 const PERF_PLAYLIST = 30;     // of them in the playlist bar
+const PERF_FACTS_WAIT = 60_000; // ms perfSetup waits for the backend to have read its imports' facts
 const PERF_FORCED_MAX = 0;    // layouts forced from script per step
 const PERF_LIST_FORCED_MAX = 2; // per list change: usePresence reads the old list in its render and the new one in its commit
 const PERF_LIST_STYLE_MAX = 3;  // per list change, the style recalcs those reads and the stopped glides' force (3 measured), never one per card
@@ -389,6 +392,16 @@ async function perfSetup() {
   await post("/apply", { path: playing });
   for (let i = 0; i < 60 && (await http("GET", "/current")).json?.path !== playing; i++) await sleep(250);
   if ((await http("GET", "/current")).json?.path !== playing) throw new Error("perf setup: the applied library item isn't playing");
+  // the imports' facts first (Web/LibraryFactsOps.cs: size on disk, frame size): each saved batch sends library-synced, the
+  // page reads the library again, and every card whose item got a fact re-renders, in whatever step runs then
+  const facts = async () => {
+    const mine = ((await http("GET", "/library")).json ?? []).filter((i) => paths.includes(i.videoPath));
+    return { read: mine.filter((i) => i.diskBytes != null && i.resolution != null).length, running: ((await http("GET", "/library/ops")).json?.ops ?? []).find((o) => o.id === "facts") };
+  };
+  const left = (x) => !listing.on() && (x.read < PERF_N || x.running);
+  let f = await facts();
+  for (const t0 = Date.now(); left(f) && Date.now() - t0 < PERF_FACTS_WAIT; f = await facts()) await sleep(250);
+  if (left(f)) throw new Error(`perf setup: waited ${PERF_FACTS_WAIT / 1000} s for the backend to read its imports' facts: ${f.read} of ${PERF_N} have their size on disk and frame size${f.running ? `, still reading (${f.running.phase} ${f.running.done} of ${f.running.total})` : ""}`);
   const d = dbg(); await d.sendCommand("Page.enable");
   await d.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: RC_HOOK });
   await win.loadURL(withToken(U + "/"));
@@ -406,11 +419,31 @@ async function clickAt({ x, y }, button = "left") {
   await sleep(80);
   win.webContents.sendInputEvent({ type: "mouseUp", x, y, button, clickCount: 1 });
 }
+// Where the Library grid's smooth-scroll listener is in the running bundle, as a trace names a call (1-based). The grid has
+// more scroll listeners (the sidebar's place: hooks/useSideMotion.ts), and names and places change with each build: this one
+// is the only one that reads both an offset and the event's own time, property names a minifier keeps. It marks the trace too
+// whenever the grid is what scrolled: the playlist bar and the other scrollers run the same function.
+const GRID_SCROLL_MARK = "probe: the grid scrolled";
+async function gridScrollListener() {
+  const d = dbg(), objectGroup = "gridScroll";
+  await js(`(() => { if (window.__gsm) return; window.__gsm = true;
+    addEventListener("scroll", (e) => { if (e.target instanceof Element && e.target.matches(".lib-scroll")) console.timeStamp(${JSON.stringify(GRID_SCROLL_MARK)}); }, { capture: true, passive: true }); })()`);
+  const { result } = await d.sendCommand("Runtime.evaluate", { expression: `document.querySelector(".lib-scroll")`, objectGroup });
+  if (!result.objectId) throw new Error("no .lib-scroll to find the scroll listener of");
+  const scroll = (await d.sendCommand("DOMDebugger.getEventListeners", { objectId: result.objectId })).listeners.filter((l) => l.type === "scroll");
+  const found = scroll.filter((l) => [/\.scrollTop\b/, /\.timeStamp\b/].every((re) => re.test(l.handler?.description ?? "")));
+  await d.sendCommand("Runtime.releaseObjectGroup", { objectGroup });
+  if (found.length !== 1) throw new Error(`${found.length} of the grid's ${scroll.length} scroll listeners look like its smooth scroll's (want 1): the probe can't tell which layouts are its own`);
+  return { scriptId: String(found[0].scriptId), line: found[0].lineNumber + 1, column: found[0].columnNumber + 1 };
+}
 // one step under a trace + the commit counter: the renderer main thread's longest task, its busy time, the layouts that ran
 // inside a JS call (forced), and the components React rendered / mounted meanwhile
+// `gridScroll`: a layout the Library grid's smooth-scroll listener (hooks/useSmoothScroll.ts onScroll) forces is counted
+// apart (`scrollForced`), not in `forced`: see ownScroll below
 let perfDumps = 0; // LIASCAPE_PERF_DUMP=1: each step's trace → <LIASCAPE_OUT>/perf-trace-<n>.json (open in DevTools' Performance panel)
-async function perfStep(fn) {
+async function perfStep(fn, { gridScroll = false } = {}) {
   const d = dbg();
+  const own = gridScroll ? await gridScrollListener() : null;
   const evs = [];
   const onMsg = (_e, method, params) => { if (method === "Tracing.dataCollected") evs.push(...params.value); };
   d.on("message", onMsg);
@@ -435,7 +468,18 @@ async function perfStep(fn) {
   const inside = (e, spans) => spans.some((j) => e.ts >= j.ts && e.ts < j.ts + j.dur);
   const jsSpans = on.filter((e) => JS.has(e.name));
   const frameCbs = on.filter((e) => e.name === "FireAnimationFrame" || e.name === "LocalFrameView::NotifyResizeObservers");
-  const forced = on.filter((e) => e.name === "Layout" && inside(e, jsSpans) && !inside(e, frameCbs));
+  // The grid's own scroll listener reads the scroll offset. The browser dispatches a scroll event in the frame's own steps,
+  // right before requestAnimationFrame's callbacks, so its read too only does work the frame is about to do. Left out: the
+  // first layout of a dispatch no script made (it lies in no other JS call) on the grid (GRID_SCROLL_MARK), asked for by that
+  // very listener and nothing it calls (a stack of one frame, in the call at its place in the bundle)
+  const holds = (j, e) => e.ts >= j.ts && e.ts < j.ts + j.dur;
+  const marks = own ? evs.filter((e) => e.name === "TimeStamp" && `${e.pid}:${e.tid}` === main && e.args?.data?.message === GRID_SCROLL_MARK) : [];
+  const scrolls = own ? on.filter((e) => e.name === "EventDispatch" && e.args?.data?.type === "scroll" && marks.some((m) => holds(e, m))
+    && !jsSpans.some((j) => j !== e && j.ts <= e.ts && j.ts + j.dur >= e.ts + e.dur)) : [];
+  const ownCalls = own ? on.filter((e) => { const c = e.name === "FunctionCall" && e.args?.data; return c && String(c.scriptId) === own.scriptId && c.lineNumber === own.line && c.columnNumber === own.column; }) : [];
+  const ownScroll = new Set(scrolls.map((s) => on.filter((e) => e.name === "Layout" && holds(s, e)).sort((a, b) => a.ts - b.ts)[0])
+    .filter((e) => e && e.args?.beginData?.stackTrace?.length === 1 && inside(e, ownCalls)));
+  const forced = on.filter((e) => e.name === "Layout" && inside(e, jsSpans) && !inside(e, frameCbs) && !ownScroll.has(e));
   // the style recalcs forced the same way (a computed style read: getComputedStyle(el).opacity), with or without a layout
   const forcedStyle = on.filter((e) => e.name === "UpdateLayoutTree" && inside(e, jsSpans) && !inside(e, frameCbs));
   // script per task: its outermost JS calls (rendering — style, layout, paint — is the browser's, not split by code)
@@ -449,7 +493,7 @@ async function perfStep(fn) {
   const dom = await js(`document.getElementsByTagName("*").length`);
   return { longest: Math.max(0, ...tasks.map((e) => e.dur)) / 1000, busy: tasks.reduce((s, e) => s + e.dur, 0) / 1000,
     script, maxScript, share: script ? maxScript / script : 0, styled, recalcs: recalcs.length, styledMost: Math.max(0, ...recalcs), dom, rafs: on.filter((e) => e.name === "FireAnimationFrame").length,
-    forced: forced.length, forcedMs: forced.reduce((s, e) => s + e.dur, 0) / 1000, forcedStyle: forcedStyle.length,
+    scrollForced: ownScroll.size, forced: forced.length, forcedMs: forced.reduce((s, e) => s + e.dur, 0) / 1000, forcedStyle: forcedStyle.length,
     // who forced it: the JS frame that asked (file:line:col of the bundle)
     forcedBy: forced.map((e) => { const f = e.args?.beginData?.stackTrace?.[0]; return f ? `${f.functionName || "?"}@${String(f.url).split("/").pop()}:${f.lineNumber}:${f.columnNumber}` : "?"; }).join(", "),
     rendered: rc1.rendered - rc0.rendered, mounted: rc1.mounted - rc0.mounted, unmounted: rc1.unmounted - rc0.unmounted, who: rc1.who };
@@ -481,7 +525,6 @@ async function wheelRun(sel, evs, dur = 2200) {
 app.whenReady().then(async () => {
   win = new BrowserWindow({ show: true, useContentSize: true, width: 1400, height: 900, webPreferences: { backgroundThrottling: false } });
   const results = [];
-  const { listing } = require("./cell-list");
   const cell = async (name, fn) => {
     if (listing(name)) return;
     if (ONLY && !ONLY.test(name)) return;
@@ -2070,9 +2113,9 @@ app.whenReady().then(async () => {
           if (at) await clickAt(at, "right");
           else { win.webContents.sendInputEvent({ type: "keyDown", keyCode: "Escape" }); await sleep(80); win.webContents.sendInputEvent({ type: "keyUp", keyCode: "Escape" }); }
           await sleep(700);
-        });
+        }, { gridScroll: true });
         const side = await js(`document.querySelector(".side-panel:not(.closing)")?.dataset.sideId ?? null`);
-        console.log(`        ${what.padEnd(6)} longest task ${r.longest.toFixed(0)} ms, busy ${r.busy.toFixed(0)} ms, script ${r.script.toFixed(0)} ms (one task ${r.maxScript.toFixed(0)} ms), ${r.forced} forced layouts (${r.forcedMs.toFixed(1)} ms), rendered ${r.rendered}, mounted ${r.mounted}`);
+        console.log(`        ${what.padEnd(6)} longest task ${r.longest.toFixed(0)} ms, busy ${r.busy.toFixed(0)} ms, script ${r.script.toFixed(0)} ms (one task ${r.maxScript.toFixed(0)} ms), ${r.forced} forced layouts (${r.forcedMs.toFixed(1)} ms; ${r.scrollForced} more in the grid's own scroll step), rendered ${r.rendered}, mounted ${r.mounted}`);
         if (what === "close" ? side : !side || side === prevSide) { v.push(`${what}: the sidebar is ${side ? (side === prevSide ? "still on the same item" : "still open") : "not open"} — nothing measured (proved nothing)`); break; }
         prevSide = side;
         if (r.rendered > PERF_SIDE_RENDERS_MAX) v.push(`${what}: ${r.rendered} components re-rendered (≤ ${PERF_SIDE_RENDERS_MAX}: the grid's cards and the playlist bar must not) — most: ${r.who}`);
