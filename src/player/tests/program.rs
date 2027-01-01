@@ -3203,6 +3203,44 @@ fn session_start_start_over_never_shows_the_old_item() {
     assert!(p["played_ms"].as_f64().unwrap() < 500.0, "{p}");
 }
 
+/// A screen asleep as the last session ended and as this one starts: once it wakes, the item it had doesn't
+/// come back either, its group's playlist or one on every output.
+#[test]
+fn session_start_start_over_never_shows_a_gone_screens_old_item() {
+    for outputs in ["outs:s3", "out:*"] {
+        let Some(mut srv) = Serve::start() else { return };
+        let mut c = srv.client();
+        let items = [clip("sso_a", 10.0), clip("sso_b", 10.0), clip("sso_c", 10.0)];
+        let items: Vec<&str> = items.iter().map(String::as_str).collect();
+        add_output(&mut c, "VIRTUAL-3");
+        group(&mut c, "VIRTUAL-3", "s3");
+        let props = json!({"mode": "timer", "interval_ms": 60_000, "outputs": outputs});
+        keyed(&mut c, "name:A", "start_over", &items, props);
+        verb(&mut c, "play", json!({"index": 2}));
+        step_until(&mut c, 16, 2000, "the play", n_currents(1));
+        step_for(&mut c, 50, 500);
+        c.ok("headless.remove_output", json!({"name": "VIRTUAL-3"}));
+        step_for(&mut c, 50, 200);
+        c.ok("quit", json!({}));
+        drop(c);
+        srv.respawn(&["--restore", "--session-start"]);
+        let mut c = srv.client();
+        step_for(&mut c, 50, 500);
+        add_output(&mut c, "VIRTUAL-3");
+        let mut last = Value::Null;
+        for _ in 0..100 {
+            let st = c.ok("state", json!({}));
+            let content = st["graph"]["lay:VIRTUAL-3:main"]["content"].as_str().unwrap_or("");
+            last = st["graph"][content]["path"].clone();
+            assert_ne!(last, json!(items[2]), "{outputs}: {st}");
+            c.step(16);
+        }
+        // not blank either: one of the others, the first one where other screens play them already
+        let others = if outputs == "out:*" { &items[..1] } else { &items[..2] };
+        assert!(others.iter().any(|i| last == json!(i)), "{outputs}: {last}");
+    }
+}
+
 /// A start over's fresh shuffle is new each boot — the program's random sequence goes on
 /// from the snapshot instead of replaying from its `seed` in every new process.
 #[test]

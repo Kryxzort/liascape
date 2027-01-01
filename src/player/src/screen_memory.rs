@@ -1,21 +1,60 @@
 //! What an output keeps while its monitor is unplugged (`Runtime::out_props`, the snapshot's
-//! `output_props`): its own settable props and, under [`MAIN`], its main layer's settings (the
-//! user's fit), with the monitor both belong to ([`IDENTITY`]).
+//! `output_props`): its own settable props, under [`MAIN`] its main layer's settings (the
+//! user's fit) and under [`SHOWN`] its wallpaper, with the monitor they belong to ([`IDENTITY`]).
 
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::anim::PropPath;
 use crate::graph::props::schema_for_kind;
 use crate::graph::{Graph, NodeKind, PropValue};
 use crate::log::{self, Level};
-use crate::snapshot::OutputSnap;
+use crate::snapshot::{OutputSnap, Snapshot, SourceSnap};
 
 /// The output props that say which monitor remembered ones belong to.
 pub(crate) const IDENTITY: [&str; 2] = ["make", "model"];
 /// The remembered settings of the output's main layer, `{fit, viewport, opacity}`.
 const MAIN: &str = "main";
+/// What it showed ([`Shown`]).
+const SHOWN: &str = "shown";
+
+/// A gone output's wallpaper, as data: it holds no decoder and no scene worker.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Shown {
+    pub source: SourceSnap,
+    /// When it was saved (`Snapshot::saved_unix_ms`).
+    pub at_ms: u64,
+}
+
+/// What `snap` has on output `conn`.
+fn shown_in(snap: &Snapshot, conn: &str) -> Option<Value> {
+    let source = snap.sources.get(snap.outputs.get(conn)?.content.as_ref()?)?.clone();
+    serde_json::to_value(Shown { source, at_ms: snap.saved_unix_ms }).ok()
+}
+
+/// The wallpaper kept in `props`.
+pub(crate) fn shown(props: &Map<String, Value>) -> Option<Shown> {
+    serde_json::from_value(props.get(SHOWN)?.clone()).ok()
+}
+
+/// A new wallpaper for `outputs` (an alias), or a stop (`None`): the one kept from before for an output of it
+/// never comes back. One for `out:*` is All's from now on: an output gone meanwhile can't be told, so it
+/// loses its group here, or it would come back to a group with nothing to show.
+pub(crate) fn forget_shown(all: &mut BTreeMap<String, Map<String, Value>>, outputs: Option<&str>) {
+    all.retain(|conn, m| {
+        let group = m.get("group").and_then(Value::as_str).unwrap_or("all");
+        let its = |o: &str| o == "out:*" || o == format!("outs:{group}") || o == format!("out:{conn}");
+        if outputs.is_none_or(its) {
+            m.remove(SHOWN);
+        }
+        if outputs == Some("out:*") {
+            m.remove("group");
+        }
+        !m.keys().all(|k| IDENTITY.contains(&k.as_str()))
+    });
+}
 
 /// The settable props of node `id` that differ from their defaults, without `skip`.
 fn settings(g: &Graph, id: &str, kind: NodeKind, skip: &[&str]) -> Map<String, Value> {
@@ -33,14 +72,17 @@ fn settings(g: &Graph, id: &str, kind: NodeKind, skip: &[&str]) -> Map<String, V
     m
 }
 
-/// What output `out:<conn>` keeps when it goes; empty = nothing but defaults.
-pub(crate) fn of(g: &Graph, conn: &str) -> Map<String, Value> {
+/// What output `out:<conn>` keeps when it goes (`now`: the snapshot of that moment); empty = nothing but defaults.
+/// The settings are the graph's: one back while its switch still runs has the old picture on it. Guard:
+/// `tests/api.rs::an_output_back_during_a_relayout_shows_each_picture_in_its_place`.
+pub(crate) fn of(g: &Graph, conn: &str, now: &Snapshot) -> Map<String, Value> {
     let out = format!("out:{conn}");
     let mut m = settings(g, &out, NodeKind::Output, &[]);
     let main = settings(g, &format!("lay:{conn}:main"), NodeKind::Layer, &["output", "content"]);
     if !main.is_empty() {
         m.insert(MAIN.into(), Value::Object(main));
     }
+    m.extend(shown_in(now, conn).map(|s| (SHOWN.to_string(), s)));
     if !m.is_empty() {
         for k in IDENTITY {
             if let Ok(v) = g.get(&PropPath(format!("{out}.{k}"))) {
@@ -58,22 +100,23 @@ pub(crate) fn changed(layer: &Map<String, Value>) -> Map<String, Value> {
     layer.iter().filter(|(k, v)| default(k).as_ref() != Some(*v)).map(|(k, v)| (k.clone(), v.clone())).collect()
 }
 
-/// The same as [`of`] for an output a snapshot saved as plugged in that isn't now; the snapshot
+/// The same as [`of`] for an output (`o`) `snap` saved as plugged in that isn't now; the snapshot
 /// names its monitor whenever there is something to keep.
-pub(crate) fn of_saved(o: &OutputSnap) -> Map<String, Value> {
+pub(crate) fn of_saved(snap: &Snapshot, conn: &str, o: &OutputSnap) -> Map<String, Value> {
     let main = changed(&o.layer);
     let mut m = o.props.clone();
     if !main.is_empty() {
         m.insert(MAIN.into(), Value::Object(main));
     }
+    m.extend(shown_in(snap, conn).map(|s| (SHOWN.to_string(), s)));
     m
 }
 
-/// Put what `conn` kept (`props`) back on it and its main layer.
+/// Put the settings `conn` kept (`props`) back on it and its main layer.
 pub(crate) fn recall(g: &mut Graph, conn: &str, props: &Map<String, Value>) {
     let own: Map<String, Value> = props
         .iter()
-        .filter(|(k, _)| *k != MAIN && !IDENTITY.contains(&k.as_str()))
+        .filter(|(k, _)| ![MAIN, SHOWN].contains(&k.as_str()) && !IDENTITY.contains(&k.as_str()))
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     apply(g, &format!("out:{conn}"), &own);
@@ -147,11 +190,12 @@ mod tests {
     #[test]
     fn a_monitor_back_has_its_fit() {
         let mut g = Graph::new();
+        let now = Snapshot::parse(br#"{"version": 1}"#).unwrap();
         plug(&mut g);
-        assert!(of(&g, "DP-1").is_empty(), "defaults aren't kept");
+        assert!(of(&g, "DP-1", &now).is_empty(), "defaults aren't kept");
         g.set(&p("lay:DP-1:main.fit"), PropValue::Str("fit".into())).unwrap();
         g.set(&p("out:DP-1.group"), PropValue::Str("s1".into())).unwrap();
-        let kept = of(&g, "DP-1");
+        let kept = of(&g, "DP-1", &now);
         g.destroy("out:DP-1").unwrap();
         plug(&mut g);
         assert_eq!(fit(&g), "fill", "precondition: a new layer has the default");
@@ -167,7 +211,8 @@ mod tests {
         let layer = json!({"fit": "fit", "opacity": 1.0, "viewport": [0.0, 0.0, 1.0, 1.0]});
         let saved: OutputSnap =
             serde_json::from_value(json!({"content": null, "props": {}, "layer": layer})).unwrap();
-        assert_eq!(Value::Object(of_saved(&saved)), json!({"main": {"fit": "fit"}}));
+        let snap = Snapshot::parse(br#"{"version": 1}"#).unwrap();
+        assert_eq!(Value::Object(of_saved(&snap, "DP-1", &saved)), json!({"main": {"fit": "fit"}}));
     }
 
     /// Its part of one picture given or taken while it is away: the fit it had was for the other.
@@ -182,5 +227,34 @@ mod tests {
         assert_eq!(all["DP-1"]["main"]["fit"], "stretch", "another part of a picture across them");
         remember_span(&mut all, "DP-1", &PropValue::Null);
         assert!(!all.contains_key("DP-1"), "{all:?}");
+    }
+
+    /// The wallpaper kept for a gone output goes with a stop and with a newer one for it, its group or every
+    /// output, never with another screen's; one for every output takes the group it was in too.
+    #[test]
+    fn a_kept_wallpaper_goes_with_a_newer_one() {
+        let source = json!({"kind": "video", "path": ""});
+        let kept = json!({"group": "s1", "make": "Acme", "model": "X1", SHOWN: {"source": source, "at_ms": 5}});
+        for (outputs, stays, group) in [
+            (None, false, true),
+            (Some("out:*"), false, false),
+            (Some("outs:s1"), false, true),
+            (Some("out:DP-1"), false, true),
+            (Some("outs:all"), true, true),
+            (Some("out:DP-2"), true, true),
+        ] {
+            let mut all = BTreeMap::from([("DP-1".to_string(), kept.as_object().unwrap().clone())]);
+            forget_shown(&mut all, outputs);
+            let left = all.get("DP-1").cloned().unwrap_or_default();
+            assert_eq!((shown(&left).is_some(), left.contains_key("group")), (stays, group), "{outputs:?}");
+        }
+        // one with no group saved follows All
+        for (outputs, stays) in [("outs:all", false), ("outs:s1", true)] {
+            let mut own = kept.as_object().unwrap().clone();
+            own.remove("group");
+            let mut all = BTreeMap::from([("DP-1".to_string(), own)]);
+            forget_shown(&mut all, Some(outputs));
+            assert_eq!(all.get("DP-1").is_some_and(|m| shown(m).is_some()), stays, "{outputs}");
+        }
     }
 }

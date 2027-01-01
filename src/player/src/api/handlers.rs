@@ -23,6 +23,7 @@ use crate::recipes::TransitionReq;
 use crate::recipes::program::{KeyMove, ProgramAction};
 use crate::recipes::transition::Align;
 use crate::runtime::Runtime;
+use crate::screen_memory::forget_shown;
 use crate::units::{GainSlot, db_to_lin};
 
 type Handler = fn(&mut Runtime, u64, &Value) -> Result<Value, ApiError>;
@@ -810,7 +811,9 @@ fn start_transition(rt: &mut Runtime, args: &Value) -> Result<Value, ApiError> {
     if (req.outputs.starts_with("out:") || req.outputs.starts_with("outs:"))
         && rt.graph.ids_of(NodeKind::Output).is_empty()
     {
+        let outputs = req.outputs.clone();
         let (corr, to) = rt.transition_parked(req)?;
+        forget_shown(&mut rt.out_props, Some(&outputs));
         return reply(TransitionResult {
             corr: corr.0,
             to: Some(to),
@@ -823,6 +826,7 @@ fn start_transition(rt: &mut Runtime, args: &Value) -> Result<Value, ApiError> {
         let now = rt.now();
         rt.tr.start(req, &mut rt.graph, &mut rt.anim, now)
     })?;
+    forget_shown(&mut rt.out_props, Some(&outputs));
     rt.stash_tr_events(); // logged → subscribers via the tap; programs see them next tick
     rt.refresh_srcs();
     let to = rt

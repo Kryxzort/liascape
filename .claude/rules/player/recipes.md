@@ -110,8 +110,10 @@ scene specifics in [scenes.md](scenes.md); the backend's rotation contract in
   `a_restart_while_the_old_wallpaper_stands_in_keeps_the_playlist`,
   `a_crash_while_another_clients_switch_loads_keeps_the_playlist`.
 - Parked under `while_parked: rotate`, switch no sooner than `PARKED_MIN_PLAY_MS` after the last commit; only the
-  parked wallpaper's own program does, every other one holds. Guard:
-  `tests/program.rs::parked_with_two_programs_only_the_parked_owner_rotates`.
+  parked wallpaper's own program does, every other one holds, All's too beside another group's single wallpaper. Guards:
+  `tests/program.rs::parked_with_two_programs_only_the_parked_owner_rotates`,
+  `tests/supervise.rs::a_playlist_leaves_the_other_screens_wallpaper_alone`. Restored with none of its outputs there, it
+  holds started and rejoins, never idle. Guard: `a_playlist_missing_at_a_restart_goes_on_when_its_screen_is_back`.
 - A program whose output set is empty (`SetState::Empty`: no output in use in it) holds both clocks and every rule,
   the failure ladder and a broken item's move-on too; never let it start a switch onto no output. Guards:
   `tests/program.rs::a_program_whose_set_empties_holds_and_rejoins`, `an_empty_set_holds_the_failure_ladder`,

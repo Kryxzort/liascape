@@ -515,13 +515,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       suite watches for it; investigate the next sighting from that run's log (what else ran, which frame was held).
 
 - [ ] What a screen shows when it comes back (found by reading the code; each has its sequence, none has a test yet):
-      - Two screens, each with one wallpaper of its own (no playlist), the app closed: the monitors sleep and disconnect,
-        and only the wallpaper of the last one to go is kept. The other comes back blank, or with the last one's, until
-        the app opens. The player drops a wallpaper with its last screen (`Runtime::output_removed`) and can keep one
-        (`Parked`); keep what a gone screen shows as data (`snapshot::SourceSnap`, no decoder), in the snapshot too, show
-        it when its connector is back with the same monitor, and forget it at a stop. Two missing screens at a restart
-        lose one the same way (`snapshot.dropped`), and a playlist whose screen and the parked wallpaper's are both gone
-        at a restart comes back stopped (`Runtime::restore_programs` compares it with the other's parked wallpaper).
       - The same screen unplugged and back so fast that the backend looks once, after both: it sees the screens it knows
         (`LiascapePlayerScreens.SyncNow`, `moved`) and doesn't put the wallpaper back, so the screen stays blank with the
         app open. An `output.added` since the last look has to count as moved.
@@ -531,6 +524,17 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
         in use is back, which takes over what it shows, and saved as out of use.
       - Another monitor on a connector at a restart shows the wallpaper and the fit of the one before it
         (`Runtime::restore_snapshot` checks the monitor only for the output's own properties), not what All shows.
+      - A playlist set to start over whose screen is still missing at login (a screen of its own, others there) begins with
+        its second item once the screen is back: its first switch is refused with no output to show on, and that counts
+        as a failed item (`Programs::on_request_failed`). It should wait for its screen like any other playlist without one.
+      - A screen unplugged while a switch that changes the fit or the arrangement still loads its new wallpaper: it comes
+        back with the new wallpaper in the old one's fit until the app opens (`screen_memory::of` takes the wallpaper from the
+        snapshot, the layout from the graph). Back while that switch still runs it needs the old layout
+        (`tests/api.rs::an_output_back_during_a_relayout_shows_each_picture_in_its_place`), so the kept wallpaper needs a
+        layout of its own, which `outputs.span` updates while the screen is away.
+      - A volume or speed changed while a screen is unplugged and the app closed (the command line, the tray): the screen's
+        wallpaper comes back with the old one until the app opens (`Runtime::show_kept` has what it left with; a mute is
+        read from the backend's file).
 
 ## Backend structure
 - [ ] The library's own copy of a Workshop wallpaper stays when its item is subscribed (again), so it is on disk twice, and

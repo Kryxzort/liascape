@@ -96,13 +96,15 @@ fresh timeout for its seek. Audio is silent (mpv stays paused).
 `OutputBackend` is implemented by `Headless` (`VIRTUAL-n` textures, `present` a no-op, composes every tick unless
 `--redraw-policy content`) and `wl::Wayland`. Hotplug from either runs `apply_output_changes`:
 
-- **Added:** re-apply what the connector kept (`Runtime::out_props`: its `out:` props, its layer's fit), then show the wallpaper
+- **Added:** re-apply what the connector kept (`Runtime::out_props`: its `out:` props, its layer's fit, the wallpaper it
+  had), then show the wallpaper
   parked for that connector by a restore, else join the live transition covering another output
   (`Transitions::adopt_output` — it then shows A, the effect or B as that transition does and is carried through
   its commit/cancel), else show `cur:` of the first output, else what its own group shows (`Runtime::rejoin_group`):
   the parked wallpaper when it is that group's (`Parked::is_for`: last shown there, or kept for a missing connector of
-  it), or its program's item. The parked one of another group stays for that group, so of two screens with a playlist
-  each the first one back plays its own; only the sole output in use with nothing of its own takes it, never blank.
+  it), or its program's item, or the wallpaper kept for the connector itself (`Runtime::show_kept`). The parked one of
+  another group stays for that group, so of two screens with a playlist or a wallpaper each the first one back plays its
+  own; only the sole output in use with nothing of its own takes it, never blank.
 - **Out of use** (`set out:<c>.enabled false`, `Runtime::output_membership_changed`): the output stays but shows
   nothing — Wayland destroys its layer surface so the compositor's own background shows, headless stops composing
   it — leaves every transition like a removed one (`release_output`), its layer empties, and what only it showed is
@@ -118,6 +120,13 @@ fresh timeout for its seek. Audio is silent (mpv stays paused).
   only output of ends there first (`Transitions::settle_output`): it keeps a picture that plays. With
   `switch_follows` (the backend's sync ahead of a switch of All) it keeps its picture for that switch to start from, and
   joins only once the switch failed or none came within `switch_wait` (`Runtime::settle_awaiting`).
+- **Kept for a gone screen:** its wallpaper as a `SourceSnap` (`screen_memory::Shown`) beside its fit, for the same monitor
+  only and holding no decoder or worker; the last screen's is parked too, so it goes on without a reload. It is the last
+  choice on the way back, so a newer wallpaper of its group always wins, and `screen_memory::forget_shown` drops it at a
+  `stop` and at a switch for its connector, its group or `out:*`. `out:*` takes the group too: it is what the app sends
+  for All when every connected screen follows All, and a gone screen can't be told. A playlist on `out:*` does that when it
+  is played, not as it moves on. The volume is the one it left with; a
+  mute since then is read from the backend's file.
 - **Removed:** every transition drops the output (`drop_output`; one left with no output commits at once via
   `commit_unseen`), then whatever only that output showed or held is retired so no invisible audible source
   survives. With no output left the last current wallpaper is parked: ramped to −96, paused, still in `srcs:*`

@@ -84,13 +84,21 @@ programs in [recipes.md](recipes.md); snapshot and supervisor in [persistence.md
   without them, they apply as they are), so a snapshot names it beside a layer's setting alone too. Guards:
   `tests/api.rs::remembered_output_props_need_the_same_monitor`, `tests/supervise.rs::output_props_survive_replug`,
   `a_fit_kept_over_a_restart_needs_the_same_monitor`, units `a_monitor_back_has_its_fit`, `a_saved_fit_names_its_monitor`.
+- Keep a gone screen's wallpaper as data in that record too (`screen_memory::Shown`), never as a source: no decoder, no
+  worker. Show it last on the way back (`Runtime::show_kept`: after its peers, its group's parked one, its program), and
+  drop it wherever something newer is chosen (`forget_shown`: `stop`, a switch for its connector, its group or `out:*`;
+  a playlist on `out:*` only when played, never as it moves on).
+  Guards: `tests/supervise.rs` `two_screens_each_get_their_own_wallpaper_back`,
+  `a_wallpaper_kept_for_a_screen_needs_the_same_monitor`, `a_wallpaper_kept_for_a_screen_goes_with_a_stop_or_a_new_one`,
+  `a_wallpaper_chosen_with_one_screen_back_wins_over_the_kept_one`,
+  `a_playlist_moving_on_leaves_a_gone_screens_wallpaper_alone`, `scripts/test-screen-unused.sh` § two screens.
 - Set several outputs' `span` through `outputs.span` (`Runtime::set_spans`): all checked before any is set, one not
   plugged in kept in its remembered props. Guards: `tests/api.rs::spans_are_set_all_or_none`,
   `a_span_waits_for_its_output`, `spans_apply_live_to_one_source`, `tests/supervise.rs::spans_come_back_with_the_first_frame`.
 - On output add: re-apply its remembered `out:` props first, then a parked wallpaper parked for that
   connector, else join the live transition covering another output (`Transitions::adopt_output`), else
   show `cur:` of the first output, else its own group's: the parked wallpaper if that group showed it last
-  (`Parked::is_for`), its program's item (`rejoin_group`); another group's parked one only on the sole output in use with
+  (`Parked::is_for`), its program's item (`rejoin_group`), the wallpaper kept for it (`show_kept`); another group's parked one only on the sole output in use with
   nothing of its own, else that waits for an output of its group — a source not yet `Ready` at its `Ready`
   (`show_when_ready`; a scene a VRAM stop blanks on purpose shows at once). Guards:
   `tests/supervise.rs::output_props_survive_replug`, `tests/api.rs::hotplug_mid_transition`,

@@ -1563,7 +1563,8 @@ impl Programs {
     /// countdown, and whose playlist plays: its point is kept and a resumed Play goes on, as
     /// before the restart. Its first tick then arms per the rule (an end-of-video switch re-arms
     /// `align: end`). A snapshot of another revision re-anchors the cursor on the current
-    /// item (history `[current]`). Anything else: `idle` (`program.restore_mismatch`). The saved
+    /// item (history `[current]`), and so does one none of whose outputs is there: it holds until one
+    /// is. Anything else: `idle` (`program.restore_mismatch`). The saved
     /// item may have left the items (removed while it loaded or played): it plays on like before
     /// the restart, and the cursor stands where the reorder left it, before the item that comes
     /// next. Guards: the unit `a_removed_item_that_shows_is_restored_and_goes_on`,
@@ -1602,7 +1603,9 @@ impl Programs {
             return;
         };
         let shown_path = shown.as_deref().map(|s| src_str(g, s, "path"));
+        let away = shown.is_none() && g.resolve(&p.cfg.outputs).is_empty();
         let cur = match &sn.current_path {
+            Some(c) if away => c.clone(), // `rejoin` puts it back on its first output
             Some(c) if shown_path.as_deref() == Some(c.as_str()) => c.clone(),
             Some(c) if sn.stand_in && shown.is_some() => {
                 p.stand_in = shown.replace(String::new()); // the item's own source is no more
@@ -2533,6 +2536,11 @@ impl Programs {
         self.progs.values().any(|p| {
             p.cfg.outputs == outputs && p.started && (p.pending.is_some() || p.running.is_some())
         })
+    }
+
+    /// A started program says what `output` shows.
+    pub fn runs_on(&self, g: &Graph, output: &String) -> bool {
+        self.progs.values().any(|p| p.started && g.resolve(&p.cfg.outputs).contains(output))
     }
 
     /// The program whose current source is `src`, if any (the parked wallpaper's owner).

@@ -1325,6 +1325,524 @@ fn a_fit_kept_over_a_restart_needs_the_same_monitor() {
     }
 }
 
+/// VIRTUAL-1 plays a clip as All's, VIRTUAL-2 a scene of its own (group `s1`): no playlist.
+struct Two {
+    sup: Sup,
+    c: Client,
+    clip: String,
+    scene: String,
+}
+
+/// `model` "": no identity, as the outputs of a restarted headless player.
+fn plug(c: &mut Client, conn: &str, model: &str) {
+    let make = if model.is_empty() { "" } else { "Acme" };
+    c.ok(
+        "headless.add_output",
+        json!({"name": conn, "width": 320, "height": 180, "make": make, "model": model}),
+    );
+}
+
+fn unplug(c: &mut Client, conn: &str) {
+    c.ok("headless.remove_output", json!({ "name": conn }));
+}
+
+fn switch_to(c: &mut Client, outputs: &str, to: Value) {
+    c.ok("transition", json!({"outputs": outputs, "to": to}));
+}
+
+/// What output `conn` shows, by its file; "" = nothing.
+fn path_on(st: &Value, conn: &str) -> String {
+    let path = &st["graph"][content(st, conn)]["path"];
+    path.as_str().unwrap_or("").to_string()
+}
+
+impl Two {
+    fn start() -> Option<Two> {
+        let sup = sup_scenes(&[])?;
+        let clip = prog_clip("two", 60.0);
+        let scene = s(&common::synthetic_scene(
+            "sup-two",
+            &liascape_player::scene::synthetic::SyntheticSpec::default(),
+        ))
+        .to_string();
+        let c = sup.client();
+        let mut t = Two { sup, c, clip, scene };
+        for conn in ["VIRTUAL-1", "VIRTUAL-2"] {
+            unplug(&mut t.c, conn);
+            plug(&mut t.c, conn, "X1");
+        }
+        t.each_own();
+        Some(t)
+    }
+
+    fn own(&self, conn: &str) -> String {
+        if conn == "VIRTUAL-1" { self.clip.clone() } else { self.scene.clone() }
+    }
+
+    fn each_own(&mut self) {
+        self.c.ok("set", json!({"path": "out:VIRTUAL-2.group", "value": "s1"}));
+        switch_to(&mut self.c, "outs:all", json!({"path": self.clip, "loop": true}));
+        switch_to(&mut self.c, "outs:s1", json!({"kind": "scene", "path": self.scene}));
+        self.shows("VIRTUAL-1", &self.own("VIRTUAL-1"));
+        self.shows("VIRTUAL-2", &self.own("VIRTUAL-2"));
+        wait_state(&mut self.c, Duration::from_secs(5), |st| st["transitions"] == json!([]));
+    }
+
+    /// `conn` comes to show the file `path`, and it plays.
+    fn shows(&mut self, conn: &str, path: &str) -> Value {
+        wait_state(&mut self.c, Duration::from_secs(10), |st| {
+            let node = &st["graph"][content(st, conn)];
+            path_on(st, conn) == path && node["ready"] == json!(true) && node["paused"] == json!(false)
+        })
+    }
+
+    /// Both go, in that order. Only the last one's wallpaper keeps its decoder or worker, paused.
+    fn gone(&mut self, order: [&str; 2]) {
+        for conn in order {
+            unplug(&mut self.c, conn);
+        }
+        let last = self.own(order[1]);
+        let scenes = usize::from(last == self.scene);
+        let st = wait_state(&mut self.c, Duration::from_secs(8), |st| {
+            sources(st).len() == 1 && st["workers"].as_array().unwrap().len() == scenes
+        });
+        assert_eq!(sources(&st)[0].1["path"], json!(last), "{st}");
+    }
+
+    /// The restarted headless outputs report no monitor: the same ones as these from now on.
+    fn same_after_a_restart(&mut self) {
+        for conn in ["VIRTUAL-1", "VIRTUAL-2"] {
+            unplug(&mut self.c, conn);
+            plug(&mut self.c, conn, "");
+        }
+        self.each_own();
+    }
+
+    fn restart(&mut self) {
+        self.sup.crash(libc::SIGSEGV);
+        self.c = self.sup.client();
+    }
+
+    /// Quits, and starts a new one (`extra`) on the snapshot it left, as `change` makes it.
+    fn start_again(&mut self, extra: &[&str], change: impl FnOnce(&mut Value)) {
+        self.c.ok("quit", json!({}));
+        assert!(self.sup.wait_exit(Duration::from_secs(20)).is_some(), "it never quit");
+        let mut sn = self.sup.snapshot().expect("a snapshot");
+        change(&mut sn);
+        let root = new_root();
+        std::fs::create_dir_all(state_dir(&root)).unwrap();
+        std::fs::write(state_dir(&root).join("snapshot.json"), serde_json::to_vec(&sn).unwrap()).unwrap();
+        let program = state_dir(&self.sup.root).join("program.json");
+        if program.exists() {
+            std::fs::copy(program, state_dir(&root).join("program.json")).unwrap();
+        }
+        let env = [("LIASCAPE_PLAYER_ALLOW_SYNTHETIC_SCENES", "1")];
+        let serial = self.sup._serial.take();
+        self.sup = Sup::spawn_in(root, &[&["--restore"], extra].concat(), &env, serial, true);
+        self.c = self.sup.client();
+        assert!(self.c.logs("snapshot.invalid").is_empty(), "{:?}", self.c.logs("snapshot.invalid"));
+    }
+}
+
+const BOTH: [[&str; 2]; 2] = [["VIRTUAL-1", "VIRTUAL-2"], ["VIRTUAL-2", "VIRTUAL-1"]];
+
+/// Two screens with a wallpaper of their own each go to sleep and wake, with no app to put anything back:
+/// each has its own again, whichever went or came back first, and nothing plays for one still gone.
+#[test]
+fn two_screens_each_get_their_own_wallpaper_back() {
+    let Some(mut t) = Two::start() else { return };
+    for gone in BOTH {
+        for back in BOTH {
+            t.gone(gone);
+            for conn in back {
+                plug(&mut t.c, conn, "X1");
+                let st = t.shows(conn, &t.own(conn));
+                let first = back[0];
+                assert_eq!(path_on(&st, first), t.own(first), "{gone:?} gone, {back:?} back: {st}");
+            }
+            let st = t.c.state();
+            assert_eq!((sources(&st).len(), &st["parked"]), (2, &Value::Null), "{st}");
+        }
+    }
+}
+
+/// The wallpaper kept for a screen is that monitor's: another one on its connector shows what All shows, and
+/// with nothing of All's there what the other screen showed.
+#[test]
+fn a_wallpaper_kept_for_a_screen_needs_the_same_monitor() {
+    let Some(mut t) = Two::start() else { return };
+    t.gone(["VIRTUAL-1", "VIRTUAL-2"]);
+    plug(&mut t.c, "VIRTUAL-1", "Y2");
+    t.shows("VIRTUAL-1", &t.own("VIRTUAL-2"));
+    plug(&mut t.c, "VIRTUAL-2", "X1");
+    t.shows("VIRTUAL-2", &t.own("VIRTUAL-2"));
+    unplug(&mut t.c, "VIRTUAL-1");
+    plug(&mut t.c, "VIRTUAL-1", "X1");
+    t.each_own();
+    t.gone(["VIRTUAL-2", "VIRTUAL-1"]);
+    plug(&mut t.c, "VIRTUAL-1", "X1");
+    t.shows("VIRTUAL-1", &t.own("VIRTUAL-1"));
+    plug(&mut t.c, "VIRTUAL-2", "Y2");
+    t.shows("VIRTUAL-2", &t.own("VIRTUAL-1"));
+    unplug(&mut t.c, "VIRTUAL-2");
+    plug(&mut t.c, "VIRTUAL-2", "X1");
+    t.shows("VIRTUAL-2", &t.own("VIRTUAL-1"));
+    // one whose file was deleted meanwhile leaves no blank screen either
+    let gone = t.sup.root.join("deleted.mp4");
+    std::fs::copy(&t.clip, &gone).unwrap();
+    switch_to(&mut t.c, "outs:all", json!({"path": s(&gone), "loop": true}));
+    t.shows("VIRTUAL-1", s(&gone));
+    t.c.ok("set", json!({"path": "out:VIRTUAL-2.group", "value": "s1"}));
+    switch_to(&mut t.c, "outs:s1", json!({"kind": "scene", "path": t.scene}));
+    t.shows("VIRTUAL-2", &t.own("VIRTUAL-2"));
+    t.gone(["VIRTUAL-1", "VIRTUAL-2"]);
+    std::fs::remove_file(&gone).unwrap();
+    plug(&mut t.c, "VIRTUAL-1", "X1");
+    t.shows("VIRTUAL-1", &t.own("VIRTUAL-2"));
+}
+
+/// A stop, or a new wallpaper for the screen or for every screen, while both are gone: the one kept from
+/// before never comes back. One for the other screen leaves it alone.
+#[test]
+fn a_wallpaper_kept_for_a_screen_goes_with_a_stop_or_a_new_one() {
+    let Some(mut t) = Two::start() else { return };
+    let new = prog_clip("two_new", 10.0);
+    for on in ["stop", "out:*", "outs:s1", "out:VIRTUAL-2", "outs:all"] {
+        t.gone(["VIRTUAL-2", "VIRTUAL-1"]);
+        if on == "stop" {
+            t.c.ok("stop", json!({}));
+        } else {
+            switch_to(&mut t.c, on, json!({"path": new, "loop": true}));
+        }
+        let (all, own) = match on {
+            "stop" => (String::new(), String::new()),
+            "out:*" => (new.clone(), new.clone()),
+            "outs:all" => (new.clone(), t.own("VIRTUAL-2")),
+            _ => (t.own("VIRTUAL-1"), new.clone()),
+        };
+        for (conn, want) in [("VIRTUAL-1", &all), ("VIRTUAL-2", &own)] {
+            plug(&mut t.c, conn, "X1");
+            if want.is_empty() {
+                std::thread::sleep(Duration::from_millis(500));
+                let st = t.c.state();
+                assert_eq!((sources(&st).len(), path_on(&st, conn)), (0, String::new()), "{on}: {st}");
+            } else {
+                println!("{on}: {conn}");
+                t.shows(conn, want);
+            }
+        }
+        t.each_own();
+    }
+}
+
+/// The same, chosen while only one of the two was back: the other one comes back with the new one, never with
+/// its old one, whichever screen that is and whether the one that got it is still there or gone again.
+#[test]
+fn a_wallpaper_chosen_with_one_screen_back_wins_over_the_kept_one() {
+    let Some(mut t) = Two::start() else { return };
+    let new = prog_clip("two_new", 10.0);
+    let group = |t: &mut Two, conn: &str, g: &str| {
+        t.c.ok("set", json!({"path": format!("out:{conn}.group"), "value": g}));
+    };
+    for [back, late] in BOTH {
+        for shared in [false, true] {
+            for gone_again in [false, true] {
+                // one wallpaper for both (All's), or each its own and the new one for every screen
+                group(&mut t, "VIRTUAL-2", if shared { "all" } else { "s1" });
+                if shared {
+                    switch_to(&mut t.c, "outs:all", json!({"path": t.clip, "loop": true}));
+                    t.shows("VIRTUAL-1", &t.own("VIRTUAL-1"));
+                    t.shows("VIRTUAL-2", &t.own("VIRTUAL-1"));
+                } else {
+                    t.each_own();
+                }
+                unplug(&mut t.c, late);
+                unplug(&mut t.c, back);
+                plug(&mut t.c, back, "X1");
+                let old = if shared { t.own("VIRTUAL-1") } else { t.own(back) };
+                t.shows(back, &old);
+                // as the app applies on All: the screens that are there follow it first
+                group(&mut t, back, "all");
+                switch_to(&mut t.c, if shared { "outs:all" } else { "out:*" }, json!({"path": new, "loop": true}));
+                t.shows(back, &new);
+                if gone_again {
+                    unplug(&mut t.c, back);
+                }
+                println!("{back} back first, one for both: {shared}, gone again: {gone_again}");
+                plug(&mut t.c, late, "X1");
+                t.shows(late, &new);
+                if gone_again {
+                    plug(&mut t.c, back, "X1");
+                    t.shows(back, &new);
+                }
+            }
+        }
+    }
+}
+
+/// The player restarts while both are gone, and both are there again: each has its own.
+#[test]
+fn a_restart_while_both_screens_are_gone_keeps_both_wallpapers() {
+    let Some(mut t) = Two::start() else { return };
+    for gone in BOTH {
+        t.same_after_a_restart();
+        t.gone(gone);
+        let last = t.own(gone[1]);
+        t.sup.wait_snapshot(SNAPSHOT_WAIT, |sn| {
+            let pk = sn["parked"]["id"].as_str().unwrap_or("");
+            sn["outputs"] == json!({}) && sn["sources"][pk]["path"] == json!(last)
+        });
+        t.restart();
+        for conn in gone {
+            let st = t.shows(conn, &t.own(conn));
+            assert_eq!(st["parked"], Value::Null, "{st}");
+        }
+    }
+}
+
+/// Two screens there when the player crashed and missing when it restarts: neither's wallpaper is lost,
+/// and only one is kept open.
+#[test]
+fn two_screens_missing_at_a_restart_each_get_their_own_back() {
+    let Some(mut t) = Two::start() else { return };
+    for conn in ["VIRTUAL-3", "VIRTUAL-4"] {
+        plug(&mut t.c, conn, "X1");
+        t.c.ok("set", json!({"path": format!("out:{conn}.group"), "value": conn}));
+    }
+    let (three, four) = (prog_clip("two_three", 10.0), prog_clip("two_four", 10.0));
+    for (conn, path) in [("VIRTUAL-3", &three), ("VIRTUAL-4", &four)] {
+        switch_to(&mut t.c, &format!("outs:{conn}"), json!({"path": path, "loop": true}));
+        t.shows(conn, path);
+    }
+    t.sup.wait_snapshot(SNAPSHOT_WAIT, |sn| {
+        snap_has_path(sn, &three) && snap_has_path(sn, &four) && sn["outputs"].as_object().unwrap().len() == 4
+    });
+    t.restart();
+    let st = t.c.state();
+    let open = sources(&st).iter().filter(|(_, n)| n["path"] == three.as_str() || n["path"] == four.as_str()).count();
+    assert!(open <= 1, "{st}");
+    for (conn, path) in [("VIRTUAL-4", &four), ("VIRTUAL-3", &three)] {
+        plug(&mut t.c, conn, "X1");
+        t.shows(conn, path);
+    }
+}
+
+/// Both missing at one restart, which keeps the first one's wallpaper open, and both there at the next: the
+/// open one is still only that screen's, and All's screen has its own.
+#[test]
+fn two_screens_missing_at_a_restart_and_back_at_the_next_each_have_their_own() {
+    let Some(mut t) = Two::start() else { return };
+    t.same_after_a_restart();
+    t.c.ok("set", json!({"path": "out:VIRTUAL-1.group", "value": "s2"}));
+    let (three, four) = (prog_clip("two_three", 10.0), prog_clip("two_four", 10.0));
+    for (conn, group, path) in [("VIRTUAL-3", "s3", &three), ("VIRTUAL-4", "all", &four)] {
+        plug(&mut t.c, conn, "");
+        t.c.ok("set", json!({"path": format!("out:{conn}.group"), "value": group}));
+        switch_to(&mut t.c, &format!("outs:{group}"), json!({"path": path, "loop": true}));
+        t.shows(conn, path);
+    }
+    t.start_again(&[], |_| {});
+    t.start_again(&["--outputs", "320x180@60,320x180@60,320x180@60,320x180@60"], |sn| {
+        assert_eq!(sn["parked"]["connector"], "VIRTUAL-3", "proves nothing: {}", sn["parked"]);
+    });
+    t.shows("VIRTUAL-3", &three);
+    t.shows("VIRTUAL-4", &four);
+}
+
+/// The only screen there at a restart, its file deleted meanwhile, shows the other one's wallpaper rather than
+/// nothing; with a playlist on it, the playlist's next item and never that one in between.
+#[test]
+fn a_lone_screen_whose_file_is_gone_shows_the_parked_wallpaper_or_its_playlists_next() {
+    for playlist in [false, true] {
+        let Some(mut t) = Two::start() else { return };
+        let (gone, next) = (t.sup.root.join("deleted.mp4"), prog_clip("two_b", 20.0));
+        std::fs::copy(&t.clip, &gone).unwrap();
+        if playlist {
+            let props = json!({"mode": "timer", "interval_ms": 600_000, "outputs": "outs:all"});
+            create_program(&mut t.c, &[s(&gone), &next], props);
+            t.c.ok("program.play", json!({"id": "prog:main"}));
+        } else {
+            switch_to(&mut t.c, "outs:all", json!({"path": s(&gone), "loop": true}));
+        }
+        t.shows("VIRTUAL-1", s(&gone));
+        wait_state(&mut t.c, Duration::from_secs(5), |st| st["transitions"] == json!([]));
+        std::fs::remove_file(&gone).unwrap();
+        let scene = t.scene.clone();
+        t.start_again(&["--outputs", "320x180@60"], |_| {});
+        if !playlist {
+            t.shows("VIRTUAL-1", &scene);
+            continue;
+        }
+        wait_state(&mut t.c, Duration::from_secs(20), |st| {
+            assert_ne!(path_on(st, "VIRTUAL-1"), scene, "the other screen's in between: {st}");
+            path_on(st, "VIRTUAL-1") == next
+        });
+        assert_eq!(t.c.logs("snapshot.pending_failed").len(), 1, "it never failed: proves nothing");
+    }
+}
+
+/// A snapshot from a player that kept no wallpaper for a gone screen loads as it did: the parked one shows.
+#[test]
+fn a_snapshot_without_a_kept_wallpaper_still_restores() {
+    let Some(mut t) = Two::start() else { return };
+    t.gone(["VIRTUAL-1", "VIRTUAL-2"]);
+    t.sup.wait_snapshot(SNAPSHOT_WAIT, |sn| sn["outputs"] == json!({}) && sn["parked"]["id"].is_string());
+    t.start_again(&[], |sn| {
+        for kept in sn["output_props"].as_object_mut().unwrap().values_mut() {
+            let kept = kept.as_object_mut().unwrap();
+            kept.remove("shown");
+            kept.extend([("make".into(), json!("")), ("model".into(), json!(""))]);
+        }
+    });
+    t.shows("VIRTUAL-2", &t.own("VIRTUAL-2"));
+    t.shows("VIRTUAL-1", &t.own("VIRTUAL-2"));
+}
+
+/// All's playlist, whose screen is gone too, never takes the place of the wallpaper kept for the other one.
+#[test]
+fn a_playlist_leaves_the_other_screens_wallpaper_alone() {
+    let Some(mut t) = Two::start() else { return };
+    let items = [prog_clip("two_a", 20.0), prog_clip("two_b", 20.0)];
+    let items: Vec<&str> = items.iter().map(String::as_str).collect();
+    let props = json!({"mode": "timer", "interval_ms": 1500, "outputs": "outs:all", "while_parked": "rotate"});
+    create_program(&mut t.c, &items, props);
+    t.c.ok("program.play", json!({"id": "prog:main"}));
+    t.shows("VIRTUAL-1", items[0]);
+    for conn in ["VIRTUAL-1", "VIRTUAL-2"] {
+        unplug(&mut t.c, conn);
+    }
+    std::thread::sleep(Duration::from_secs(4)); // more than two of its intervals
+    let st = t.c.state();
+    let parked = st["parked"].as_str().unwrap_or("");
+    assert_eq!(st["graph"][parked]["path"], json!(t.scene), "{st}");
+}
+
+/// A playlist on every output (`out:*`) that only moves on chooses nothing new: a screen gone meanwhile keeps its
+/// own wallpaper and its group. Started while that screen is gone, it is the newer choice.
+#[test]
+fn a_playlist_moving_on_leaves_a_gone_screens_wallpaper_alone() {
+    let Some(mut t) = Two::start() else { return };
+    let items = [prog_clip("two_a", 20.0), prog_clip("two_b", 20.0)];
+    let items: Vec<&str> = items.iter().map(String::as_str).collect();
+    create_program(&mut t.c, &items, json!({"mode": "timer", "interval_ms": 600_000, "outputs": "out:*"}));
+    t.c.ok("program.play", json!({"id": "prog:main"}));
+    t.shows("VIRTUAL-1", items[0]);
+    switch_to(&mut t.c, "outs:s1", json!({"kind": "scene", "path": t.scene}));
+    t.shows("VIRTUAL-2", &t.own("VIRTUAL-2"));
+    unplug(&mut t.c, "VIRTUAL-2");
+    t.c.ok("set", json!({"path": "prog:main.interval_ms", "value": 500}));
+    t.shows("VIRTUAL-1", items[1]);
+    t.c.ok("set", json!({"path": "prog:main.interval_ms", "value": 600_000}));
+    plug(&mut t.c, "VIRTUAL-2", "X1");
+    t.shows("VIRTUAL-2", &t.own("VIRTUAL-2"));
+    assert_eq!(t.c.get("out:VIRTUAL-2.group"), json!("s1"));
+    unplug(&mut t.c, "VIRTUAL-2");
+    t.c.ok("program.play", json!({"id": "prog:main", "index": 0}));
+    t.shows("VIRTUAL-1", items[0]);
+    plug(&mut t.c, "VIRTUAL-2", "X1");
+    t.shows("VIRTUAL-2", items[0]);
+}
+
+/// The player restarts with the playlist's screen and the other one still missing: the playlist goes on
+/// once its screen is back, whichever of the two wallpapers the restarted player keeps open.
+#[test]
+fn a_playlist_missing_at_a_restart_goes_on_when_its_screen_is_back() {
+    let Some(mut t) = Two::start() else { return };
+    let items = [prog_clip("two_a", 20.0), prog_clip("two_b", 20.0)];
+    let items: Vec<&str> = items.iter().map(String::as_str).collect();
+    let single = prog_clip("two_three", 10.0);
+    for (list, other) in [("VIRTUAL-3", "VIRTUAL-4"), ("VIRTUAL-4", "VIRTUAL-3")] {
+        for conn in [list, other] {
+            plug(&mut t.c, conn, "X1");
+            t.c.ok("set", json!({"path": format!("out:{conn}.group"), "value": conn}));
+        }
+        switch_to(&mut t.c, &format!("outs:{other}"), json!({"path": single, "loop": true}));
+        let props = json!({"mode": "timer", "interval_ms": 600_000, "outputs": format!("outs:{list}")});
+        create_program(&mut t.c, &items, props);
+        t.c.ok("program.play", json!({"id": "prog:main"}));
+        t.shows(other, &single);
+        t.shows(list, items[0]);
+        t.sup.wait_snapshot(SNAPSHOT_WAIT, |sn| {
+            // where each is too: the last round's snapshot has them the other way round
+            let on = |conn: &str| &sn["sources"][sn["outputs"][conn]["content"].as_str().unwrap_or("")]["path"];
+            snap_program(sn, items[0], 0.0) && on(list) == items[0] && on(other) == single.as_str()
+        });
+        t.restart();
+        println!("the playlist on {list}");
+        for conn in [other, list] {
+            plug(&mut t.c, conn, "X1");
+        }
+        t.shows(other, &single);
+        t.shows(list, items[0]);
+        t.c.ok("set", json!({"path": "prog:main.interval_ms", "value": 500}));
+        t.shows(list, items[1]);
+        t.c.ok("destroy", json!({"id": "prog:main"}));
+        for conn in [list, other] {
+            unplug(&mut t.c, conn);
+        }
+    }
+}
+
+/// A playlist on one screen and a single wallpaper on the other: both come back, whichever went first,
+/// a restart of the player in between or not, and the playlist goes on.
+#[test]
+fn a_playlist_and_a_wallpaper_each_come_back() {
+    let Some(mut t) = Two::start() else { return };
+    let items = [prog_clip("two_a", 20.0), prog_clip("two_b", 20.0)];
+    let items: Vec<&str> = items.iter().map(String::as_str).collect();
+    for conn in ["VIRTUAL-1", "VIRTUAL-2"] {
+        unplug(&mut t.c, conn);
+        plug(&mut t.c, conn, "");
+    }
+    t.c.ok("set", json!({"path": "out:VIRTUAL-2.group", "value": "s1"}));
+    switch_to(&mut t.c, "outs:s1", json!({"kind": "scene", "path": t.scene}));
+    let props = json!({"mode": "timer", "interval_ms": 600_000, "outputs": "outs:all", "while_parked": "hold"});
+    create_program(&mut t.c, &items, props);
+    t.c.ok("program.play", json!({"id": "prog:main"}));
+    for restart in [false, true] {
+        for gone in BOTH {
+            t.shows("VIRTUAL-1", items[0]);
+            t.shows("VIRTUAL-2", &t.own("VIRTUAL-2"));
+            wait_state(&mut t.c, Duration::from_secs(5), |st| st["programs"][0]["phase"] == "playing");
+            for conn in gone {
+                unplug(&mut t.c, conn);
+            }
+            if restart {
+                // this round's: the last one to go is the parked one
+                let last = if gone[1] == "VIRTUAL-1" { items[0].to_string() } else { t.own("VIRTUAL-2") };
+                t.sup.wait_snapshot(SNAPSHOT_WAIT, |sn| {
+                    let pk = sn["parked"]["id"].as_str().unwrap_or("");
+                    sn["outputs"] == json!({}) && sn["sources"][pk]["path"] == last.as_str()
+                });
+                t.restart();
+            } else {
+                for conn in gone {
+                    plug(&mut t.c, conn, "");
+                }
+            }
+            println!("{gone:?} gone, restart: {restart}");
+            t.shows("VIRTUAL-1", items[0]);
+            t.shows("VIRTUAL-2", &t.own("VIRTUAL-2"));
+            wait_state(&mut t.c, Duration::from_secs(5), |st| st["programs"][0]["phase"] == "playing");
+        }
+    }
+    t.c.ok("set", json!({"path": "prog:main.interval_ms", "value": 500}));
+    t.shows("VIRTUAL-1", items[1]);
+}
+
+/// A mute while a screen is unplugged holds for the wallpaper it comes back with.
+#[test]
+fn a_wallpaper_kept_for_a_screen_comes_back_muted() {
+    let Some(mut t) = Two::start() else { return };
+    t.gone(["VIRTUAL-1", "VIRTUAL-2"]);
+    let file = t.sup.root.join("config/liascape/user_mute.state");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "true").unwrap();
+    plug(&mut t.c, "VIRTUAL-1", "X1");
+    let st = t.shows("VIRTUAL-1", &t.own("VIRTUAL-1"));
+    assert_eq!(st["graph"][content(&st, "VIRTUAL-1")]["gain"]["mute"], json!(-96.0), "{st}");
+}
+
 /// A scene shown when the compositor crashes is saved at its scene time
 /// (`time_pos`, refreshed while it plays) and restored there by the restarted child, on a
 /// fresh worker (the old one died with its compositor: PDEATHSIG).

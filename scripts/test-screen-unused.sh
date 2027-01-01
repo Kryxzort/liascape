@@ -6,7 +6,8 @@
 # other screen (it keeps its frames, position and gain), many toggles at once and in a row, a held mouse button, a
 # layer set meanwhile, off in a transition, while paused and while a scene loads, unplugged and replugged, the last
 # screen in use, a crash restore. And a screen in use that gets another scale or place, and what a screen unplugged and
-# back shows with no app to put it right: its fit (a restart in between too), its own playlist.
+# back shows with no app to put it right: its fit (a restart in between too), its own playlist, its own wallpaper when
+# both screens slept.
 # Hermetic: a temp HOME / XDG dirs, its own Sway (WLR_BACKENDS=headless) and player socket, no audio (`--ao null`), the
 # fake VRAM probe, synthetic scenes (no LWE, no assets). Never the desktop's compositor or player. Takes the test lock.
 #
@@ -445,5 +446,38 @@ stays "and keeps it" $B blue
 goes_on "its playlist goes on too" s1 $B cyan
 sees "$A is still on its own" $A yellow
 no_trouble "nothing went wrong around the playlists"
+echo "== two screens with a wallpaper each, both asleep"
+# A video on $A (All's) and a scene on $B (its own, group s1), no playlist: whichever screen goes last or wakes first, each
+# comes back with its own. A colour of the other's is the bug, the background a blank screen.
+each_own() { # what the part before left is over, both screens there, a wallpaper each
+  ctl stop >/dev/null; for o in $A $B; do has $o 1 || plug $o; done
+  put "out:$B.group" '"s1"' || bad "the group was refused"
+  play outs:all "$(clip green)" 300; play outs:s1 "{\"kind\":\"scene\",\"path\":\"$T/pad\"}" 300
+  sees "$1: $A plays its video" $A green; sees "$1: $B plays its scene" $B white
+  wait_for '[ "$(moving)" = 0 ]' || bad "the switches never ended"
+}
+asleep() { # <output> <output>: both go, in that order
+  unplug "$1"; sleep 0.5; unplug "$2"
+  [ "$(ctl state | jq '.outputs | length')" = 0 ] || bad "an output is left: proves nothing"
+  sleep 1
+}
+own_of() { [ "$1" = $A ] && echo green || echo white; }
+awake() { # <name> <output> <output>: both back, in that order, each with its own
+  plug "$2"; sees "$1: $2, back first, shows its own" "$2" "$(own_of "$2")"
+  plug "$3"; sees "$1: $3, back after it, shows its own" "$3" "$(own_of "$3")"
+  stays "$1: $2 keeps its own" "$2" "$(own_of "$2")"
+}
+for gone in "$A $B" "$B $A"; do
+  for back in "$A $B" "$B $A"; do
+    n="off ${gone//HEADLESS-/}, on ${back//HEADLESS-/}"
+    each_own "$n"; asleep $gone; awake "$n" $back
+  done
+  n="off ${gone//HEADLESS-/}, then a restart"
+  each_own "$n"; asleep $gone; sleep 3   # the snapshot
+  crash; start --restore
+  [ "$(ctl state | jq '.outputs | length')" = 0 ] || bad "a screen was there at the restart: proves nothing"
+  awake "$n" $gone
+done
+no_trouble "nothing went wrong around the sleep"
 echo "RESULT pass=$PASS fail=$FAIL"
 [ "$FAIL" = 0 ]

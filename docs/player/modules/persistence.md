@@ -10,7 +10,7 @@ What the player shows, so a restarted player comes back with the same wallpaper 
 
 - **Content.** `player` (settable player props: `debug`, `paused`, the cover/automute/VRAM settings); per present
   connector its content (a source key), non-default output props and main-layer settings; `output_props` of
-  absent connectors; per referenced source its kind, path, position, paused, speed, loop, set gain slots
+  absent connectors, with the wallpaper each had (`shown`); per referenced source its kind, path, position, paused, speed, loop, set gain slots
   (transient `xfade`/`anticlick`/`pause` excluded), every other settable prop, `transition_target`, and
   `broken` for a scene past its restart budget; `parked`; each program's dynamic state (its definition is
   `program.json`, [programs.md](programs.md)). Source keys are references inside the file only: a restore mints
@@ -31,7 +31,7 @@ What the player shows, so a restarted player comes back with the same wallpaper 
 - **Restore.** After the initial outputs exist: player props; each present saved connector gets its props,
   layer settings and content at exactly the saved position (the 2 s refresh bounds the drift); an absent saved
   connector keeps its props and layer settings, and its content is parked for that connector (`Parked::connector`, shown first when
-  it appears; only one wallpaper can be parked — others log `snapshot.dropped`), or shown on an output in use of
+  it appears; only one is parked, every missing connector's is kept as data in `output_props`, `shown`), or shown on an output in use of
   the same group that nothing else gives a picture (only monitors out of use are connected, or the one monitor is on
   another connector); a present connector the file didn't know shows the current wallpaper. A value the schema rejects is skipped (`snapshot.prop_rejected`,
   `snapshot.source_failed`).
@@ -50,7 +50,7 @@ What the player shows, so a restarted player comes back with the same wallpaper 
   broken display (its preview, or nothing without one) and stays referenced, so the next snapshot saves it
   `broken`; any other failure with no picture (a file that won't open, a VRAM stop) leaves the layers empty and
   retires the source, as does a wait past `READY_TIMEOUT` (`LOADING_READY_TIMEOUT` while the scene reports its
-  load). A hold (low VRAM, covered) keeps sources from loading, so its time doesn't count. Logged as
+  load). The only output in use shows the parked wallpaper then, unless a started program or a switch covers it. A hold (low VRAM, covered) keeps sources from loading, so its time doesn't count. Logged as
   `snapshot.pending_shown` / `_dropped` / `_failed` / `_timeout`.
 - **A start for a switch** (`serve --restore --switch-follows <outputs>`, the backend's cold Play). Opening the restored
   wallpaper beside the switch's own costs that one's first frame over 100 ms, for a picture nobody sees. So the

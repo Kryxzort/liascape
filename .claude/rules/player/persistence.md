@@ -47,6 +47,16 @@ restart: `.claude/rules/backend/player-adapter.md`.
   `restore_broken_scene_shows_its_preview`, `restore_pending_dropped_on_error`, `restore_pending_times_out`,
   `restore_pending_outlives_a_refused_switch`, `restore_preview_shows_while_the_worker_restarts`,
   `src/player/tests/supervise.rs` `restore_wait_survives_a_low_vram_hold`.
+- Park at most one wallpaper at a restore; every other missing output's stays data in `output_props` (`shown`), and one that
+  kept its own never gets another group's parked one. Guards: `src/player/tests/supervise.rs`
+  `two_screens_missing_at_a_restart_each_get_their_own_back`, `a_restart_while_both_screens_are_gone_keeps_both_wallpapers`,
+  `two_screens_missing_at_a_restart_and_back_at_the_next_each_have_their_own`,
+  `a_snapshot_without_a_kept_wallpaper_still_restores`.
+- Never check on the runtime thread whether a kept wallpaper's file is there (a stalled disk would hold every screen):
+  restore it, and when its wait fails, the only output in use takes the parked one (`Runtime::show_pending`), never in a
+  started program's or a switch's place. Guards: `src/player/tests/supervise.rs`
+  `a_lone_screen_whose_file_is_gone_shows_the_parked_wallpaper_or_its_playlists_next`,
+  `a_wallpaper_kept_for_a_screen_needs_the_same_monitor`.
 - `--switch-follows` skips only the opening of a restored source (`Runtime::skipped`): keep its node, wait and program, so
   everything else restores as ever. Never retire it before the switch's picture is on its layers, and never leave a layer
   empty with one standing by: whatever ends the switch opens it at once, and `switch_wait` after the restore it opens beside a

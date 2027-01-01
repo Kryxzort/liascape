@@ -7,7 +7,7 @@
 //! (a source id from `sources`, or `null`), its settable output props (`layer`, `paused`)
 //! and its main layer's settings (`fit`, `viewport`, `opacity`); `output_props` — the
 //! remembered props of connectors that are not present (an unplugged monitor keeps its
-//! `layer`); `sources` — per referenced source: `kind`, `path`, `position`, `paused`,
+//! `layer` and, as data, its wallpaper: `screen_memory`); `sources` — per referenced source: `kind`, `path`, `position`, `paused`,
 //! `speed`, `loop`, `gains` (every set slot except the transient `xfade`/`anticlick`) and
 //! every other settable per-source prop (`color`, `hwdec`, `no_audio`, …); `parked` — the
 //! parked wallpaper (`{id, resume_paused, connector}`), if any.
@@ -112,8 +112,8 @@ pub struct OutputSnap {
     /// the monitor it belongs to, like `props`.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub standby_layout: Map<String, Value>,
-    /// Settable output props (`layer`, `paused`) that differ from their defaults; beside any, or any
-    /// such setting of `layer`, the monitor they belong to (`make`, `model`).
+    /// Settable output props (`layer`, `paused`) that differ from their defaults; beside any, any
+    /// such setting of `layer` or a `content`, the monitor they belong to (`make`, `model`).
     #[serde(default)]
     pub props: Map<String, Value>,
     /// The main layer's settings (`fit`, `viewport`, `opacity`).
@@ -458,7 +458,7 @@ pub fn capture(c: &Capture) -> Snapshot {
                 layer.insert("fit".into(), Value::String(f.as_str().into()));
             }
         }
-        if !props.is_empty() || !screen_memory::changed(&layer).is_empty() {
+        if content.is_some() || !props.is_empty() || !screen_memory::changed(&layer).is_empty() {
             // the monitor they belong to, the layer's too (`Runtime::apply_remembered`)
             for k in screen_memory::IDENTITY {
                 props.insert(k.into(), Value::String(get_str(g, &out, k)));
@@ -929,11 +929,19 @@ mod tests {
         g.set(&p("lay:DP-1:main.fit"), PropValue::Str("fit".into())).unwrap();
         let s = cap(&g, &Animator::new(), &[]);
         assert_eq!(
-            Value::Object(screen_memory::of_saved(&s.outputs["DP-1"])),
+            Value::Object(screen_memory::of_saved(&s, "DP-1", &s.outputs["DP-1"])),
             json!({"make": "Acme", "model": "X1", "main": {"fit": "fit"}})
         );
         assert!(s.outputs["DP-2"].props.is_empty(), "{:?}", s.outputs["DP-2"]);
-        assert!(screen_memory::of_saved(&s.outputs["DP-2"]).is_empty());
+        assert!(screen_memory::of_saved(&s, "DP-2", &s.outputs["DP-2"]).is_empty());
+        // and so does a wallpaper alone
+        let red = json!({"kind": "color", "color": [255, 0, 0]});
+        let id = g.create(NodeKind::Source, None, red.as_object().unwrap().clone()).unwrap();
+        g.set(&p("lay:DP-2:main.content"), PropValue::Str(id)).unwrap();
+        let s = cap(&g, &Animator::new(), &[]);
+        let kept = screen_memory::of_saved(&s, "DP-2", &s.outputs["DP-2"]);
+        assert_eq!(kept["model"], json!("X2"));
+        assert_eq!(screen_memory::shown(&kept).unwrap().source.kind, "color");
     }
 
     /// A scene past its restart budget (`broken`, observed) is saved
