@@ -412,6 +412,11 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       light themes, or a shadow behind the words.
 
 ## liascape-player
+- [ ] The first scene after a boot takes about 3 s to show: measured once at a real login (release player, its own scene),
+      from the restore: 0.6 s until the worker is started, 0.2 s its start, 2.2 s from `worker.ready` to `scene.fonts`, the
+      picture at 3.0 s. A debug build's synthetic scene takes 0.22 s warm, 0.28 to 0.32 s with the worker's files out of the
+      page cache, so the worker alone isn't it. Log the parts of the 2.2 s (reading the package, textures, shader builds, the
+      driver) at a cold start first, then shorten the longest.
 - [ ] For 0.1.0 if ordinary defaults show it too: auto-mute (on by default) may cost far more than it should while no other
       app makes a sound. Seen once, in 20 s of a debug player on a private PipeWire with a paused stand-in media player that
       has no stream, "Only mute for media players" on: the process woke 1001 times a second and used 47 ms of CPU a second,
