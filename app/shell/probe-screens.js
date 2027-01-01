@@ -107,6 +107,7 @@
 //                          heard; a value set on one screen plays and is saved there alone; the picker's move sends nothing; a reset
 //                          goes back to what it inherits, named; saved over a reload; it opens on the carousel's screen; an
 //                          unplugged one with values stays
+//   screens:item:reset     a volume and a speed the same everywhere reset straight after a drag: a screen with its own plays at its own
 //   screens:item:undo      "Same everywhere" straight after a drag: All's value everywhere, no dialog, Undo brings the rest back
 //   screens:item:props     a scene's properties the same way; the section stays put while the picker moves
 //   screens:item:motion    the picker's row fades in and out and what is below glides (motion off: takes its place at once); 1400 and 800 px,
@@ -1501,6 +1502,23 @@ app.whenReady().then(async () => {
       await unplug("VIRTUAL-2"); await waitFor(async () => !(await setup(s2)).connected, 3000); await sleep(500);
       try { const c3 = await choice(); if (c3?.place !== "All screens") v.push(`VIRTUAL-2 unplugged: ${J(c3)}`); await pickPlace("VIRTUAL-2"); const c4 = await choice(); if (c4.who !== "Not connected now") v.push(`it picked: ${J(c4)}`); await isAt(v, "it unplugged", "volume", { value: 30, tag: null, back: "Global" }); }
       finally { await plug("VIRTUAL-2"); await waitFor(async () => (await setup(s2)).connected, 5000); }
+      return v;
+    });
+
+    await cell("screens:item:reset", async () => {
+      const v = []; const { s2, p, gl } = await bothK2();
+      try {
+        await http("POST", `/screens/${s2}`, { volume: 70, speed: 1.5 }); if (!(await gainIs("VIRTUAL-2", 70))) return [`VIRTUAL-2 never went to its own 70 % (${await gain("VIRTUAL-2")} dB): proved nothing`];
+        const speed = async () => (await ctl.call("get", { path: `${(await shown())["VIRTUAL-2"].src}.speed` })).value;
+        for (const [r, x] of [["volume", 40], ["speed", 2]]) {
+          // dragged and reset at once: a preview of the drag still waits for its turn
+          await itemSpy(); await slide(r, x - (r === "volume" ? 1 : 0.1)); await slide(r, x); await js(`${SROW(r)}.querySelector(".mini.ico").click(); return true`); await sleep(1200);
+          const out = await sent(); if (!out.some((s) => s[0] === `/library/${r}`) || !out.some((s) => s[0] === "/preview")) return [...v, `${r}: ${J(out)} sent: proved nothing`];
+          const it = await libOf(p); if (it.volumeOverride != null || it.speedOverride != null) v.push(`${r} reset: saved ${J([it.volumeOverride, it.speedOverride])}`);
+          if (!(await gainIs("VIRTUAL-1", gl)) || !(await gainIs("VIRTUAL-2", 70))) v.push(`${r} reset: ${await gain("VIRTUAL-1")} / ${await gain("VIRTUAL-2")} dB (want ${gl} % / its own 70 %)`);
+          if (Math.abs((await speed()) - 1.5) > 0.001) v.push(`${r} reset: VIRTUAL-2 at ${await speed()}× (want its own 1.5×)`);
+        }
+      } finally { await http("POST", `/screens/${s2}`, { volume: null, speed: null }); }
       return v;
     });
 

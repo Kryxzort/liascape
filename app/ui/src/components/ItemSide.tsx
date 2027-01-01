@@ -215,10 +215,11 @@ export function ItemSide({ tab, w, lib, libTargets, hide, clearSel, onRemoved, o
     queuePreview({ volume: v });
     queuePersist("vol", () => saveVolume(v));
   };
+  // A reset plays by its save alone: each screen at what it has there. A preview names one value, which a screen with its own
+  // would keep, and one still waiting would land after the save. Guard: probe-screens screens:item:reset
   const resetVolume = () => {
-    setVolOv(false); setVol(volNow.under); dropPersist("vol");
+    setVolOv(false); setVol(volNow.under); dropPersist("vol"); prevRef.current.vol = null;
     patchValue("volume", null); saveVolume(null);
-    queuePreview({ volume: volNow.under });
   };
   const setSpeed = (v: number) => {
     setSpd(v); setSpdOv(true);
@@ -227,9 +228,8 @@ export function ItemSide({ tab, w, lib, libTargets, hide, clearSel, onRemoved, o
     queuePersist("spd", () => saveSpeed(v));
   };
   const resetSpeed = () => {
-    setSpdOv(false); setSpd(spdNow.under); dropPersist("spd");
+    setSpdOv(false); setSpd(spdNow.under); dropPersist("spd"); prevRef.current.spd = null;
     patchValue("speed", null); saveSpeed(null);
-    queuePreview({ speed: spdNow.under });
   };
   // The choice. What was just set is saved first: it belongs to the choice it was made under. The switch moves at once, the
   // picker comes with the answer; a refused one says why and the switch goes back.
