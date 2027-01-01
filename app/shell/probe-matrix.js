@@ -4487,6 +4487,9 @@ C["load:duringRestart"] = { states: ["single"], noSwitch: true, async run(c) {
     c.tCur = back(/\/current/); c.tWs = back(/\/events/);
     c.shows = await waitFor(async () => { const p = (c.page = await ui(`return { marks: m.playing().cards, line: document.querySelector(".playlist-bar-head .status [data-st=playing]")?.textContent ?? null };`));
       return p.marks.length === 1 && p.marks[0] === TITLE(c.target) && (p.line ?? "").includes(TITLE(c.target)); }, 6000, 100);
+    // /current and the page name the restored wallpaper while it still loads (`outputs[].pending`): the screen is judged once it
+    // shows, however slow that load was. One that never does fails the oracle
+    await waitFor(async () => { const o = Object.values((await ctl.call("state")).outputs ?? {}); return o.length > 0 && o.every((x) => !x.pending); }, 10000, 50);
   }, check(c) {
     const t = TITLE(c.target);
     if (!c.held) return ["the page's first /current and /events were never seen — nothing was held, proved nothing"];
