@@ -78,7 +78,7 @@ public static class SceneFiles
 
         string dir = Path.Combine(Root, Guid.NewGuid().ToString("N")[..12]);
         string name = SafeName(Path.GetFileName(source), ext);
-        string to = Path.Combine(dir, name), part = Path.Combine(dir, ".part-" + name);
+        string to = Path.Combine(dir, name), part = Path.Combine(dir, ".part." + ext); // never longer than `name`, which may be as long as a file's can be
         string? why;
         try
         {

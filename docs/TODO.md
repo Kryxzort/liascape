@@ -297,7 +297,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 69. [ ] Smaller faults of scene options and a wallpaper's own settings, read in the code, not reproduced:
        - a clicked scene option waits for the scene's loudness estimate, seconds for a sound never measured
          (`LiascapePlayerMedia.ApplySceneProps`; one pass on purpose, so no sound plays at the old level: decide);
-       - a picked file whose name is over 249 bytes is refused (`SceneFiles.Take`'s temporary name);
        - a volume or speed reset previews the wallpaper-wide value after the save, so a screen with its own can play at the
          wrong one until the next change (`ItemSide.tsx` `resetVolume`, `resetSpeed`);
        - a checkbox clicked twice quickly can flash its first answer, and an option saved by closing the sidebar shows its

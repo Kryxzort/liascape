@@ -1869,6 +1869,10 @@ public static class LiascapePlayerSelfTest
             }
             Took("a PNG", "tint.png", false, null);
             Took("a GIF (any case)", "Blink.GIF", false, null);
+            // 253 bytes in 87 characters: a name the file system takes, with no room for a longer one made from it
+            string longest = new string('界', 83) + ".png";
+            File.WriteAllBytes(P(longest), png);
+            Took("a name as long as a file's can be", longest, false, null);
             Took("a video where the scene takes one", "clip.mp4", true, null);
             Took("a video where the scene takes a picture", "clip.mp4", false, "this scene takes a picture here, not a video");
             Took("a WebP", "pic.webp", true,
@@ -1884,8 +1888,8 @@ public static class LiascapePlayerSelfTest
             SceneFiles.BeforeCopy = s => { if (s == P("grows.png")) { using var f = File.OpenWrite(s); f.SetLength(SceneFiles.MaxPictureBytes + 1); } };
             try { Took("a picture that grows past 64 MiB while it is copied", "grows.png", false, "over 64 MiB: too big for a scene's picture"); }
             finally { SceneFiles.BeforeCopy = null; }
-            if (Directory.GetDirectories(store).Length != 3)
-                fails.Add($"scene files: {Directory.GetDirectories(store).Length} pick folders, want 3 (a refusal leaves nothing behind)");
+            if (Directory.GetDirectories(store).Length != 4)
+                fails.Add($"scene files: {Directory.GetDirectories(store).Length} pick folders, want 4 (a refusal leaves nothing behind)");
 
             // only a copy the store made counts as a picked file
             var tint = SceneFiles.Take(P("tint.png"), false).Path!;
