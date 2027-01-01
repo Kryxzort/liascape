@@ -409,10 +409,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       runs outside the index lock); a delete's folder that can't be read is left out of the list without a word; and a
       Workshop item that comes into the other Workshop folder during its restore, or is there as an index entry alone, is
       then in the library twice.
-- [ ] The green and red words are hard to read in the light themes: on a dialog `Success` has a
-      contrast of 2.2 to 3.9:1 in seven of the eight ("… is back" in the deleted wallpapers' list, "In your library" when
-      importing) and `Danger` 2.9 to 4.5:1 in all eight, where small words want 4.5:1. Darken them in
-      `src/backend/Helpers/ThemeService.cs` like `Warn`, and measure with `app/shell/warn-contrast.js`.
+- [ ] Needs the owner's eye: the red and green words are weak in some dark themes too. On a theme's own grounds 18 dark themes
+      have a `Danger` under 4.5:1 somewhere (Nord worst at 2.5, Kanagawa Wave and Solarized Dark 2.8) and four a `Success`
+      (Rosé Pine 2.0, Rosé Pine Moon 2.7, Solarized Dark 3.9, Kanagawa Wave 4.0). Lighter reds there look pinker (Nord's
+      `#bf616a` would be about `#f9959d`): `src/backend/Helpers/ThemeService.cs`, then drop `lightOnly` from the probes.
 - [ ] In a light theme Settings' words are hard to read over a dark wallpaper: its cards are half see-through on purpose, and
       over black Latte's own text has a contrast of 1.6:1 (the warnings the same). Needs the owner's eye: a denser card in
       light themes, or a shadow behind the words.

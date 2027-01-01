@@ -15,6 +15,4 @@ export const ALLOWED = [
     sel: /^\.qr-box$/, prop: /^background$/, literal: /^#fff$/ },
   { why: "the loading shimmer is white light passing over the placeholder: a sheen, not a theme colour",
     sel: /^\.skel::after$/, prop: /^background$/, literal: /^rgba\(255,255,255,\.(10|27)\)$/ },
-  { why: "the solid danger button's letters: one dark ink that reads on every theme's red (the accent has --accent-fg, danger has no ink of its own)",
-    sel: /^\.btn\.danger\.solid$/, prop: /^color$/, literal: /^#1a1015$/ },
 ];

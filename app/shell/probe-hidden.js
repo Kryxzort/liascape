@@ -920,6 +920,17 @@ app.whenReady().then(async () => {
         await load(); await openTrash(2); await inDialog(".trash-all");
         await inDialog("[data-trash-restore]");
         if (!(await waitFor(async () => J((await rows()).map((r) => r.t)) === J(["k1"]), 6000))) v.push(`left: ${J(await rows())}`);
+        await sleep(400);
+        v.push(...await warnReads(win, "trash-back", { "a restore's words": `${TD} [data-trash-note]:not(.refused)` }, { lightOnly: true }));
+        // the solid red button on the same page: armed, judged, never pressed
+        await key("Escape");
+        await waitFor(() => js(`!document.querySelector("${TD}")`), 3000);
+        await page(`[...document.querySelectorAll(".settings .btn.danger")].find((b) => b.textContent === "Reset Settings").click();`);
+        if (!(await waitFor(() => js(`!!document.querySelector(".settings .btn.danger.solid")`), 6000))) v.push("Reset Settings never armed");
+        else {
+          v.push(...await warnReads(win, "danger-solid", { "the solid red button's letters": ".settings .btn.danger.solid" }));
+          await page(`const b = document.querySelector(".settings .btn.danger.solid"); [...b.parentElement.querySelectorAll(".btn.ghost")].find((x) => x.textContent === "Cancel").click();`);
+        }
         if (!fs.readFileSync(file).equals(theirs)) v.push("the wallpaper in the library under k1's name was changed");
         return v;
       } finally {

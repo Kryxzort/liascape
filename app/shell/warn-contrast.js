@@ -1,8 +1,10 @@
-// Is every warning readable? The probes that put a warning on screen call this in that state: in every theme of GET /themes the
-// warning's own colour is judged against the pixels behind it (the page captured with the warning's ink transparent, so a
+// Is every warning readable, and every green and red word? The probes that put one on screen call this in that state: in every
+// theme of GET /themes its own colour is judged against the pixels behind it (the page captured with its ink transparent, so a
 // translucent fill, a gradient or a picture under it counts as it is drawn): 4.5:1 for words, 3:1 for a glyph. Settings' wallpaper
 // (.settings-bg) is hidden for it: its cards are half see-through on purpose, so there the picture decides, not the theme.
 //   v.push(...await warnReads(win, "trash", { "the refused reason": ".trash-why.refused", "its glyph": "svg.x" }));
+// `{ lightOnly: true }` demands it of the light themes alone and only logs the dark ones' worst: --success and --danger written as
+// words, whose dark values are the palettes' own. Words on a fill of theirs pass in every theme.
 // One cell a kind of warning and ground is enough (a dialog's words, a card's chip, Settings' notice): the colour is one token.
 // A selector that matches nothing shown fails ("proved nothing"). Logs each one's contrast in Latte and Mocha and its worst
 // theme; shots <LIASCAPE_OUT>/warn-<name>-{latte,mocha}.png. The themes are put on the page alone (its --vars), never saved.
@@ -22,6 +24,7 @@ function rgba(s) {
   const n = (s.match(/[\d.]+(?:e-?\d+)?/g) ?? []).map(Number);
   if (/^rgba?\(/.test(s)) return [n[0], n[1], n[2], n[3] ?? 1];
   if (/^color\(srgb /.test(s)) return [n[0] * 255, n[1] * 255, n[2] * 255, n[3] ?? 1];
+  if (/^oklch\([01] 0 /.test(s)) return [n[0] * 255, n[0] * 255, n[0] * 255, n[3] ?? 1]; // the black or white ink on a --success / --danger fill
   throw new Error(`warn-contrast can't read the colour ${s}`);
 }
 
@@ -55,7 +58,7 @@ const PAGE = `window.__wc = window.__wc ?? {
   end() { this.ink(true); this.style.remove(); this.mark.remove(); this.root.style.cssText = this.css; this.root.classList.toggle("theme-light", this.light); delete window.__wc; },
 }; true`;
 
-async function warnReads(win, name, kinds) {
+async function warnReads(win, name, kinds, { lightOnly = false } = {}) {
   const js = (code) => win.webContents.executeJavaScript(code), v = [];
   // `still`: wait for two captures alike (a tile drawn late), at most 10: a clip may be playing beside the warning
   const capture = async (still) => {
@@ -103,13 +106,15 @@ async function warnReads(win, name, kinds) {
           all.push(ratio([r, g, b].map((c, j) => c * al + bg[j] * (1 - al)), bg));
         }
         all.sort((x, y) => x - y);
-        got[i].push([t.name, all.length ? all[Math.floor(all.length * 0.05)] : 0]);
+        got[i].push([t.name, all.length ? all[Math.floor(all.length * 0.05)] : 0, light]);
       });
       els.r.forEach((e, i) => { if (t === themes[0]) got[i].need = e.svg ? ICON : TEXT; });
     }
     got.forEach((g, i) => {
-      const of = (n) => g.find(([t]) => t === n)?.[1].toFixed(2), low = g.filter(([, c]) => c < g.need).sort((a, b) => a[1] - b[1]), worst = [...g].sort((a, b) => a[1] - b[1])[0];
-      console.log(`        contrast, ${labels[i]}: Latte ${of(SHOTS.latte)}, Mocha ${of(SHOTS.mocha)}, worst ${worst[1].toFixed(2)} (${worst[0]}), want ${g.need}`);
+      const of = (n) => g.find(([t]) => t === n)?.[1].toFixed(2), byC = [...g].sort((a, b) => a[1] - b[1]), held = lightOnly ? byC.filter((x) => x[2]) : byC, low = held.filter(([, c]) => c < g.need), worst = held[0];
+      if (!worst) { v.push(`${labels[i]}: no light theme — its contrast proved nothing`); return; }
+      const dark = lightOnly ? `; the dark themes' worst, not held to it: ${byC.filter((x) => !x[2]).slice(0, 3).map(([t, c]) => `${t} ${c.toFixed(2)}`).join(", ")}` : "";
+      console.log(`        contrast, ${labels[i]}: Latte ${of(SHOTS.latte)}, Mocha ${of(SHOTS.mocha)}, worst ${worst[1].toFixed(2)} (${worst[0]}), want ${g.need}${dark}`);
       if (low.length) v.push(`${labels[i]} is hard to read (want ${g.need}:1): ${low.map(([t, c]) => `${t} ${c.toFixed(2)}`).join(", ")}`);
     });
   } finally { await js(`window.__wc?.end(); true`); }

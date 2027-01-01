@@ -87,6 +87,7 @@ const E = process.env;
 const U = E.LIASCAPE_URL;
 const { withToken, authHeaders } = require("./api-auth"); // the backend's API token (.claude/rules/backend/api.md § Security)
 const OUT = E.LIASCAPE_OUT;
+const { warnReads } = require("./warn-contrast"); // every warning, green and red word readable
 const ONLY = require("./cell-filter")(E); // --only, and on a parallel stack its share of the cells (cell-filter.js)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const J = JSON.stringify;
@@ -1149,6 +1150,7 @@ app.whenReady().then(async () => {
       if (col.have !== col.success) v.push(`"In your library" ${col.have}, want --success ${col.success}`);
       if (col.gico !== col.accent) v.push(`group chip ${col.gico}, want --accent ${col.accent}`);
       await shot("look", ".imp-modal");
+      v.push(...await warnReads(win, "import-have", { "\"In your library\"": ".imp-have" }, { lightOnly: true }));
       await js(`document.documentElement.classList.add("bg-live"); return true`); await sleep(200);
       const fill = await js(`return getComputedStyle(document.querySelector(".imp-modal")).backgroundColor`);
       if (/rgba\(0, 0, 0, 0\)|transparent/.test(fill)) v.push(`bg-live: the dialog lost its fill (${fill})`);

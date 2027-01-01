@@ -175,6 +175,7 @@ const TI = require("./type-icon"); // a card's type icon and the sidebar's type 
 const PXC = require("./pixel-centre"); // a chip's glyph centred as drawn, in pixels
 const NF = "await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));"; // in-page: two frames pass
 const OUT = E.LIASCAPE_OUT;
+const { warnReads } = require("./warn-contrast"); // every warning, green and red word readable
 const ONLY = require("./cell-filter")(E); // --only (cell-filter.js)
 const BS = require("./browse-source"); // Browse's sources: the /browse/many shim over this probe's /browse stub, only(name)
 // shards: one stack — the Workshop cells (wf:cycle …) act on the column wf:workshopOnly opened: split by name they would
@@ -567,6 +568,7 @@ app.whenReady().then(async () => {
           dl: m.qa(".card .dl-btn").length, row: !!m.q('[data-wf-tag="@library"]') };`);
         if (!r0.row) v.push("no In my library row");
         if (r0.owned !== 1) v.push(`${r0.owned} cards marked In library (want 1)`);
+        else v.push(...await warnReads(win, "in-library", { "a card's In library badge": ".card [data-in-library]" }));
         if (r0.dlOnOwned) v.push("the owned card still has a download button");
         if (r0.dl !== r0.cards - r0.owned) v.push(`${r0.dl} download buttons for ${r0.cards - r0.owned} cards not in the library`);
         const libWs = ((await http("GET", "/library")).json ?? []).filter((i) => i.workshopId).map((i) => i.title).sort();
@@ -2016,6 +2018,7 @@ app.whenReady().then(async () => {
           if (J(got) !== J(want)) v.push(`Crashed ${st} → ${J(got)} (want ${J(want)})`);
         }
         await shot("lib-crashed");
+        v.push(...await warnReads(win, "crash-mark", { "a card's crash mark": `.card.lib:has([data-title="s2"]) .warn:not(.preset) svg` }));
         const saved = await page(`return JSON.parse(localStorage.getItem("liascape.libFilter"))?.include ?? null;`);
         if (!saved?.includes("@crashed")) v.push(`the ✓ isn't saved (libFilter include ${J(saved)})`);
         await loadUi(); await tab("Library");

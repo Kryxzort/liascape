@@ -10,7 +10,11 @@ public static class ThemeService
     // surface0, and on bgCrust at 90 % over a black picture (the "Download incomplete" card). So the light themes carry an
     // amber that dark, turned towards orange (a plain dark amber is brown and says nothing; Gruvbox Light's keeps its hue, its
     // accent is that orange), never the palette's value. Guard: app/shell/warn-contrast.js, called by the
-    // probes that show a warning (--probe probe-health.js "missing: the warnings read")
+    // probes that show a warning (--probe probe-health.js "missing: the warnings read").
+    // The light themes' Danger and Success are written in words too, so they are as dark (also on DangerBg and on their own 14 %
+    // tint), and hold apart from Warn: the red turned towards crimson, an olive green towards green. Text on a fill of either is
+    // black or white by the fill's lightness (index.css .btn.danger.solid, .badge.inlib). Guard: the cells calling warnReads
+    // with lightOnly, and both fills in every theme
     public static readonly IReadOnlyList<AppTheme> All = new List<AppTheme>
     {
         // ── Catppuccin ──────────────────────────────────────────────────────────
@@ -40,7 +44,7 @@ public static class ThemeService
             "#ccd0da", "#bcc0cc", "#acb0be",
             "#4c4f69", "#6c6f85", "#9ca0b0",
             "#1e66f5", "#eff1f5", "#3d7ff5",
-            "#d20f39", "#f5d0d3", "#40a02b", "#8b3c00"),
+            "#a7003b", "#f5d0d3", "#186301", "#8b3c00"),
 
         // ── Dracula ─────────────────────────────────────────────────────────────
         new("Dracula",
@@ -78,7 +82,7 @@ public static class ThemeService
             "#c4c8da", "#b4b5c4", "#a1a2b8",
             "#343b58", "#565a6e", "#9699a3",
             "#2e7de9", "#e1e2e7", "#4d8fe9",
-            "#c64343", "#f0d0d0", "#587539", "#763300"),
+            "#8d0231", "#f0d0d0", "#2a5200", "#763300"),
 
         // ── Gruvbox ─────────────────────────────────────────────────────────────
         new("Gruvbox Dark",
@@ -93,7 +97,7 @@ public static class ThemeService
             "#d5c4a1", "#bdae93", "#a89984",
             "#3c3836", "#504945", "#7c6f64",
             "#af3a03", "#fbf1c7", "#c94505",
-            "#cc241d", "#f9d0ce", "#79740e", "#70490c"),
+            "#a3022d", "#f9d0ce", "#325c12", "#70490c"),
 
         // ── One Dark ────────────────────────────────────────────────────────────
         new("One Dark",
@@ -116,7 +120,7 @@ public static class ThemeService
             "#eee8d5", "#d7cfba", "#c0b8a3",
             "#657b83", "#839496", "#93a1a1",
             "#268bd2", "#fdf6e3", "#3d9fe0",
-            "#dc322f", "#f5cece", "#859900", "#853900"),
+            "#9f0137", "#f5cece", "#235e01", "#853900"),
 
         // ── Rosé Pine ───────────────────────────────────────────────────────────
         new("Rosé Pine",
@@ -138,7 +142,7 @@ public static class ThemeService
             "#dfdad9", "#ccc9c4", "#b4b0ae",
             "#575279", "#6f6e7d", "#9893a5",
             "#907aa9", "#faf4ed", "#a090c0",
-            "#b4637a", "#f7dde5", "#286983", "#944000"),
+            "#a03056", "#f7dde5", "#20627c", "#944000"),
 
         // ── Everforest ──────────────────────────────────────────────────────────
         new("Everforest Dark",
@@ -153,7 +157,7 @@ public static class ThemeService
             "#e0d8be", "#d0c9ac", "#c0ba9a",
             "#5c6a72", "#708089", "#939f91",
             "#8da101", "#fdf6e3", "#a0b503",
-            "#f85552", "#f9d3d0", "#8da101", "#944000"),
+            "#b1003e", "#f9d3d0", "#1d6902", "#944000"),
 
         // ── Kanagawa ────────────────────────────────────────────────────────────
         new("Kanagawa Wave",
@@ -175,7 +179,7 @@ public static class ThemeService
             "#d7d1b3", "#c4c09a", "#b0ab83",
             "#545464", "#7a7a8e", "#9ea4a2",
             "#4d699b", "#f2ecbc", "#6082b0",
-            "#c84053", "#f5d0d4", "#6f894e", "#7e3700"),
+            "#97043b", "#f5d0d4", "#305702", "#7e3700"),
 
         // ── Ayu ─────────────────────────────────────────────────────────────────
         new("Ayu Dark",
@@ -197,7 +201,7 @@ public static class ThemeService
             "#d1d5da", "#bcc2c8", "#a8afb5",
             "#5c6773", "#6c7480", "#959da6",
             "#f29718", "#f8f9fa", "#f5ad45",
-            "#ff3333", "#ffd5d5", "#86b300", "#903e00"),
+            "#ac023d", "#ffd5d5", "#386401", "#903e00"),
 
         // ── Poimandres ──────────────────────────────────────────────────────────
         new("Poimandres",

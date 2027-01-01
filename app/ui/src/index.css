@@ -437,7 +437,7 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
    accent (it isn't a state of the card, it's a fact) */
 .badge.inlib { position: absolute; top: 8px; right: 8px; font-size: 10px; font-weight: 800; letter-spacing: .5px;
   padding: 3px 7px; border-radius: 6px; gap: 3px; align-items: center;
-  background: color-mix(in srgb, var(--success) 82%, var(--on-pic-shade)); color: var(--on-pic); }
+  background: var(--success); color: oklch(from var(--success) clamp(0, (.59 - l) * 9999, 1) 0 0); } /* .btn.danger.solid's ink */
 /* Browse merging several sources: the source a card came from, the In library chip's shape in the same corner (under it when
    both show), on the picture's own shade (a fact, not a state). Kept mounted: it fades and shrinks in or out with the view
    (Card.tsx badgeOn); motion off, a fade alone. Guard: probe-filters src:merge */
@@ -605,7 +605,9 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 /* Danger = outline for reversible (trash). DESIGN: solid red only at the irreversible point-of-no-return. */
 .btn.danger { background: transparent; color: var(--danger); border: 1px solid var(--danger); }
 .btn.danger:hover { background: var(--danger-bg); box-shadow: 0 0 12px -3px var(--danger); }
-.btn.danger.solid { background: var(--danger); color: #1a1015; border-color: var(--danger); }
+/* its letters: white on a dark fill, black on a light one, whichever reads; no theme colour does on every theme's red (from
+   lightness .59 up, black has the better contrast on every palette's). Guard: probe-hidden trash:taken */
+.btn.danger.solid { background: var(--danger); color: oklch(from var(--danger) clamp(0, (.59 - l) * 9999, 1) 0 0); border-color: var(--danger); }
 .btn.danger.solid:hover { box-shadow: 0 0 16px -2px var(--danger); }
 /* the Library's status line (components/BarStatus.tsx), in the playlist bar's head up to Play: growing into all the room
    the tip beside it leaves (anchored right, expanding left), so it truncates only when there's genuinely no room and its
@@ -705,9 +707,7 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 /* a scene where scenes are off for the screen a click would put it on (LibraryCard `blocked`): dimmed in its own colours, a
    lock beside its type. Guard: probe-screens screens:pop:scenes */
 .card.lib.blocked .thumb-wrap > .thumb { filter: brightness(.5); }
-/* its chip (.card-incomplete's fill; the margin keeps the glyph in its place): a light theme's dark --warn reads on a dark picture */
-.warn.preset { margin: -3px; padding: 3px; border-radius: 6px; background: color-mix(in srgb, var(--bg-crust) 90%, transparent);
-  color: var(--warn); filter: drop-shadow(0 0 4px var(--warn)); opacity: 0; scale: .7; pointer-events: none;
+.warn.preset { color: var(--warn); filter: drop-shadow(0 0 4px var(--warn)); opacity: 0; scale: .7; pointer-events: none;
   transition: opacity .22s ease, scale .3s var(--spring-soft, ease); }
 .warn.preset.on { opacity: 1; scale: 1; pointer-events: auto; }
 :root.no-motion .warn.preset { scale: 1; transition: opacity var(--fade-dur) linear; }
@@ -725,8 +725,11 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 .card-incomplete > svg { flex: none; }
 :root.no-motion .card-incomplete { scale: 1; transition: opacity var(--fade-dur) linear, visibility 0s var(--fade-dur); }
 :root.no-motion .card-incomplete.on { transition-delay: 0s; }
-/* crashed warn — bottom-left, above the title bar (avoids the toggle / type-icon corners) */
+/* crashed warn — bottom-left, above the title bar (avoids the toggle / type-icon corners). Its chip (.card-incomplete's fill; the
+   margin keeps the glyph in its place): a light theme's dark --danger and --warn read on a dark picture; the hovered .del and
+   .pl-remove have it too. Guard: probe-filters lib:crashed */
 .warn { position: absolute; left: 6px; bottom: 50px; color: var(--danger); display: grid; place-items: center;
+  margin: -3px; padding: 3px; border-radius: 6px; background: color-mix(in srgb, var(--bg-crust) 90%, transparent);
   filter: drop-shadow(0 0 4px var(--danger)); }
 /* bottom title bar (#66000000), 2-line clamp, centered white: the Library's and Browse's cards (Card.tsx) alike; inside the
    thumbnail, so a title's length never changes the card's height (its aspect-ratio). Guard: probe-steam look:browseTitles */
@@ -748,12 +751,12 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 /* trash (BR, hover-only, above the title bar) */
 .del { position: absolute; right: 6px; bottom: 50px; width: 32px; height: 32px; border-radius: 6px;
   display: grid; place-items: center; background: none; color: var(--on-pic); opacity: 0; visibility: hidden;
-  filter: drop-shadow(0 0 3px rgba(0,0,0,.85)); transition: opacity .12s, color .15s, filter .2s, visibility 0s .12s; }
+  filter: drop-shadow(0 0 3px rgba(0,0,0,.85)); transition: opacity .12s, color .15s, background .15s, filter .2s, visibility 0s .12s; }
 .card.lib[data-hover] .del, :root.kbd-nav .card.lib:focus-within:not(.card-pv *) .del { opacity: 1; visibility: visible; transition-delay: 0s; }
-.del[data-hover] { color: var(--danger); filter: drop-shadow(0 0 5px var(--danger)); }
+.del[data-hover] { color: var(--danger); background: color-mix(in srgb, var(--bg-crust) 90%, transparent); filter: drop-shadow(0 0 5px var(--danger)); }
 /* an Unsubscribe that can't happen now (signed out): dim, never the danger glow; a click only says why. Guard: probe-steam side:unsub:signedOut */
 :is(.card.lib[data-hover], :root.kbd-nav .card.lib:focus-within) .del[aria-disabled="true"] { opacity: .45; }
-.del[aria-disabled="true"][data-hover] { color: var(--on-pic); filter: drop-shadow(0 0 3px rgba(0,0,0,.85)); cursor: default; }
+.del[aria-disabled="true"][data-hover] { color: var(--on-pic); background: none; filter: drop-shadow(0 0 3px rgba(0,0,0,.85)); cursor: default; }
 /* ring/check playlist-toggle — transparent, currentColor accent → accent-hover */
 .pl-toggle { position: absolute; top: 6px; right: 6px; width: 20px; height: 20px; padding: 0;
   display: grid; place-items: center; background: transparent; color: var(--accent); opacity: 0; visibility: hidden;
@@ -1092,10 +1095,10 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 .locate-fx.still .lfx-clip > * { animation: nm-in var(--fade-dur) linear; }
 .locate-fx.still .lfx-ring { inset: -13px; border-radius: calc(var(--r, 10px) + 13px); opacity: .65; }
 .pl-remove { position: absolute; top: 4px; right: 4px; width: 28px; height: 28px; border-radius: 999px;
-  background: none; color: var(--on-pic); opacity: 0; transition: opacity .12s, color .15s, filter .2s;
+  background: none; color: var(--on-pic); opacity: 0; transition: opacity .12s, color .15s, background .15s, filter .2s;
   filter: drop-shadow(0 0 3px rgba(0,0,0,.85)); display: grid; place-items: center; }
 .pl-item.hov .pl-remove { opacity: 1; }
-.pl-remove:hover { color: var(--danger); filter: drop-shadow(0 0 5px var(--danger)); }
+.pl-remove:hover { color: var(--danger); background: color-mix(in srgb, var(--bg-crust) 90%, transparent); filter: drop-shadow(0 0 5px var(--danger)); }
 /* #99000000 playlist-bar-item title bar */
 .pl-title { position: absolute; left: 0; right: 0; bottom: 0; padding: 3px 5px; background: color-mix(in srgb, var(--on-pic-shade) 60%, transparent);
   color: var(--on-pic); font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }

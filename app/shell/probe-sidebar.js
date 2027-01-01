@@ -4637,6 +4637,7 @@ app.whenReady().then(async () => {
         if (mode === "on") {
           await shot("needsbase-side");
           v.push(...await warnReads(win, "preset-notice", { "the notice's glyph": ".side-panel [data-preset-note] .side-crash-ico svg" }));
+          v.push(...await warnReads(win, "side-delete", { "the sidebar's red button": ".side-panel .btn.danger" }, { lightOnly: true }));
         }
         // a click on the greyed card: nothing plays, the status bar says why
         await page(`await m.closeAll();`);
