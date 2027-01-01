@@ -750,6 +750,7 @@ public static class ClipStore
             try { File.Delete(tmp); } catch { }
             return ct.IsCancellationRequested ? BackfillClip.Stopped : BackfillClip.Failed;
         }
+        WriteSrc(item, path); // before the clip: an app starting now deletes a clip with no source named (Sweep)
         if (!Publish(tmp, dst))
         {
             // the item had this very clip within its grace (shrunk, then its card grew back): it is the item's clip again,
@@ -1033,7 +1034,7 @@ public static class ClipStore
     }
     private static string[] SafeFiles(string pattern) { try { return Directory.GetFiles(Dir, pattern); } catch { return []; } }
 
-    // At start-up: what no card can ask for any more goes — unfinished encodes, the older layout's clips, the clips of a
+    // At start-up: what no card can ask for any more goes — encodes a dead process left unfinished, the older layout's clips, the clips of a
     // source that is gone (an item trashed or deleted while the backend was down) or changed, every clip but the newest
     // full one of an item (and its stand-in once it has one). A source that is only away keeps its clips.
     public static void Sweep()
@@ -1045,7 +1046,7 @@ public static class ClipStore
             var name = Path.GetFileName(f);
             if (name.EndsWith(".src", StringComparison.Ordinal)) { byItem.TryAdd(name[..^4], []); continue; }
             var c = Parse(f);
-            if (c == null) { try { File.Delete(f); } catch { } continue; }
+            if (c == null) { if (!BeingWritten(f)) try { File.Delete(f); } catch { } continue; }
             if (!byItem.TryGetValue(c.Item, out var l)) byItem[c.Item] = l = [];
             l.Add(c);
         }
@@ -1061,6 +1062,17 @@ public static class ClipStore
             if (keep == null) try { File.Delete(SrcFile(item)); } catch { }
         }
         PruneOutside();
+    }
+
+    // A temporary someone writes to: this process's own, or the detached worker's, which goes on until this start has stopped
+    // it (PreviewWorker.TakeOverAsync); its encode without its file would fail, and be remembered as the video's own failure.
+    // ffmpeg writes every few seconds, so one untouched for TMP_IDLE was left by a process that is gone.
+    // Guard: scripts/test-clip-sweep.sh case 16
+    private static readonly TimeSpan TMP_IDLE = TimeSpan.FromMinutes(5);
+    private static bool BeingWritten(string file)
+    {
+        try { return file.EndsWith(".tmp", StringComparison.Ordinal) && DateTime.UtcNow - File.GetLastWriteTimeUtc(file) < TMP_IDLE; }
+        catch { return true; }
     }
 
     // A missing file the library still has: its link, or its item's, leads to a drive that isn't mounted (yet, at login), or the

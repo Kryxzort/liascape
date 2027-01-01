@@ -38,6 +38,7 @@
 #     clips, played again as they were once it is back; the clip of an item whose own file is gone goes.
 # 15. a size ffprobe couldn't read in its time (a sleeping disk) is asked again, for the card and for the previews made ahead;
 #     a file that is broken is probed once; a clip that failed is tried again once its file is replaced, not before.
+# 16. a start while the last run's worker still makes a clip leaves the file it writes; one nobody writes to any more goes.
 # 17. an import's link whose file is replaced at its path (by one with an older date) gets a new clip, kept and played while
 #     the drive is away, not made again once it is back; a link whose file is the same keeps the clip it had.
 # Never touches ~/.config/liascape, ~/.cache or the real library; everything it started is stopped on exit.
@@ -561,6 +562,15 @@ rm -f "$T/hang"
 waitlog 'previews: made .*clip.* for s2' 1 60 && ok "made ahead of its card once the disk is awake" || bad "s2 has no clip made ahead: $(grep "s2" "$LOG" | tail -2)"
 check "not remembered as broken" "$(grep -c "can't make the clip of .*/s2/" "$LOG")" 0
 export PATH=$P14
+stopbe
+
+echo "== 16. a start leaves the clip another process is writing"
+live=$CD/$(printf live | sha256sum | cut -c1-24)_0123abcd_640_2_full.mp4.tmp; dead=${live/_640_/_320_}
+echo half > "$live"; echo half > "$dead"; touch -d '1 hour ago' "$dead"
+start run16
+for _ in $(seq 1 100); do [ -e "$dead" ] || break; sleep 0.1; done
+check "the one left behind goes, the one being written stays" "$(ls "$CD" | grep -c '_320_2_full.mp4.tmp') $(ls "$CD" | grep -c '_640_2_full.mp4.tmp')" "0 1"
+rm -f "$live"
 stopbe
 
 echo "== 17. a linked file replaced at its path"
