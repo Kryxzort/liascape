@@ -295,7 +295,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        `import`, is fixed (fork patch 0158). Once the owner names the scene and the fault, reproduce it in a private
        player and fix it.
 69. [ ] Smaller faults of scene options and a wallpaper's own settings, read in the code, not reproduced:
-       - a change to an item whose index entry can't be read answers OK though it isn't saved (`LibraryStore.SetMeta`);
        - a clicked scene option waits for the scene's loudness estimate, seconds for a sound never measured
          (`LiascapePlayerMedia.ApplySceneProps`; one pass on purpose, so no sound plays at the old level: decide);
        - a picked file whose name is over 249 bytes is refused (`SceneFiles.Take`'s temporary name);

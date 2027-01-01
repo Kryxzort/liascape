@@ -23,6 +23,7 @@
 #  8. an index entry this build can't read (a field of the wrong type): every other entry still reads, a field-level write
 #     and the background pass keep its bytes in index.json exactly as they were, the log and /health/features name its key
 #     and field (LibraryStore.ReadIndex); a delete or a trash of its item drops it, the trash's Undo puts it back byte for byte.
+#     A volume, a speed, the whitelist or a choice per screen for its own item is refused (409): it isn't saved.
 #     An item trashed before it has any index entry (it arrived after the background pass) comes back on Undo too.
 #  9. an index.json that isn't JSON (a syntax error, a top-level array): set aside whole as index.json.bad-<time> before a
 #     fresh index starts, never written over; the log and /health/features name the set-aside file. A scene-slot pick that a
@@ -318,6 +319,10 @@ api -X POST "$U/library/volume" -d "$(jq -nc --arg p "$(item i4k | jq -r .videoP
 check "a field-level write after it lands: i4k's volume" "$(idx imported i4k .volume)" 30
 check "…the other entries kept: i720's volume" "$(idx imported i720 .volume)" 55
 check "…and the bad entry's bytes are as they were" "$(grep -cF "\"ibad\": $BADRAW" "$LIB/imported/index.json")" 1
+code8() { curl -s -o /dev/null -w '%{http_code}' -m 10 -H "X-Liascape-Token: $TOKEN" -H 'Content-Type: application/json' -X POST "$U/library/$1" -d "$(jq -nc --arg p "$(item ibad | jq -r .videoPath)" --argjson v "$2" '{path: $p} + $v')"; }
+check "a volume, a speed, the whitelist and a choice per screen of the bad entry's own item: refused, as none is saved" \
+  "$(code8 volume '{"intValue":30}') $(code8 speed '{"doubleValue":1.5}') $(code8 whitelist '{"value":true}') $(code8 per-screen '{"on":true}')" "409 409 409 409"
+check "…and its bytes are still as they were" "$(grep -cF "\"ibad\": $BADRAW" "$LIB/imported/index.json")" 1
 # the background pass at start writes this index too (ibad's own frame size and size on disk: it has none it can read)
 waitlog "library-facts: sizes on disk of" 1 60 || bad "the pass didn't finish"
 check "…after the background pass's writes too" "$(grep -cF "\"ibad\": $BADRAW" "$LIB/imported/index.json")" 1

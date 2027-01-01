@@ -597,13 +597,14 @@ public static class LibraryStore
     private sealed class NestedScope : IDisposable { public static readonly NestedScope Instance = new(); public void Dispose() { } }
 
     // Read-modify-write the item's index entry under a lock. Creates the entry if missing. False = nothing saved: the
-    // index couldn't be read or written (a full disk), or the library is away; an item that's gone or whose entry is kept as it
-    // is saves nothing either. Guard: scripts/test-library-facts.sh § 10
+    // index couldn't be read or written (a full disk), the library is away, or the item's entry is kept as it is; an item
+    // that's gone saves nothing either. Guard: scripts/test-library-facts.sh § 8, § 10
     public static bool SetMeta(string mediaPath, Action<LibMeta> mutate) => SetMeta(mediaPath, m => { mutate(m); return true; }, out bool lost) && !lost;
 
     // `change` answers whether it changed the entry: only then is the file written. `lost`: the item may be there and the
     // change is not in its index (it couldn't be read, the write failed, the library is away), for a caller whose fact comes
-    // from somewhere it can be asked for again (the player's outbox). Only an item that is really gone loses nothing.
+    // from somewhere it can be asked for again (the player's outbox). An item that is really gone loses nothing; nor is a
+    // kept entry's change `lost`, as asking again never saves it, but the answer is false.
     // Guard: player-selftest OutboxDrainAssertions
     public static bool SetMeta(string mediaPath, Func<LibMeta, bool> change, out bool lost)
     {
@@ -621,7 +622,7 @@ public static class LibraryStore
             {
                 // its entry can't be read: a change on top of it would be a new entry over the one the file keeps
                 Console.WriteLine($"library: {loc.Value.Source}/index.json: entry \"{loc.Value.Key}\" kept as it is: a change to it isn't saved");
-                return true;
+                return false;
             }
             if (!idx.TryGetValue(loc.Value.Key, out var m))
             {
