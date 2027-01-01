@@ -20,6 +20,10 @@
 #     outlives it. 8d: the lock held by a worker that ignores SIGTERM: the app makes nothing until it is killed (after
 #     10 s, with its process group).
 #  9. the disk fills up mid-queue: the queue waits and remembers no file as broken; with room again every still is made.
+# 10. the files of items imported by a link are replaced at their paths (by ones with an older date): the card picture made
+#     at the import, its still and the trimmed gif are made again from the new ones, each page told; with their drive away
+#     all stay, over a restart too, nothing remembered as broken; back again, nothing is made twice. A link whose file is
+#     the same keeps the still it had. Replaced again while its card picture is being made, the newest file's shows in the end.
 # Never touches ~/.config/liascape, ~/.cache or the real library; everything it started is stopped on exit.
 #
 # Usage: scripts/test-preview-backfill.sh [--no-build]   LIASCAPE_BACKEND_DLL=<dll>: another backend build (a RED run).
@@ -362,6 +366,78 @@ for _ in $(seq 1 200); do [ "$(missing $ITEMS)" = "$NONE" ] && break; sleep 0.2;
 check "every still made once there is room" "$(missing $ITEMS) $(ls "$PC" | grep -c '_still640\.jpg$')" "$NONE 9"
 stopbe
 umount "$H/.cache/liascape"
+
+echo "== 10. linked files replaced at their paths, their drive away and back"
+D=$T/drive10; mkdir -p "$D"
+tint() { ffmpeg -nostdin -loglevel error -y -f lavfi -i "color=$1:size=320x180:rate=10" -t "$3" "$2" || bad "ffmpeg can't make $2"; }
+# the picture's own colour, the way it was made: orange or teal
+look() { ffmpeg -nostdin -loglevel error -i "$1" -frames:v 1 -vf scale=1:1 -f rawvideo -pix_fmt rgb24 - 2>/dev/null | od -An -tu1 | awk '{ print ($1 > $3 ? "orange" : "teal"); f = 1 } END { if (!f) print "nothing" }'; }
+served() { curl -sf -m 30 "$U/$1?u=$(uri "$2")&w=640&token=$TOKEN" -o "$T/served.$1" && look "$T/served.$1" || echo "no answer"; }
+fver() { api "$U/library" | jq -r --arg p "$1" '[.. | objects | select(.videoPath? == $p)][0].filesVersion'; }
+for n in lv lk; do tint orange "$D/$n.mp4" 3; done; tint orange "$D/lg.gif" 1
+jq -c '.PreviewOnHover = ["gif","video","image"]' "$XDG_CONFIG_HOME/liascape/settings.json" > "$T/s.json" && cp "$T/s.json" "$XDG_CONFIG_HOME/liascape/settings.json"
+start run12; seen a
+api -X POST "$U/library/import-found" -d "$(jq -nc --arg d "$D" '{paths: [$d + "/lv.mp4", $d + "/lk.mp4", $d + "/lg.gif"], copy: false}')" >/dev/null || bad "POST /library/import-found"
+G=$LIB/imported/lg/lg.gif
+card() { echo "$LIB/imported/$1/$1.jpg"; }
+settled() { local i; for i in $(seq 1 200); do [ "$(missing lv lk) $(api "$U/previews/status?path=$(uri "$G")" | jq -r '.item.missing | join("+")')" = "lv: lk: " ] && return 0; sleep 0.2; done; return 1; }
+for _ in $(seq 1 200); do [ -s "$(card lv)" ] && [ -s "$(card lk)" ] && [ -s "$(card lg)" ] && break; sleep 0.1; done
+settled && ok "each has its previews" || bad "not every linked item has its previews: $(missing lv lk)"
+check "they are links" "$([ -L "$(P lv)" ] && [ -L "$G" ] && echo yes)" yes
+check "their pictures" "$(served still "$(card lv)") $(served anim "$G")" "orange orange"
+# the gif's trim under the name it had when a link's own time was the whole key
+hash24() { printf '%s' "$1" | sha256sum | cut -c1-24 | tr a-f A-F; }
+lkey() { local t; t=$(stat -c %.9Y "$1"); hash24 "$1|$(( (${t%.*} + 62135596800) * 10000000 + 10#${t#*.} / 100 ))"; }
+check "a link's trimmed gif keeps the name it had" "$([ -s "$PC/$(lkey "$G")_trim.gif" ] && echo there)" there
+lk0=$(stat -c %.9Y "$(card lk)") fv0=$(fver "$(P lv)")
+tint teal "$T/n.mp4" 4; tint teal "$T/n.gif" 1; touch -d 2001-01-01 "$T/n.mp4" "$T/n.gif"
+mv "$T/n.mp4" "$D/lv.mp4"; mv "$T/n.gif" "$D/lg.gif"
+# a card asks before anything was planned: the item's page reads the library, its card the new picture
+fv1=$(fver "$(P lv)")
+[ -n "$fv1" ] && [ "$fv1" != "$fv0" ] && ok "its card's pictures have a new address" || bad "filesVersion stayed $fv0: the card keeps its old picture"
+check "the card's picture and the gif: the new files'" "$(served still "$(card lv)") $(served still "$(card lg)") $(served anim "$G")" "teal teal teal"
+api -X POST "$U/library/sync" >/dev/null; settled || bad "previews still missing after the replacement: $(missing lv lk)"
+check "the library's own card picture is the new file's" "$(look "$(card lv)")" teal
+check "the unchanged link's card picture wasn't made again" "$(stat -c %.9Y "$(card lk)")" "$lk0"
+stopbe; mv "$D" "$T/gone10"
+before=$(ls "$PC" | sort)
+# the backend's ffmpeg, making a card picture of the library's: with $T/swap ("<new file> <path>") the file is replaced
+# while it reads
+mkdir -p "$T/ff10"
+printf 'T=%q\n"%s" "$@"; rc=$?\n' "$T" "$(command -v ffmpeg)" > "$T/ff10/ffmpeg"
+cat >> "$T/ff10/ffmpeg" <<'EOF'
+out=${!#}
+if [[ "$*" == *scale=320:-1* ]] && [ -s "$out" ]; then
+  if [ -e "$T/swap" ]; then read -r new at < "$T/swap"; rm -f "$T/swap"; mv "$new" "$at"; sleep 0.1; touch "$out"; fi
+fi
+exit $rc
+EOF
+sed -i '1i #!/usr/bin/env bash' "$T/ff10/ffmpeg"; chmod +x "$T/ff10/ffmpeg"
+P10=$PATH; export PATH=$T/ff10:$PATH
+start run13; seen a
+waitlog 'previews: took the queue over\|library-ops' 1 5
+api -X POST "$U/library/sync" >/dev/null
+check "the drive away, after a start: the pictures stay" "$(served still "$(card lv)") $(served still "$(card lk)") $(served anim "$G")" "teal orange teal"
+sleep 2
+check "nothing remembered as broken" "$(grep -c "can't make" "$LOG")" 0
+mv "$T/gone10" "$D"
+api -X POST "$U/library/sync" >/dev/null; settled || bad "previews missing once the drive is back: $(missing lv lk)"
+check "the drive back: the pictures stay" "$(served still "$(card lv)") $(served anim "$G")" "teal teal"
+check "nothing made again" "$(ls "$PC" | sort | diff <(echo "$before") - | grep -c '^>') $(grep -c 'previews: made' "$LOG")" "0 0"
+sync() { api -X POST "$U/library/sync" >/dev/null || bad "POST /library/sync"; }
+waitlook() { for _ in $(seq 1 100); do [ "$(look "$(card "$1")")" = "$2" ] && break; sleep 0.2; done; look "$(card "$1")"; }
+again='import: lk: its file was replaced'
+tint teal "$T/n.mp4" 4; tint orange "$T/n2.mp4" 5; echo "$T/n2.mp4 $D/lk.mp4" > "$T/swap"
+mv "$T/n.mp4" "$D/lk.mp4"; sync
+waitlog "$again" 1 20 && [ ! -e "$T/swap" ] || bad "not replaced while its card picture was made (proved nothing)"
+check "replaced while its card picture was made: the newest file's" "$(waitlook lk orange)" orange
+tint teal "$D/lz.mp4" 4; tint orange "$T/n2.mp4" 5; echo "$T/n2.mp4 $D/lz.mp4" > "$T/swap"
+api -X POST "$U/library/import-found" -d "$(jq -nc --arg d "$D" '{paths: [$d + "/lz.mp4"], copy: false}')" >/dev/null || bad "POST /library/import-found"
+for _ in $(seq 1 100); do [ -s "$(card lz)" ] && break; sleep 0.1; done; [ ! -e "$T/swap" ] || bad "not replaced during the import (proved nothing)"
+sync
+check "replaced while it was imported: the newest file's" "$(waitlook lz orange)" orange
+export PATH=$P10
+stopbe
 
 echo "RESULT pass=$PASS fail=$FAIL"
 [ $FAIL = 0 ]

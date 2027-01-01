@@ -579,10 +579,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       line and the item sidebar say it still loops until a reload (`kept` in `app/ui/src/store/index.ts`; the page clears it
       only for its own Plays). Found reading the code, not reproduced.
 - [ ] Card pictures and preview clips that stay wrong or missing (read in the code, not reproduced):
-      1. A wallpaper imported by a link (not a watched folder's) whose file is replaced at the same path keeps its old preview
-         clip, trimmed GIF and still: `ClipStore.StampOf`, `ServerHost.LocalHash`, `LibraryService.FilesVersionOf` and
-         `PreviewBackfill.StampOf` read the link's own time and size, not its target's, and the thumbnail made at import isn't
-         made again.
       2. A Browse card whose picture failed twice (offline for a moment) stays empty until the list is built again
          (`Card.tsx` takes an error as "in"): ask again when the network is back, without a repaint of the cards at rest.
       3. A picture cut off by a full disk is kept as the card's still or trimmed GIF for good: `ExtractStill` and
@@ -598,6 +594,9 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       a read of `p` from `state.programs[]` is checked against `ProgramStatus` (a rename of `path` there is missed while
       another shape still has a `path`), and a compared string (`Str(p, "phase") is "scheduled"`) against that shape's
       own enum, not the union of every `phase`. Needs the variable's origin tracked through `foreach` / `Select` loops.
+- [ ] A video whose file is replaced at the same path keeps the old file's loudness, so it can play too loud or too quiet
+      with "Audio normalization" on (read in the code, not reproduced): `LibraryService.EnsureLoudnessAsync` and its backfill
+      measure an item once and keep no stamp of the file measured (`FileStamp` gives one, a linked file's too).
 - [ ] HTTP(S) proxy support for the shared client, if a user asks: today `HttpClientProvider.Client` ignores
       `HTTP(S)_PROXY` (`UseProxy = false`) because a local proxy fails the public-address check (the connect would
       name the proxy's address, not the site's).

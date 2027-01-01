@@ -38,6 +38,8 @@
 #     clips, played again as they were once it is back; the clip of an item whose own file is gone goes.
 # 15. a size ffprobe couldn't read in its time (a sleeping disk) is asked again, for the card and for the previews made ahead;
 #     a file that is broken is probed once; a clip that failed is tried again once its file is replaced, not before.
+# 17. an import's link whose file is replaced at its path (by one with an older date) gets a new clip, kept and played while
+#     the drive is away, not made again once it is back; a link whose file is the same keeps the clip it had.
 # Never touches ~/.config/liascape, ~/.cache or the real library; everything it started is stopped on exit.
 #
 # Usage: scripts/test-clip-sweep.sh [--no-build]   LIASCAPE_BACKEND_DLL=<dll>: another backend build (a RED run).
@@ -530,7 +532,7 @@ for _ in $(seq 1 100); do [ "$(vp s1)" = "true true false" ] && break; sleep 0.3
 check "the disk awake again: the card has its clip" "$(vp s1)" "true true false"
 for _ in $(seq 1 8); do br=$(vp br); sleep 0.5; done
 check "a broken file: no clip, nothing to wait for" "$br" "false false false"
-check "a broken file is probed once" "$(calls ffprobe /br/)" 1
+check "a broken file is probed once" "$(calls ffprobe "format=duration.*/br/")" 1
 echo en > "$T/failenc"
 for _ in $(seq 1 100); do vp en >/dev/null; [ "$(calls ffmpeg '-t 300 .*/en/')" -ge 1 ] && break; sleep 0.3; done
 for _ in $(seq 1 8); do en=$(vp en); sleep 0.5; done
@@ -559,6 +561,32 @@ rm -f "$T/hang"
 waitlog 'previews: made .*clip.* for s2' 1 60 && ok "made ahead of its card once the disk is awake" || bad "s2 has no clip made ahead: $(grep "s2" "$LOG" | tail -2)"
 check "not remembered as broken" "$(grep -c "can't make the clip of .*/s2/" "$LOG")" 0
 export PATH=$P14
+stopbe
+
+echo "== 17. a linked file replaced at its path"
+mkdir -p "$LIB/imported/keep"; cp "$T/drive/lnk.mp4" "$T/drive/keep.mp4"; ln -s "$T/drive/keep.mp4" "$(P keep)"
+echo "held by the test" > "$T/no-hold"
+start run12
+secs() { ffprobe -v error -show_entries format=duration -of csv=p=0 "$CD/$1.mp4" 2>/dev/null | cut -d. -f1; }
+was=$(vof "$(P lnk)") keep0=$(vof "$(P keep)")
+check "before: the clip of the 5 s file" "$(secs "${was% *}") ${was#* }" "5 true"
+# the name of a clip made when a link's own time was the whole key: sha256 of its ticks and its length
+lstamp() { local t; t=$(stat -c %.9Y "$1"); printf '%s' "$(( (${t%.*} + 62135596800) * 10000000 + 10#${t#*.} / 100 ))|$(stat -c %s "$1")" | sha256sum | cut -c1-8; }
+check "a link's clip keeps the name it had" "$(cut -d_ -f2 <<< "$keep0")" "$(lstamp "$(P keep)")"
+vid "$T/new.mp4" 3; touch -d @978307200 "$T/new.mp4"; mv "$T/new.mp4" "$T/drive/lnk.mp4"
+new=$(vof "$(P lnk)")
+check "its file replaced: the clip of the new one" "$(secs "${new% *}") ${new#* }" "3 true"
+check "its file's own date is untouched" "$(stat -c %Y "$T/drive/lnk.mp4")" 978307200
+sleep 3   # the old clip's grace
+stopbe; mv "$T/drive" "$T/unplugged"
+start run13
+waitlog 'clips: \|previews: ' 1 10; sleep 1
+check "the drive away, after a start: both play on" "$(vof "$(P lnk)") / $(vof "$(P keep)")" "$new / $keep0"
+mv "$T/unplugged" "$T/drive"
+made=$(stat -c %Y.%i "$CD/${new% *}.mp4" "$CD/${keep0% *}.mp4")
+check "the drive back: the same clips" "$(vof "$(P lnk)") / $(vof "$(P keep)")" "$new / $keep0"
+check "none made again" "$(stat -c %Y.%i "$CD/${new% *}.mp4" "$CD/${keep0% *}.mp4")" "$made"
+rm -f "$T/no-hold"
 stopbe
 
 echo "RESULT pass=$PASS fail=$FAIL"

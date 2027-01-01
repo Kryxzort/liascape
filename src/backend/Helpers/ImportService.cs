@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -102,7 +103,10 @@ public static partial class ImportService
         await CardAsync(key, sourceId, async (made) =>
         {
             if (own?.Thumbnail is { } card) await ThumbnailAsync(card, made, picture: true);
-            if (!File.Exists(made)) await ThumbnailAsync(placed, made, picture);
+            if (File.Exists(made)) return;
+            DateTime? of = FileStamp.IsLink(placed) ? FileStamp.WriteTime(placed) : null;
+            await ThumbnailAsync(placed, made, picture);
+            if (of is { } at) StampCard(made, at);
         });
         return Landed(src, key);
     }
@@ -139,6 +143,66 @@ public static partial class ImportService
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Console.WriteLine($"import: {key}: no card picture: {e.Message}"); }
         finally { LibraryService.TryDeleteDir(stage); }
     }
+
+    // ---- the card picture of a linked file replaced at its path ----
+    // `card` = imported/<key>/<key>.jpg, made at the import from the file the item links to: that link, when its file is newer
+    // (FileStamp) than the picture; else null. A package's own picture stays, and a watched folder's item is its watch's (it
+    // imports the changed file again). One that couldn't be made waits for the file to change.
+    // Guard: scripts/test-preview-backfill.sh case 10
+    private static readonly ConcurrentDictionary<string, DateTime> _cardFailed = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<string, Lazy<Task<string?>>> _cardMaking = new(StringComparer.Ordinal);
+    internal static string? StaleCard(string card)
+    {
+        if (LibraryStore.Locate(card) is not { Source: LibraryStore.Imported } at) return null;
+        string item = LibraryStore.ItemDir(at);
+        if (card != Path.Combine(item, at.Key + ".jpg") || LibraryService.IsSymlink(item)) return null;
+        try
+        {
+            var made = File.GetLastWriteTimeUtc(card);
+            foreach (var f in new DirectoryInfo(item).EnumerateFiles())
+            {
+                string ext = Ext(f.Name);
+                bool media = LibraryService.ImportedMediaExts.Contains(ext) ? f.Name == at.Key + f.Extension
+                    : LibraryService.StillExts.Contains(ext) && f.Name == LibraryService.StillName(at.Key, ext);
+                if (!media || f.LinkTarget is not { } target || FileStamp.Away(f.FullName)) continue;
+                var now = FileStamp.WriteTime(f);
+                if (now <= made || (_cardFailed.TryGetValue(f.FullName, out var failed) && failed == now)) return null;
+                var meta = LibraryStore.GetMeta(f.FullName);
+                return meta?.SourceUrl == FolderScanner.ImportPrefix + target && meta.WatchedFrom == null ? f.FullName : null;
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        return null;
+    }
+    // A linked file's card picture carries the time of the file it was made from, read before ffmpeg read that file: with its
+    // own, one made while the file was replaced would count as the new file's.
+    private static void StampCard(string made, DateTime of) { if (File.Exists(made)) File.SetLastWriteTimeUtc(made, of); }
+    // makes it again; → the item's file when it did, null when there was nothing to do or it failed (the old picture stays).
+    // `able`: whether a failure is the file's own (no full disk, ffmpeg there)
+    internal static Task<string?> RefreshCardAsync(string card, bool background, Func<bool> able) =>
+        StaleCard(card) is not { } media ? Task.FromResult<string?>(null)
+            : _cardMaking.GetOrAdd(card, _ => new(() => Task.Run(async () =>
+            {
+                try
+                {
+                    if (LibraryStore.Locate(media) is not { } at || LibraryStore.GetMeta(media)?.SourceUrl is not { } source) return null;
+                    var of = FileStamp.WriteTime(media);
+                    await CardAsync(at.Key, source, async (made) =>
+                    {
+                        await ThumbnailAsync(media, made, ImageExtensions.Contains(Ext(media)), background);
+                        if (!File.Exists(made)) throw new IOException("its new file gave none");
+                        StampCard(made, of);
+                    });
+                    if (File.GetLastWriteTimeUtc(card) >= of)
+                    {
+                        Console.WriteLine($"import: {at.Key}: its file was replaced: card picture made again");
+                        return media;
+                    }
+                    if (!ChildProcess.Stopped && !FileStamp.Away(media) && able()) _cardFailed[media] = of;
+                    return null;
+                }
+                finally { _cardMaking.TryRemove(card, out Lazy<Task<string?>>? _); }
+            }))).Value;
 
     // A Lively Wallpaper package (LivelyPackage.cs) → an item like a loose file's, its source the package: a folder's wallpaper
     // file linked or copied; a zip's always the library's own copy, unpacked into a staging folder under the library's trash
@@ -424,7 +488,7 @@ public static partial class ImportService
     // what opening it would (ffmpeg's exit doesn't tell them apart)
     internal static async Task ReadableAsync(string src)
     {
-        var read = await Ffmpeg("-v", "error", "-i", src, "-frames:v", "1", "-f", "null", "-");
+        var read = await Ffmpeg(["-v", "error", "-i", src, "-frames:v", "1", "-f", "null", "-"]);
         if (read.Ok) return;
         string log = $"ffmpeg couldn't read {Path.GetFileName(src)} as a picture";
         if (read.Exit == null) throw new ImportRefused(log + " (not installed, or out of time)", "The picture couldn't be checked: ffmpeg isn't installed, or didn't answer in time", final: false);
@@ -447,7 +511,7 @@ public static partial class ImportService
     // A picture's thumbnail is the picture scaled down. A video's is its first frame that is neither near-black nor near-white
     // (signalstats' mean luma between 30 and 225: a fade-in's black frame tells nothing), else the frame at 1 s, else the
     // first frame. Also a downloaded still's that came with no thumbnail (DownloadHelper.FetchAsync).
-    internal static async Task ThumbnailAsync(string media, string thumb, bool picture)
+    internal static async Task ThumbnailAsync(string media, string thumb, bool picture, bool background = false)
     {
         const string scale = "scale=320:-1";
         const string notBlankFrame = "signalstats,metadata=select:key=lavfi.signalstats.YAVG:value=30:function=greater,"
@@ -462,10 +526,12 @@ public static partial class ImportService
         foreach (var input in tries)
         {
             try { File.Delete(thumb); } catch { }
-            if ((await Ffmpeg(["-y", .. input, "-frames:v", "1", thumb])).Ok && File.Exists(thumb)) return;
+            if ((await Ffmpeg(["-y", .. input, "-frames:v", "1", thumb], background)).Ok && File.Exists(thumb)) return;
         }
     }
 
-    private static Task<ChildProcess.Result> Ffmpeg(params string[] args) =>
-        ChildProcess.RunAsync("ffmpeg", ["-nostdin", .. args], FfmpegLimit);
+    // `background`: the previews made ahead of their cards (PreviewBackfill.cs)
+    private static Task<ChildProcess.Result> Ffmpeg(string[] args, bool background = false) =>
+        background ? ChildProcess.RunAsync("nice", ["-n", "19", "ionice", "-c3", "ffmpeg", "-nostdin", .. args], FfmpegLimit)
+            : ChildProcess.RunAsync("ffmpeg", ["-nostdin", .. args], FfmpegLimit);
 }

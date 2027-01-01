@@ -981,7 +981,7 @@ public static class LibraryService
     // The stamp of the files an item's card and sidebar load (its pictures and its own file, a scene's project.json: size + write
     // time, a scene's folder skipped), which the UI puts in their media URLs (`fv`): a file rewritten at the same path (Steam re-downloading it, a
     // Redownload) gets a new URL, so the window's image cache never keeps showing the old picture. The backend's own caches
-    // key on the file's write time already (ServerHost.LocalHash, ClipStore); it ignores `fv`.
+    // key on the file's write time already (ServerHost.LocalHash, ClipStore); it ignores `fv`. A link's: FileStamp.
     // Guard: --probe probe-sidebar.js lib:thumbFollows, scripts/test-item-actions.sh § files changed
     public static string FilesVersionOf(params string?[] files)
     {
@@ -989,7 +989,7 @@ public static class LibraryService
         foreach (var f in files)
         {
             if (string.IsNullOrEmpty(f)) { sb.Append('-'); continue; }
-            try { var fi = new FileInfo(f); sb.Append(fi.Exists ? $"{fi.LastWriteTimeUtc.Ticks}.{fi.Length}" : "x"); } catch { sb.Append('x'); }
+            try { var fi = new FileInfo(f); sb.Append(fi.Exists ? $"{FileStamp.WriteTime(fi).Ticks}.{fi.Length}" : "x"); } catch { sb.Append('x'); }
             sb.Append('|');
         }
         return Stamp(sb.ToString());

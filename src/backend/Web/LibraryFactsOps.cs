@@ -366,7 +366,7 @@ public static class LibraryFactsOps
     // "<bytes>:<mtime ticks>" of the file the size is read from; null = it isn't there
     private static string? StampOf(string? file)
     {
-        try { var fi = new FileInfo(file ?? ""); return fi.Exists ? $"{fi.Length}:{fi.LastWriteTimeUtc.Ticks}" : null; }
+        try { var fi = new FileInfo(file ?? ""); return fi.Exists ? $"{fi.Length}:{FileStamp.WriteTime(fi).Ticks}" : null; }
         catch { return null; }
     }
 

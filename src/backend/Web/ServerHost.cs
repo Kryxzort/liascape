@@ -168,6 +168,7 @@ public static class ServerHost
             SceneLoudnessOps.AfterImport("startup");
             ScenePrewarmOps.Library("startup"); // the newest scenes, what the sync added among them
             LibraryFactsOps.Kick("startup"); // Steam tags, trailers and frame sizes the library doesn't have yet
+            FileStamp.Replaced += () => PreviewBackfill.Kick("a linked file was replaced");
             PreviewBackfill.Kick("startup"); // every card's previews it doesn't have yet
             // whether a detached previews worker can get its own systemd scope, known before a stop needs it (PreviewWorker)
             UserScope.Warm(Console.WriteLine);
@@ -521,11 +522,11 @@ public static class ServerHost
 
     // ---- a library file's card still and trimmed gif: the names /still and /anim keep them under, and making them ----
     // Shared by the endpoints (a card asking) and the preview backfill (PreviewBackfill.cs, every library item ahead of its
-    // card), so both find the same file. Keyed on path + mtime: a replaced file makes a new one.
+    // card), so both find the same file. Keyed on path + write time (FileStamp): a replaced file makes a new one.
     internal const long PREVIEW_CACHE_CAP = 1024L * 1024 * 1024; // the LRU cap of PreviewCacheDir (PruneAnimCache)
     private static string LocalHash(string u)
     {
-        string key = u; try { key = u + "|" + new FileInfo(u).LastWriteTimeUtc.Ticks; } catch { }
+        string key = u; try { key = u + "|" + FileStamp.WriteTime(u).Ticks; } catch { }
         return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(key)))[..24];
     }
     // decode-to-size: bucketed to 64 px so a handful of cache entries cover all card sizes; 0 = native
@@ -1325,6 +1326,7 @@ public static class ServerHost
                 {
                     if (!ApiSecurity.MediaAllowed(u)) return Results.Json(new { error = "not a library path" }, statusCode: 403);
                     if (!File.Exists(u)) return Results.NotFound();
+                    await CardWait(PreviewBackfill.FreshCard(u, background: false));
                     var ljpg = LocalStillFile(u, width);
                     if (!File.Exists(ljpg)) await CardWait(MakeLocalStill(u, width));
                     if (!File.Exists(ljpg)) return Results.StatusCode(502);

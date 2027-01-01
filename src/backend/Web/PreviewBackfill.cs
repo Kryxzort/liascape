@@ -188,7 +188,8 @@ public static class PreviewBackfill
         bool NeedsClip(string file) => box is { } b && ClipStore.NeedsCardClip(file, clips, b.W, b.H, q);
         Kind k = Kind.None;
         string? still = Usable(string.IsNullOrEmpty(it.ThumbnailPath) ? it.AnimatedThumbnailPath : it.ThumbnailPath);
-        if (still != null && !File.Exists(ServerHost.LocalStillFile(still, CARD_STILL_W)))
+        if (still != null && ImportService.StaleCard(still) != null) k |= Kind.Still; // made again first (FreshCard)
+        else if (still != null && !File.Exists(ServerHost.LocalStillFile(still, CARD_STILL_W)))
         {
             if (Failed(fails, Kind.Still, still)) failed |= Kind.Still; else k |= Kind.Still;
         }
@@ -218,7 +219,7 @@ public static class PreviewBackfill
         }
         return new Todo(it.VideoPath, k, still, g, v);
     }
-    private static string? Usable(string? p) => !string.IsNullOrEmpty(p) && ApiSecurity.MediaAllowed(p) && File.Exists(p) ? p : null;
+    private static string? Usable(string? p) => !string.IsNullOrEmpty(p) && ApiSecurity.MediaAllowed(p) && File.Exists(p) && !FileStamp.Away(p) ? p : null;
 
     // the video an item's preview plays: a video preview asset, else the wallpaper's own video (a scene has none)
     private static string? PreviewVideo(LibraryItem it)
@@ -309,6 +310,7 @@ public static class PreviewBackfill
         var made = new List<string>();
         if ((t.Kinds & Kind.Still) != 0 && t.Still != null && File.Exists(t.Still))
         {
+            try { FreshCard(t.Still, background: true).GetAwaiter().GetResult(); } catch (OperationCanceledException) { }
             var f = ServerHost.LocalStillFile(t.Still, CARD_STILL_W);
             if (!File.Exists(f)) ServerHost.MakeLocalStill(t.Still, CARD_STILL_W, background: true).GetAwaiter().GetResult();
             if (File.Exists(f)) made.Add("still"); else if (!Fail(Kind.Still, t.Still)) return Finish(t, Result.Stopped, made);
@@ -330,6 +332,14 @@ public static class PreviewBackfill
             left &= ~kind;
         }
         return Finish(t, Result.Done, made);
+    }
+    // The card picture an import made from the file it links to, made again when that file was replaced
+    // (ImportService.StaleCard); every page then loads the new one. Nothing to do for any other picture.
+    internal static async Task FreshCard(string picture, bool background)
+    {
+        if (await ImportService.RefreshCardAsync(picture, background, () => Unable() == null) is not { } media
+            || LibraryStore.Locate(media) is not { } at || LibraryService.LoadOne(at.Source, at.Key) is not { } item) return;
+        EventBus.ItemChanged(item.VideoPath, (nameof(LibraryItem.FilesVersion), item.FilesVersion));
     }
     private static Result MakeClip(Kind kind, string file, CancellationToken ct, List<string> made)
     {
@@ -362,7 +372,7 @@ public static class PreviewBackfill
     // ---- failures: remembered per file until it changes -------------------------------------------------------------------
     private static string FailFile => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cache", "liascape", "preview-failures.json");
     private static Dictionary<string, string>? _fails;
-    private static string StampOf(string file) { try { var fi = new FileInfo(file); return $"{fi.Length}|{fi.LastWriteTimeUtc.Ticks}"; } catch { return ""; } }
+    private static string StampOf(string file) { try { var fi = new FileInfo(file); return $"{fi.Length}|{FileStamp.WriteTime(fi).Ticks}"; } catch { return ""; } }
     private static Dictionary<string, string> Failures()
     {
         lock (_lock)
@@ -375,7 +385,7 @@ public static class PreviewBackfill
     // false: not the file's doing, nothing could be made just now (the hold waits for it)
     private static bool Fail(Kind k, string file)
     {
-        if (ChildProcess.Stopped) return true; // the stop ended its tool: the file is as good as before
+        if (ChildProcess.Stopped || FileStamp.Away(file)) return true; // the stop ended its tool, its drive went: the file is as good as before
         if (Unable() is { } why)
         {
             Console.WriteLine($"previews: put back the {k.ToString().ToLowerInvariant()} of {file} ({why})");

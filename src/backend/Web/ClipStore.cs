@@ -80,7 +80,7 @@ public static class ClipStore
 
     private static string Hex(string s, int n) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(s)))[..n].ToLowerInvariant();
     private static string ItemId(string path) => Hex(path, 24);
-    private static string StampOf(FileInfo fi) => Hex($"{fi.LastWriteTimeUtc.Ticks}|{fi.Length}", 8);
+    private static string StampOf(FileInfo fi) => Hex($"{FileStamp.WriteTime(fi).Ticks}|{fi.Length}", 8);
 
     private static Clip? Parse(string file)
     {
