@@ -132,6 +132,7 @@ public static class ItemFilesWatch
     {
         if (now == null) return; // not playable (its media gone): the next sync drops it
         PreviewBackfill.Kick("an item's files changed"); // a Steam update, a Redownload: what was made is the old files'
+        if (!now.IsScene) LibraryService.KickLoudnessForFiles(); // and so is what was measured
         if (was == null || was.VideoPath != now.VideoPath || was.IsScene != now.IsScene || was.IsPreset != now.IsPreset)
         {
             Console.WriteLine($"library: {now.VideoPath}: its files changed — every page reads the library again");

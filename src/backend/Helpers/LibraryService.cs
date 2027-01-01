@@ -354,7 +354,10 @@ public static class LibraryService
     // audibly flattened the hits on the worst items (up to 14 dB of limiting).
     public static string? LoudnormAf(string mediaPath, double targetLufs)
     {
-        if (ReadLoudness(mediaPath) is not { } m || !double.IsFinite(m.I)) return null;
+        return ReadLoudness(mediaPath) is { } m && double.IsFinite(m.I) ? LoudnormAf(m, targetLufs) : null;
+    }
+    public static string LoudnormAf(Loudness m, double targetLufs)
+    {
         return "lavfi=[volume=" + LoudnormGainDb(m, targetLufs).ToString(System.Globalization.CultureInfo.InvariantCulture) + "dB]";
     }
     public static double LoudnormGainDb(Loudness m, double targetLufs)
@@ -528,46 +531,119 @@ public static class LibraryService
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _measuring = new();
 
-    // Measure once (if not cached) + store. Safe to fire-and-forget; de-dups concurrent calls per path.
-    // Silent wallpapers (no audio stream) are marked LoudnessSkip so they're not re-probed every time.
-    public static async System.Threading.Tasks.Task EnsureLoudnessAsync(string mediaPath)
+    // What an entry's loudness is worth for the file at its path now (`file`: FileStamp.Of, null = not there).
+    //   Keep: it is that file's, or nothing can be measured now. Adopt: measured before LibMeta.LoudnessFile was kept and
+    //   nothing says the file changed since, so the value stands and the file is only noted. Measure: none yet, or another
+    //   file's. An import's link whose file was replaced since the import says so itself: FileStamp gave it a time later
+    //   than its own making.
+    // Guard: scripts/test-preview-backfill.sh case 12
+    private enum LoudnessIs { Keep, Adopt, Measure }
+    private static bool HasLoudness(LibMeta? m) => LoudnessOf(m) != null || m?.LoudnessSkip == true;
+    private static LoudnessIs LoudnessFor(string mediaPath, LibMeta? m, string? file)
     {
-        var meta = LibraryStore.GetMeta(mediaPath);
-        if (ReadLoudness(mediaPath) != null || meta?.LoudnessSkip == true) return;
-        if (!_measuring.TryAdd(mediaPath, 0)) return; // already in flight
-        try
-        {
-            if (!await HasAudioAsync(mediaPath).ConfigureAwait(false))
-            {
-                LibraryStore.SetMeta(mediaPath, m => m.LoudnessSkip = true); // no audio → never retry
-                return;
-            }
-            var r = await MeasureLoudnessAsync(mediaPath).ConfigureAwait(false);
-            if (r is { } v)
-            {
-                if (!double.IsFinite(v.I)) // silent track (-inf) → nothing to normalize, don't retry
-                {
-                    LibraryStore.SetMeta(mediaPath, m => m.LoudnessSkip = true);
-                    LiascapePlayerMedia.ApplyLoudness(mediaPath); // it has no sound: "Sound from" passes it over
-                }
-                else
-                {
-                    LibraryStore.SetMeta(mediaPath, m =>
-                        { m.LoudnessI = v.I; m.LoudnessTP = v.TP; m.LoudnessLRA = v.LRA; m.LoudnessThresh = v.Thresh; });
-                    PlayerHelper.OnLoudnessMeasured(mediaPath); // it may be playing un-normalized right now
-                }
-            }
-        }
-        finally { _measuring.TryRemove(mediaPath, out _); }
+        if (file == null || (HasLoudness(m) && m!.LoudnessFile == file)) return LoudnessIs.Keep;
+        if (!HasLoudness(m) || m!.LoudnessFile != null) return LoudnessIs.Measure;
+        bool relinked = FileStamp.IsLink(mediaPath) && Liascape.Web.LibraryFactsOps.BornMs(mediaPath) is { } born
+            && FileStamp.WriteTime(mediaPath) > DateTimeOffset.FromUnixTimeMilliseconds(born).UtcDateTime.AddSeconds(1);
+        return relinked ? LoudnessIs.Measure : LoudnessIs.Adopt;
+    }
+    private static bool AdoptLoudness(LibMeta m, string file)
+    {
+        if (!HasLoudness(m) || m.LoudnessFile != null) return false;
+        m.LoudnessFile = file;
+        return true;
     }
 
-    // Quick check for an audio stream (ffprobe). Assumes yes on any failure (don't wrongly skip).
-    private static async System.Threading.Tasks.Task<bool> HasAudioAsync(string path)
+    // A file that couldn't be measured isn't tried again at every save and switch: after a while, when it changes, or at the
+    // next start (a drive's read error and a busy machine pass).
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string File, long At)> _unmeasured = new();
+    private static bool TriedLately(string mediaPath, string file) =>
+        _unmeasured.TryGetValue(mediaPath, out var t) && t.File == file && Environment.TickCount64 - t.At < 600_000;
+
+    // Measure the file at an item's path unless its loudness is that file's already, and store it. Safe to fire-and-forget;
+    // de-dups concurrent calls per path. Silent wallpapers (no audio stream) are marked LoudnessSkip so they're not re-probed
+    // every time. A replaced file's old value stays, and plays, until the new one is measured.
+    public static async System.Threading.Tasks.Task EnsureLoudnessAsync(string mediaPath)
+    {
+        if (LibraryStore.Locate(mediaPath) == null) return; // nowhere to keep it
+        var meta = LibraryStore.GetMeta(mediaPath);
+        if (FileStamp.Of(mediaPath) is not { } file) return;
+        switch (LoudnessFor(mediaPath, meta, file))
+        {
+            case LoudnessIs.Keep: return;
+            case LoudnessIs.Adopt: LibraryStore.SetMeta(mediaPath, m => AdoptLoudness(m, file), out _); return;
+        }
+        if (TriedLately(mediaPath, file)) return;
+        if (!_measuring.TryAdd(mediaPath, 0)) return; // already in flight
+        bool had = HasLoudness(meta), later = false, slot = false;
+        try
+        {
+            if (had && FileStamp.ChangedWithin(mediaPath, Settle)) { later = true; return; }
+            await _measureSlots.WaitAsync().ConfigureAwait(false);
+            slot = true;
+            if (FileStamp.Of(mediaPath) != file) { later = true; return; } // changed while it waited its turn
+            bool? audio = await HasAudioAsync(mediaPath).ConfigureAwait(false);
+            var r = audio == true ? await MeasureLoudnessAsync(mediaPath).ConfigureAwait(false) : null;
+            // written since: this is of a half-written file, or of the one before
+            if (FileStamp.Of(mediaPath) is var now && now != file) { later = now != null; return; }
+            later = FileStamp.ChangedWithin(mediaPath, Settle); // its writer may only be pausing: one more look, at the file's state alone
+            // it can't be read: nothing is known of it, so a value it had stays
+            if (audio == null || audio == true && r == null) { _unmeasured[mediaPath] = (file, Environment.TickCount64); return; }
+            bool sound = r is { } v && double.IsFinite(v.I); // a silent track is -inf: nothing to normalize, don't retry
+            if (had) _loudnessBefore[mediaPath] = LoudnessOf(meta); // a player that has the old file open plays on with it
+            bool kept = LibraryStore.SetMeta(mediaPath, m =>
+            {
+                m.LoudnessFile = file;
+                m.LoudnessSkip = sound ? null : true;
+                var of = sound ? r : null;
+                m.LoudnessI = of?.I; m.LoudnessTP = of?.TP; m.LoudnessLRA = of?.LRA; m.LoudnessThresh = of?.Thresh;
+            });
+            if (!kept) { _unmeasured[mediaPath] = (file, Environment.TickCount64); return; }
+            if (sound) PlayerHelper.OnLoudnessMeasured(mediaPath); // it may be playing un-normalized, or at the old file's gain, right now
+            else if (had || r != null) LiascapePlayerMedia.ApplyLoudness(mediaPath); // it has no sound: "Sound from" passes it over
+        }
+        finally
+        {
+            if (slot) _measureSlots.Release();
+            _measuring.TryRemove(mediaPath, out _);
+            if (later) _ = EnsureLoudnessOnceWrittenAsync(mediaPath);
+        }
+    }
+
+    // every way in shares them (a batch of replaced files, the backfill, what plays). 3 ffmpegs at once: measured over 12
+    // library videos, 1 at a time 22.9 s, 2 14.5 s, 3 13.5 s, 4 12.9 s, 6 11.5 s — past 2-3 the run waits on its longest file,
+    // not on cores
+    private const int MeasureAtOnce = 3;
+    private static readonly System.Threading.SemaphoreSlim _measureSlots = new(MeasureAtOnce);
+
+    // The loudness of the file that was at the path before the one there now, for a source that still has that one open
+    // (LiascapePlayerMedia's file it opened). null: not known (none, or another run of the backend measured the new one).
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Loudness?> _loudnessBefore = new();
+    public static Loudness? LoudnessBefore(string mediaPath)
+    {
+        var m = LibraryStore.GetMeta(mediaPath);
+        return m?.LoudnessFile is { } of && of != FileStamp.Of(mediaPath) ? LoudnessOf(m) : _loudnessBefore.GetValueOrDefault(mediaPath);
+    }
+
+    // A file changed this lately may still be being written (a download, a copy): only its state is looked at until it rests.
+    private static readonly TimeSpan Settle = TimeSpan.FromSeconds(3);
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _settling = new();
+    private static async System.Threading.Tasks.Task EnsureLoudnessOnceWrittenAsync(string mediaPath)
+    {
+        if (!_settling.TryAdd(mediaPath, 0)) return;
+        try { while (FileStamp.ChangedWithin(mediaPath, Settle)) await System.Threading.Tasks.Task.Delay(1000).ConfigureAwait(false); }
+        finally { _settling.TryRemove(mediaPath, out _); }
+        await EnsureLoudnessAsync(mediaPath).ConfigureAwait(false);
+    }
+
+    // Quick check for an audio stream (ffprobe). Assumes yes when it didn't answer (don't wrongly skip). null: it can't read
+    // the file.
+    private static async System.Threading.Tasks.Task<bool?> HasAudioAsync(string path)
     {
         var probe = await ChildProcess.RunAsync("ffprobe",
             ["-v", "error", "-select_streams", "a", "-show_entries", "stream=codec_type", "-of", "csv=p=0", path],
             TimeSpan.FromSeconds(15)).ConfigureAwait(false);
-        return probe.Exit == null || probe.Out.Contains("audio");
+        return probe.Exit == null || probe.Out.Contains("audio") ? true : probe.Ok ? false : null;
     }
 
     // ffmpeg loudnorm pass 1 → JSON on stderr; parse the input_* fields (the file's measured loudness).
@@ -580,7 +656,8 @@ public static class LibraryService
             var pass = await ChildProcess.RunAsync("ffmpeg",
                 ["-hide_banner", "-nostdin", "-vn", "-i", mediaPath, "-af", "loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json", "-f", "null", "-"],
                 TimeSpan.FromMinutes(2)).ConfigureAwait(false);
-            if (pass.Exit == null) return null;
+            // ended early (killed, a read error) it still prints what it has measured so far
+            if (!pass.Ok || pass.Err.Contains("Input/output error")) return null;
             string err = pass.Err;
             // the JSON block is the last {...} in stderr
             int s = err.LastIndexOf('{'), e = err.LastIndexOf('}');
@@ -598,7 +675,7 @@ public static class LibraryService
         catch { return null; }
     }
 
-    private static int _backfilling = 0;
+    private static int _backfilling, _backfillAgain, _filesKick;
     private static long _lastBackfillKick;
 
     // Start the background backfill OFF the caller's thread (an `async` method runs synchronously up to
@@ -613,22 +690,43 @@ public static class LibraryService
         _ = System.Threading.Tasks.Task.Run(async () => { try { await BackfillLoudnessAsync().ConfigureAwait(false); } catch { } });
     }
 
-    // Measure every un-measured library video in the background — one ffmpeg at a time (gentle), so
+    // An item's file was replaced (FileStamp.Replaced, a Workshop item rewritten): measured again in the background. One scan
+    // for a burst of them, and for a file still being written, which says so at every look.
+    public static void KickLoudnessForFiles()
+    {
+        if (System.Threading.Interlocked.Exchange(ref _filesKick, 1) == 1) return;
+        _ = System.Threading.Tasks.Task.Run(async () =>
+        {
+            await System.Threading.Tasks.Task.Delay(Settle).ConfigureAwait(false);
+            System.Threading.Interlocked.Exchange(ref _filesKick, 0);
+            if (SettingsService.Load().NormalizeAudio) KickLoudnessBackfill(force: true);
+        });
+    }
+
+    // Measure every un-measured library video, and every one whose file was replaced since, in the background — one ffmpeg at a time (gentle), so
     // clips are ready before they play instead of being measured lazily on first play. Runs while the
-    // app is open when NormalizeAudio is on. Idempotent (skips measured) + single-flight; stops early if
-    // normalization is turned off mid-scan.
+    // app is open when NormalizeAudio is on. Idempotent (skips measured) + single-flight (asked
+    // for while one runs, it scans once more after it); stops early if normalization is turned off mid-scan.
     // The scan reads each source's index ONCE: parsing index.json (and settings.json) per item is
     // O(items × index size), ~0.3–0.5 s for a 300-item library, and `/settings` runs it on its request
     // thread on every save. EnsureLoudnessAsync re-reads an item's
     // entry before measuring, so a snapshot of the index is enough to decide what to skip.
     public static async System.Threading.Tasks.Task BackfillLoudnessAsync()
     {
-        if (System.Threading.Interlocked.Exchange(ref _backfilling, 1) == 1) return;
+        System.Threading.Interlocked.Exchange(ref _backfillAgain, 1);
+        while (System.Threading.Volatile.Read(ref _backfillAgain) == 1)
+        {
+            if (System.Threading.Interlocked.Exchange(ref _backfilling, 1) == 1) return; // the running one sees _backfillAgain
+            try { while (System.Threading.Interlocked.Exchange(ref _backfillAgain, 0) == 1) await BackfillLoudnessOnceAsync().ConfigureAwait(false); }
+            finally { System.Threading.Interlocked.Exchange(ref _backfilling, 0); }
+        }
+    }
+
+    private static async System.Threading.Tasks.Task BackfillLoudnessOnceAsync()
+    {
         try
         {
-            // 3 ffmpegs at once: measured over 12 library videos, 1 at a time 22.9 s, 2 14.5 s, 3 13.5 s, 4 12.9 s, 6 11.5 s —
-            // past 2-3 the run waits on its longest file, not on cores
-            using var sem = new System.Threading.SemaphoreSlim(3);
+            using var sem = new System.Threading.SemaphoreSlim(MeasureAtOnce); // none waits for a slot long after the switch-off
             var tasks = new List<System.Threading.Tasks.Task>();
             var indexes = new Dictionary<string, Dictionary<string, LibMeta>>();
             LibMeta? Meta(string path)
@@ -639,14 +737,21 @@ public static class LibraryService
             }
             // listed first, so the top bar's progress line has its total (Web/LibraryOps.cs "video-loudness")
             var todo = new List<string>();
+            var adopt = new List<(string Source, string Key, string File)>();
             foreach (var item in LoadAll())
             {
                 if (item.IsScene || !IsVideoFile(item.VideoPath)) continue;
                 var meta = Meta(item.VideoPath);
-                if (meta is { LoudnessI: not null, LoudnessTP: not null, LoudnessLRA: not null, LoudnessThresh: not null }
-                    || meta?.LoudnessSkip == true) continue; // measured or no-audio
-                todo.Add(item.VideoPath);
+                if (FileStamp.Of(item.VideoPath) is not { } file) continue; // its drive is away
+                switch (LoudnessFor(item.VideoPath, meta, file))
+                {
+                    case LoudnessIs.Adopt when LibraryStore.Locate(item.VideoPath) is { } at: adopt.Add((at.Source, at.Key, file)); break;
+                    case LoudnessIs.Measure when !TriedLately(item.VideoPath, file): todo.Add(item.VideoPath); break;
+                }
             }
+            // one write for all of a source's
+            foreach (var of in adopt.GroupBy(a => a.Source))
+                LibraryStore.UpdateIndex(of.Key, idx => of.Count(a => idx.TryGetValue(a.Key, out var m) && AdoptLoudness(m, a.File)) > 0);
             int done = 0;
             if (todo.Count > 0) Liascape.Web.LibraryOps.Set("video-loudness", "measure", 0, todo.Count);
             foreach (var path in todo)
@@ -666,7 +771,7 @@ public static class LibraryService
             await System.Threading.Tasks.Task.WhenAll(tasks).ConfigureAwait(false);
         }
         catch { }
-        finally { Liascape.Web.LibraryOps.End("video-loudness"); System.Threading.Interlocked.Exchange(ref _backfilling, 0); }
+        finally { Liascape.Web.LibraryOps.End("video-loudness"); }
     }
 
     // ---------- LoadAll ----------

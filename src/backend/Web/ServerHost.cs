@@ -168,7 +168,9 @@ public static class ServerHost
             SceneLoudnessOps.AfterImport("startup");
             ScenePrewarmOps.Library("startup"); // the newest scenes, what the sync added among them
             LibraryFactsOps.Kick("startup"); // Steam tags, trailers and frame sizes the library doesn't have yet
-            FileStamp.Replaced += () => PreviewBackfill.Kick("a linked file was replaced");
+            // a plan looks at the file again, and one still being written says so each time: never one plan right after the other
+            FileStamp.Replaced += () => PreviewBackfill.KickAt(DateTime.UtcNow.AddSeconds(3), "a linked file was replaced");
+            FileStamp.Replaced += LibraryService.KickLoudnessForFiles;
             PreviewBackfill.Kick("startup"); // every card's previews it doesn't have yet
             // whether a detached previews worker can get its own systemd scope, known before a stop needs it (PreviewWorker)
             UserScope.Warm(Console.WriteLine);

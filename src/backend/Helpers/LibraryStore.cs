@@ -30,6 +30,9 @@ public sealed class LibMeta
     public double? LoudnessLRA { get; set; }    // loudness range (LU)
     public double? LoudnessThresh { get; set; } // measurement threshold
     public bool? LoudnessSkip { get; set; }     // true = no audio track → nothing to normalize, don't retry
+    // the file those were measured from (FileStamp.Of): another one at its path is measured again. "" = known to be another
+    // file's. null = measured before this was kept: LibraryService.EnsureLoudnessAsync. Never a scene's.
+    public string? LoudnessFile { get; set; }
     // A WE scene's loudness (liascape-player only — .claude/rules/backend/library.md § Loudness): kept PER AUDIO CONFIGURATION, keyed by
     // the offline estimator's `fingerprint` of the scene's sound under its user properties (`liascape-player
     // scene-loudness`; a property that changes no sound keeps it). Each entry holds the estimate (computed from the

@@ -283,9 +283,13 @@ public static class FolderImportOps
         void Mark(LibMeta m)
         {
             if (watchedFrom == null) return;
-            // a changed video's loudness is the old file's: measured again (LibraryService.BackfillLoudnessAsync). Dropped in the
-            // write that names the new file, so no crash keeps it.
-            if (m.WatchedFrom != null && m.SourceSig != f.Sig) { m.LoudnessI = m.LoudnessTP = m.LoudnessLRA = m.LoudnessThresh = null; m.LoudnessSkip = null; }
+            // a changed video's loudness is the old file's: measured again (LibraryService.BackfillLoudnessAsync), and kept until
+            // then. Said in the write that names the new file, so no crash loses it. A scene's applied value goes.
+            if (m.WatchedFrom != null && m.SourceSig != f.Sig)
+            {
+                if (LibraryService.LoudnessOf(m) != null || m.LoudnessSkip == true) m.LoudnessFile = "";
+                else m.LoudnessI = m.LoudnessTP = null;
+            }
             m.WatchedFrom = watchedFrom; m.SourceSig = f.Sig;
             if (Mounts.TryOf(f.Path, out var on)) { m.DriveAt = on?.At; m.DriveId = on?.Id; }
         }
@@ -579,7 +583,7 @@ public static class FolderImportOps
             ImportFailures.DropGone(root);
             pass.Drop();   // every file had its turn or is told
         }
-        if (again.Count > 0) { LibraryFactsOps.Kick("watch"); PreviewBackfill.Kick("watch"); if (s.NormalizeAudio) LibraryService.KickLoudnessBackfill(force: false); }
+        if (again.Count > 0) { LibraryFactsOps.Kick("watch"); PreviewBackfill.Kick("watch"); LibraryService.KickLoudnessForFiles(); }
         // gone
         var present = scan.Items.Select(f => f.Path).ToHashSet(StringComparer.Ordinal);
         var mine = bySrc.Where(kv => kv.Value.Meta.WatchedFrom == root && !present.Contains(kv.Key)).ToList();

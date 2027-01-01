@@ -1088,7 +1088,7 @@ public sealed class LiascapePlayerClient
     // hold, then its numbers as they move) or let go; `vram.switched` / `vram.switch_ended` — `switch` mode put a lighter
     // item in its place, or that item is no longer what plays (VramHold).
     // `sound.heard` — "Sound from" picked another screen (→ the screens' view).
-    public static readonly string[] Topics = ["transition.", "player.stopped", "source.retire", "source.broken", "scene.vram_exceeded", "scene.renderer_", "scene.loudness", "scene.fonts", "program.", "source.rejected", "vram.held", "vram.waiting", "vram.released", "vram.switched", "vram.switch_ended", "output.added", "output.removed", "output.changed", "sound.heard"];
+    public static readonly string[] Topics = ["transition.", "player.stopped", "source.retire", "source.ready", "source.broken", "scene.vram_exceeded", "scene.renderer_", "scene.loudness", "scene.fonts", "program.", "source.rejected", "vram.held", "vram.waiting", "vram.released", "vram.resuming", "vram.switched", "vram.switch_ended", "output.added", "output.removed", "output.changed", "sound.heard"];
     public event Action<string, JsonElement>? Event;
     // An entry of the player's outbox (`source.broken`, `scene.loudness`, `scene.vram_exceeded` — kept
     // while no backend listened), drained on every subscription: (kind, its fields, when the player recorded it). Raised

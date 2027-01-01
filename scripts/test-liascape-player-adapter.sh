@@ -525,6 +525,48 @@ waitfor $WAIT refused_seen "$SIDX" && waitfor $WAIT ao_up "$SIDX" \
   && ok "a new source opened with it: source.rejected, audio output up ($(src_probe "$SIDX" | cut -c1-120))" \
   || bad "new source with an unbuildable af: $(src_probe "$SIDX")"
 ctl destroy "{\"id\":\"$SIDX\"}" >/dev/null 2>&1
+# its file replaced at its path by a quieter one: playing it again measures that, and the gain lands while it plays. The
+# backend's own pass can't be it: nothing asks for one here.
+setting '.NormalizeTargetLufs = -14'; waitfor $WAIT gain_at -14 || bad "target -14: its af = $(cur af)"
+nc_i() { jq -r --arg k "$(basename "$(dirname "$NC")")" '.[$k].loudnessI' "$(dirname "$(dirname "$NC")")/index.json"; }
+NCI=$(nc_i); NCG=$(cur gain.user)
+ffmpeg -nostdin -loglevel error -y -i "$C" -c:v copy -af volume=-20dB "$T/ncq.mp4" && mv "$T/ncq.mp4" "$NC" || bad "can't make a quieter norm cee"
+post /apply "{\"path\":\"$A\"}" >/dev/null; waitfor $WAIT shows "$A" || bad "/apply a → cur $(cur path)"
+post /apply "{\"path\":\"$NC\"}" >/dev/null; waitfor $WAIT shows "$NC" || bad "/apply norm cee again → cur $(cur path)"
+quieter() { python3 -c "import sys; sys.exit(0 if $(nc_i) < $NCI - 15 else 1)" && gain_at -14; }
+waitfor 30000 quieter && [ "$(cur gain.user)" = "$NCG" ] && ok "its file replaced, played again → measured again ($NCI → $(nc_i) LUFS), the new gain on the playing source ($(cur af)), its volume as it was" \
+  || bad "replaced file: $NCI → $(nc_i) LUFS, af $(cur af) (want $(want_gain "$NC" -14)), gain.user $(cur gain.user) (was $NCG)"
+# replaced while it plays: the player loops the file it has open, so the source keeps that one's gain (the new, quiet file's
+# would boost the loud sound by 20 dB), under a target change and another backend too; its next load has the new one's
+cp "$C" "$T/ncl.mp4" && mv "$T/ncl.mp4" "$NC"
+post /apply "{\"path\":\"$A\"}" >/dev/null; waitfor $WAIT shows "$A" || bad "/apply a → cur $(cur path)"
+post /apply "{\"path\":\"$NC\"}" >/dev/null; waitfor $WAIT shows "$NC" || bad "/apply norm cee → cur $(cur path)"
+louder() { near "$(nc_i)" "$NCI" 0.5 && gain_at -14; }
+waitfor 30000 louder || bad "norm cee never at its loud file's gain: $(nc_i) LUFS, af $(cur af)"
+G0=$(af_gain "$(cur af)"); SIDN=$(srcIdForPath "$NC")
+ffmpeg -nostdin -loglevel error -y -i "$C" -c:v copy -af volume=-20dB "$T/ncq.mp4" && mv "$T/ncq.mp4" "$NC"
+setting '.NormalizeAudio = false'; waitfor $WAIT cur_is af "" || bad "normalization off → af $(cur af)"
+setting '.NormalizeAudio = true'
+quiet_now() { python3 -c "import sys; sys.exit(0 if $(nc_i) < $NCI - 15 else 1)"; }
+waitfor 30000 quiet_now || bad "the file replaced while it plays was never measured: $(nc_i) LUFS"
+# a settings pass after the measurement, seen by a value it sends after the gain (Desired's order): the gain it sent is there
+DMX=$(curl -sf "$U/settings" | jq .DemuxerMaxMib)
+a_pass() { setting "$1 | .DemuxerMaxMib = $2"; waitfor $WAIT eval "near \"\$(cur demuxer_max_mib)\" $2" || bad "no settings pass (proved nothing)"; }
+held() { near "$(af_gain "$(cur af)")" "$(python3 -c "print($G0 + $1)")" 0.011; }
+a_pass . 41
+waitfor $WAIT held 0 && ok "replaced while it plays: measured ($(nc_i) LUFS), the playing source keeps its own file's gain ($G0 dB)" || bad "replaced while it plays: gain $(cur af), its own file's is $G0 dB"
+a_pass '.NormalizeTargetLufs = -20' 42
+waitfor $WAIT held -6 && ok "…and follows a target change from there" || bad "target -20: gain $(cur af), want $G0 - 6 dB"
+backend_down
+"$DOTNET" "$DLL" serve >> "$T/backend.log" 2>&1 & BP=$!   # appending: the sections below read the log there
+waitfor 60000 port_moved 0 || bad "the new backend never wrote its port"
+U=http://127.0.0.1:$(cat "$XDG_CONFIG_HOME/liascape/serve.port"); waitfor 30000 healthy || bad "the new backend never answered /health"
+a_pass . 43
+waitfor $WAIT held -6 && [ "$(srcIdForPath "$NC")" = "$SIDN" ] && ok "…another backend leaves it" || bad "another backend: gain $(cur af) on $(srcIdForPath "$NC"), want $G0 - 6 dB on $SIDN"
+post /apply "{\"path\":\"$A\"}" >/dev/null; waitfor $WAIT shows "$A" || bad "/apply a → cur $(cur path)"
+post /apply "{\"path\":\"$NC\"}" >/dev/null; waitfor $WAIT shows "$NC" || bad "/apply norm cee → cur $(cur path)"
+waitfor $WAIT gain_at -20 && ok "…its next load has the new file's ($(cur af))" || bad "next load: gain $(cur af), want $(want_gain "$NC" -20) dB"
+setting ".DemuxerMaxMib = $DMX"
 sf_raw '.NormalizeAudio = false | .NormalizeTargetLufs = -14'
 setting '.NormalizeAudio = false'; waitfor $WAIT cur_is af "" || bad "normalization off → af $(cur af)"
 # leave the library without this item (an all-scene library check further down counts on it), nothing shown

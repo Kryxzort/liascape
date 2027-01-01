@@ -582,9 +582,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       a read of `p` from `state.programs[]` is checked against `ProgramStatus` (a rename of `path` there is missed while
       another shape still has a `path`), and a compared string (`Str(p, "phase") is "scheduled"`) against that shape's
       own enum, not the union of every `phase`. Needs the variable's origin tracked through `foreach` / `Select` loops.
-- [ ] A video whose file is replaced at the same path keeps the old file's loudness, so it can play too loud or too quiet
-      with "Audio normalization" on (read in the code, not reproduced): `LibraryService.EnsureLoudnessAsync` and its backfill
-      measure an item once and keep no stamp of the file measured (`FileStamp` gives one, a linked file's too).
 - [ ] HTTP(S) proxy support for the shared client, if a user asks: today `HttpClientProvider.Client` ignores
       `HTTP(S)_PROXY` (`UseProxy = false`) because a local proxy fails the public-address check (the connect would
       name the proxy's address, not the site's).

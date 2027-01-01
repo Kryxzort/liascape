@@ -27,6 +27,11 @@
 #     end; one that breaks off half-way never takes the old one's place.
 # 11. an item restored by Undo, a Workshop item whose files Steam rewrote, and the library after its previews were cleared in
 #     Settings have theirs made ahead again without a restart; after a clear only once the Settings tab is left.
+# 12. the loudness kept for a video follows its file: one replaced at its path (an import's link, the library's own file, a
+#     silent one) is measured again in the background, once; one measured before its file was noted keeps its value, unless
+#     its link says the file was replaced; the drive away, a measurement that fails or is cut short and a file still being
+#     written keep the old value, with no try after try. Nothing else of the entry changes. A batch of replaced files is
+#     measured three at a time, and a linked file being written asks for a plan of the previews every 3 s at most.
 # Never touches ~/.config/liascape, ~/.cache or the real library; everything it started is stopped on exit.
 #
 # Usage: scripts/test-preview-backfill.sh [--no-build]   LIASCAPE_BACKEND_DLL=<dll>: another backend build (a RED run).
@@ -477,6 +482,118 @@ check "cleared, the Settings tab still open: nothing made" "$(( $(grep -c 'previ
 api -X POST "$U/clip/sweep-hold" -d '{"hold":false}' >/dev/null
 waitlog 'item(s) to make (the previews were cleared)' 1 10 && ok "left: the previews are planned again" || bad "left: nothing planned"
 whole && ok "every preview made again" || bad "after the clear: $(missing $ITEMS) w:$(wmissing)"
+stopbe
+
+echo "== 12. a video's loudness follows the file at its path"
+D=$T/drive12; mkdir -p "$D"; I=$LIB/imported/index.json
+echo "test hold" > "$T/hold"   # no previews here
+tone() { ffmpeg -nostdin -loglevel error -y -f lavfi -i "color=gray:size=64x36:rate=5" -f lavfi -i "sine=frequency=1000" -af "volume=$1dB" -t "${3:-3}" -c:v libx264 -preset ultrafast -c:a aac "$2" || bad "ffmpeg can't make $2"; }
+tone 0 "$T/loud.mp4"; tone -25 "$T/quiet.mp4"; touch -d 2001-01-01 "$T/quiet.mp4"
+ffmpeg -nostdin -loglevel error -y -f lavfi -i "color=gray:size=64x36:rate=5" -t 3 "$T/mute.mp4"
+# 20 s that play from any half of it: quiet, then loud
+ffmpeg -nostdin -loglevel error -y -f lavfi -i "color=gray:size=64x36:rate=5" -f lavfi -i "sine=frequency=1000" -af "volume='if(lt(t,10),0.05,1)':eval=frame" -t 20 \
+  -c:v libx264 -preset ultrafast -c:a aac -f matroska "$T/grows.mkv" || bad "ffmpeg can't make grows.mkv"
+# the backend's ffmpeg, which writes each loudness pass down; with $T/fail12 saying "cut" it prints what it has and fails,
+# "io" it meets a read error; with $T/lswap ("<new file> <path>") the file is replaced before it is done
+mkdir -p "$T/ff12"; printf '#!/usr/bin/env bash\nT=%q REAL=%q\n' "$T" "$(command -v ffmpeg)" > "$T/ff12/ffmpeg"
+cat >> "$T/ff12/ffmpeg" <<'EOF'
+[[ "$*" == *loudnorm* ]] || exec "$REAL" "$@"
+while [ "$1" != -i ]; do pre+=("$1"); shift; done
+basename "$2" >> "$T/measured"
+fail=$(cat "$T/fail12" 2>/dev/null)
+if [ -s "$T/slow12" ]; then ln -s /x "$T/now12/$$"; ls "$T/now12" | wc -l >> "$T/atonce"; sleep 1.5; rm -f "${T:?}/now12/$$"; fi
+"$REAL" "${pre[@]}" "$@"; rc=$?
+if [ -s "$T/lswap" ]; then read -r new at < "$T/lswap"; : > "$T/lswap"; mv "$new" "$at"; fi
+[ "$fail" = cut ] && exit 255
+[ "$fail" = io ] && echo "Error during demuxing: Input/output error" >&2
+exit $rc
+EOF
+chmod +x "$T/ff12/ffmpeg"; mkdir "$T/now12"; : > "$T/slow12"; : > "$T/atonce"; : > "$T/measured"; : > "$T/lswap"; : > "$T/fail12"
+P12=$PATH; export PATH=$T/ff12:$PATH
+runs() { local o=""; for n in "$@"; do o+="$(grep -cx "$n.mp4" "$T/measured") "; done; echo "${o% }"; }
+waitruns() { for _ in $(seq 1 150); do [ "$(runs "$2")" -ge "$1" ] && return; sleep 0.2; done; }
+level() { local o=""; for n in "$@"; do o+="$(jq -r --arg n "$n" '.[$n] | if .loudnessSkip then "none" elif .loudnessI == null then "-" elif .loudnessI > -30 then "loud" elif .loudnessI < -40 then "quiet" else "mid" end' "$I") "; done; echo "${o% }"; }
+waitlevel() { local want=$1; shift; for _ in $(seq 1 150); do [ "$(level "$@")" = "$want" ] && break; sleep 0.2; done; level "$@"; }
+waitops() { for _ in $(seq 1 100); do [ "$(api "$U/library/ops" | jq -c '[.ops[] | select(.id == "video-loudness")]')" = "[]" ] && break; sleep 0.1; done; }
+# an item with its entry, only while no backend writes the index
+NOTHING='{}'
+add() { mkdir -p "$LIB/imported/$1"; cp "$2" "$(P "$1")"; jq -c --arg n "$1" --argjson m "${3:-$NOTHING}" '.[$n] = {title: $n} + $m' "$I" > "$T/i.json" && cp "$T/i.json" "$I"; }
+toggle() { settings '{"normalizeAudio":false}'; settings '{"normalizeAudio":true}'; }
+# a whole background pass over: the one video it has never seen is measured, and its operation has gone
+K=0
+pass() {   # $1 = restart | live
+  K=$((K + 1))
+  if [ "$1" = restart ]; then stopbe; add "zz$K" "$T/loud.mp4"; start "run12-$K"
+  else mkdir -p "$LIB/imported/zz$K"; cp "$T/loud.mp4" "$(P "zz$K")"; toggle; fi
+  waitruns 1 "zz$K"; [ "$(runs "zz$K")" -ge 1 ] || bad "pass $K ($1) never ran (proved nothing)"
+  waitops
+}
+mv "$LIB" "$T/lib11"; mkdir -p "$LIB/imported"; echo '{}' > "$I"
+jq -c '.NormalizeAudio = true' "$XDG_CONFIG_HOME/liascape/settings.json" > "$T/s.json" && cp "$T/s.json" "$XDG_CONFIG_HOME/liascape/settings.json"
+MID='{"loudnessI":-35.5,"loudnessTP":-20,"loudnessLRA":1,"loudnessThresh":-45}'
+for n in la lb lc ld; do cp "$T/loud.mp4" "$D/$n.mp4"; done
+add ra "$T/loud.mp4" '{"volume":37}'; add rm "$T/mute.mp4"; add ru "$T/loud.mp4" "$MID"
+start run12-0
+api -X POST "$U/library/import-found" -d "$(jq -nc --arg d "$D" '{paths: (["la","lb","lc","ld"] | map($d + "/" + . + ".mp4")), copy: false}')" >/dev/null || bad "POST /library/import-found"
+for _ in $(seq 1 100); do [ "$(jq -c '[.la,.lb,.lc,.ld] | map(select(. != null)) | length' "$I")" = 4 ] && break; sleep 0.1; done
+pass live
+check "each measured once; one measured before its file was noted keeps its value" "$(waitlevel "loud loud loud loud loud none mid" la lb lc ld ra rm ru) $(runs la lb ra ru)" "loud loud loud loud loud none mid 1 1 1 0"
+# as they were before files were noted: lc's link says its file was replaced since the import, ld's that it wasn't
+sleep 1; stopbe; cp "$T/quiet.mp4" "$T/n.mp4"; mv "$T/n.mp4" "$D/lc.mp4"
+jq -c --argjson m "$MID" '.lc += $m | .ld += $m | del(.lc.loudnessFile, .ld.loudnessFile)' "$I" > "$T/i.json" && cp "$T/i.json" "$I"; : > "$T/measured"
+pass restart
+check "nothing noted: measured again only where the link says its file was replaced" "$(waitlevel "quiet mid" lc ld) $(runs lc ld la ra)" "quiet mid 1 0 0 0"
+: > "$T/measured"; cp -p "$T/quiet.mp4" "$T/n.mp4"; mv "$T/n.mp4" "$D/la.mp4"; api -X POST "$U/library/sync" >/dev/null
+check "an import's file replaced: measured again without a restart or a play" "$(waitlevel quiet la)" quiet
+for n in ra rm ru; do cp "$T/quiet.mp4" "$(P $n)"; done
+pass live
+check "the library's own files, a silent one and one never noted: measured again" "$(waitlevel "quiet quiet quiet" ra rm ru) $(runs la ra rm ru lb)" "quiet quiet quiet 1 1 1 1 0"
+check "the user's own volume stays" "$(jq -c .ra.volume "$I")" 37
+stopbe; mv "$D" "$T/gone12"; : > "$T/measured"; pass restart
+check "the drive away: the values stay, nothing is tried" "$(level la lb) $(runs la lb)" "quiet loud 0 0"
+mv "$T/gone12" "$D"; pass live
+check "the drive back with the same files: nothing is measured" "$(level la lb) $(runs la lb)" "quiet loud 0 0"
+for how in cut io; do
+  : > "$T/measured"; echo $how > "$T/fail12"; cp "$T/loud.mp4" "$(P ra)"; toggle; waitruns 1 ra; waitops
+  : > "$T/fail12"; pass live; pass live
+  check "a measurement that fails ($how): the old value stays, not tried again at once" "$(level ra) $(runs ra)" "quiet 1"
+done
+: > "$T/measured"; head -c 20000 /dev/urandom > "$(P rm)"; pass restart
+check "the next start tries the one that failed again" "$(waitlevel loud ra) $(runs ra)" "loud 1"
+sleep 3.5; pass live   # (past the time a file just written is left alone)
+check "a file that can't be read: the old value stays" "$(level rm)" quiet
+: > "$T/measured"; cp "$T/loud.mp4" "$T/n2.mp4"; echo "$T/n2.mp4 $D/la.mp4" > "$T/lswap"
+touch "$D/la.mp4"; api -X POST "$U/library/sync" >/dev/null; waitruns 2 la
+check "replaced while it was measured: the newest file's" "$(waitlevel loud la) $(runs la)" "loud 2"
+cp "$T/quiet.mp4" "$D/la.mp4"; toggle; [ "$(waitlevel quiet la)" = quiet ] || bad "la never quiet again"
+: > "$T/measured"; size=$(stat -c %s "$T/grows.mkv"); : > "$D/la.mp4"
+for i in $(seq 0 15); do
+  tail -c +$((i * size / 16 + 1)) "$T/grows.mkv" | head -c $(((i + 1) * size / 16 - i * size / 16)) >> "$D/la.mp4"
+  [ $((i % 4)) = 2 ] && toggle; sleep 0.5
+done
+writing="$(level la) $(runs la)"
+cmp -s "$T/grows.mkv" "$D/la.mp4" || bad "the written file isn't whole (proved nothing)"
+check "a file being written: not measured yet, its old value stays" "$writing" "quiet 0"
+check "…once it is whole: measured, once" "$(waitlevel loud la) $(runs la)" "loud 1"
+# never measured and unreadable: no word on its sound, so once it can be read it is measured
+mkdir -p "$LIB/imported/rx"; cp "$T/loud.mp4" "$(P rx)"; printf '#!/bin/sh\ncase "$*" in *rx.mp4*) exit 1 ;; esac\nexec %s "$@"\n' "$(command -v ffprobe)" > "$T/ff12/ffprobe"; chmod +x "$T/ff12/ffprobe"
+pass live
+check "one never measured that can't be read: not taken for a silent one" "$(level rx)" "-"
+rm -f "$T/ff12/ffprobe"; pass restart
+check "…measured once it can be read" "$(waitlevel loud rx)" loud
+for n in 1 2 3 4 5 6 7 8; do cp "$T/quiet.mp4" "$D/m$n.mp4"; done
+api -X POST "$U/library/import-found" -d "$(jq -nc --arg d "$D" '{paths: ([range(1;9)] | map($d + "/m\(.).mp4")), copy: false}')" >/dev/null || bad "POST /library/import-found"
+for _ in $(seq 1 100); do [ "$(jq -c '[to_entries[] | select(.key | test("^m[1-8]$"))] | length' "$I")" = 8 ] && break; sleep 0.1; done
+toggle; [ "$(waitlevel "quiet quiet quiet quiet quiet quiet quiet quiet" m1 m2 m3 m4 m5 m6 m7 m8)" = "quiet quiet quiet quiet quiet quiet quiet quiet" ] || bad "the batch was never measured (proved nothing)"
+echo slow > "$T/slow12"; : > "$T/atonce"
+for n in 1 2 3 4 5 6 7 8; do cp "$T/loud.mp4" "$T/n.mp4"; mv "$T/n.mp4" "$D/m$n.mp4"; done; toggle
+check "eight replaced at once: all measured, three at a time" "$(waitlevel "loud loud loud loud loud loud loud loud" m1 m2 m3 m4 m5 m6 m7 m8) $(sort -n "$T/atonce" | tail -1)" "loud loud loud loud loud loud loud loud 3"
+: > "$T/slow12"
+plans() { grep -c 'to make (a linked file was replaced)' "$LOG"; }
+n=$(plans); end=$((SECONDS + 7)); api "$U/library" >/dev/null
+while [ $SECONDS -lt $end ]; do printf x >> "$D/la.mp4"; sleep 0.02; [ $((RANDOM % 40)) = 0 ] && api "$U/library" >/dev/null; done
+n=$(($(plans) - n)); { [ $n -ge 1 ] && [ $n -le 3 ]; } && ok "a linked file being written: $n plan(s) of the previews in 7 s" || bad "a linked file being written: $n plans of the previews in 7 s"
+export PATH=$P12
 stopbe
 
 echo "RESULT pass=$PASS fail=$FAIL"

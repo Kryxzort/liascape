@@ -35,6 +35,27 @@ public static class FileStamp
         return file;
     }
 
+    // What a file is now, without reading it: kept beside something read from it, another one says the file was replaced or
+    // rewritten since. null: it isn't there (its drive is away), which says nothing about it.
+    public static string? Of(string path)
+    {
+        try
+        {
+            var fi = new FileInfo(path);
+            if (!fi.Exists || Away(path)) return null;
+            var ticks = WriteTime(fi).Ticks;
+            return IsLink(fi) ? $"{ticks}" : $"{fi.Length}:{ticks}"; // a link's own size is its target path's
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    // When the file at the path became what it is (a rename over it, a write, its rights): its change time. null: it isn't there.
+    public static DateTime? ChangedAt(string path) => Changed(path, follow: true);
+
+    // Written within `span`: maybe still being written. By its change time, which a copy that keeps the original's date moves too.
+    public static bool ChangedWithin(string path, TimeSpan span) =>
+        ChangedAt(path) is { } at && DateTime.UtcNow - at is var age && age >= TimeSpan.Zero && age < span;
+
     // a link whose file isn't there now (File.Exists says true of the link itself): its drive may be back later
     public static bool Away(string path) { try { var fi = new FileInfo(path); return IsLink(fi) && Changed(path, follow: true) == null; } catch { return false; } }
 

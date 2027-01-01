@@ -117,7 +117,7 @@ public static class PreviewBackfill
     // a plan once `at` has come: one wait at a time, the earliest (each plan that meets an unread file again sets the next)
     private static Timer? _later;
     private static DateTime _laterAt = DateTime.MaxValue;
-    private static void KickAt(DateTime at, string why)
+    public static void KickAt(DateTime at, string why)
     {
         lock (_lock)
         {

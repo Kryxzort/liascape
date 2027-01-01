@@ -1227,13 +1227,13 @@ wait_for 12 has hold-card || bad "the video never landed (proved nothing)"; card
 killbe; rm -f "$HOLD"; startbe $WATCHFAST; wait_for 10 carded ""
 check "killed before a watched new video had its card picture: the next start makes it, in once, on the playlist" \
   "$(carded "" && echo card) $(from "$CO/k") $(jq -c --arg d "$IMP/hold-card/" '[(.videoPaths // .VideoPaths)[] | select(startswith($d))] | length' "$XDG_CONFIG_HOME/liascape/playlist_state.json")" "card hold-card.mp4 1 copy 1"
-wait_for 5 idle; stopbe; jq -c '.["hold-card"].loudnessI = -30' "$IMP/index.json" > "$T/lidx" && mv "$T/lidx" "$IMP/index.json"
+wait_for 5 idle; stopbe; jq -c '.["hold-card"] += {loudnessI: -30, loudnessTP: -9, loudnessLRA: 1, loudnessThresh: -40, loudnessFile: "was"}' "$IMP/index.json" > "$T/lidx" && mv "$T/lidx" "$IMP/index.json"
 WASCARD=$(sha1sum < "$IMP/hold-card/hold-card.jpg"); WASSIG=$(sigof); touch "$HOLD"; startbe $WATCHFAST; cp "$CO/changed.mp4" "$CO/k/hold-card.mp4"
 resigned() { [ "$(sigof)" != "$WASSIG" ]; }
 wait_for 12 resigned || bad "the changed video was never imported (proved nothing)"; carded "$WASCARD" && bad "its new card was made already (proved nothing)"
 killbe; rm -f "$HOLD"; startbe $WATCHFAST; wait_for 10 carded "$WASCARD"
-check "…the same for a changed one: its card is the new file's, the old file's loudness is dropped" \
-  "$(carded "$WASCARD" && echo new) $(jq -c '.["hold-card"].loudnessI == -30' "$IMP/index.json") $(from "$CO/k") $(failures "$CO/k")" "new false hold-card.mp4 1 copy []"
+check "…the same for a changed one: its card is the new file's, the loudness it keeps is known to be the old file's" \
+  "$(carded "$WASCARD" && echo new) $(jq -c '.["hold-card"] | [.loudnessI, .loudnessFile]' "$IMP/index.json") $(from "$CO/k") $(failures "$CO/k")" "new [-30,\"\"] hold-card.mp4 1 copy []"
 for d in j k; do post /library/watched "$(jq -nc --arg w "$CO/$d" '{path: $w, remove: true}')" > /dev/null; done
 # the folder of pending imports can't be read (the namespace's root reads a 000 folder of its own: then the real root's)
 stopbe; mv "$QU" "$T/imports.kept"; mkdir "$QU"; chmod 000 "$QU"

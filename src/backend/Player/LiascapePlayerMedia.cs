@@ -35,7 +35,7 @@ public static class LiascapePlayerMedia
                     c.Event += OnEvent;
                     c.Restarted += OnRestarted;
                     c.Recovered += OnRecovered;
-                    c.Subscribed += () => { InvalidateSources(); _ = LiascapePlayerScreens.Sync(); }; // events in the reconnect gap are lost (bar the outbox's): an output plugged in meanwhile too
+                    c.Subscribed += () => { _openedAt.Clear(); InvalidateSources(); _ = LiascapePlayerScreens.Sync(); }; // events in the reconnect gap are lost (bar the outbox's): an output plugged in meanwhile too
                     c.OutboxEvent += OnOutboxEvent;
                     c.RendererMissingChanged += OnRendererMissing;
                     c.VramHoldChanged += OnVramHold;
@@ -409,6 +409,8 @@ public static class LiascapePlayerMedia
             LiascapePlayerProgram.OnEvent(kind, e);
             return;
         }
+        if (kind is "source.ready" or "vram.released" or "vram.resuming") NoteOpened(kind, e);
+        if (kind is "source.ready" or "vram.resuming") return; // no source changed
         if (kind == "scene.loudness")
         {
             // a scene's loudness report (the first after ~60 s of audible play, then refined) — no source changed;
@@ -696,6 +698,7 @@ public static class LiascapePlayerMedia
         if (_intent is { } it) _intent = it with { Corr = null }; // corr ids start over in the new process
         foreach (var (id, oi) in _ownIntent) _ownIntent[id] = oi with { Corr = null };
         _corrTarget.Clear();
+        ForgetOpenedAll(); // source ids too: a new one is no source of the old player's with its file open
         _layoutOf.Clear(); // the sync the reapply makes finds what its snapshot has
         QueueEssential(LiascapePlayerProgram.RetryLostDestroy); // first: it would play over the wallpaper put back
         QueueEssential(LiascapePlayerProgram.EndReplaced); // and one the player ended, back from an older snapshot
@@ -1284,12 +1287,13 @@ public static class LiascapePlayerMedia
         LiascapePlayerProgram.PushItem(path);
     }
 
-    // With screens of their own, what plays is measured even with normalization off (which measures the whole library):
+    // What starts to play, by the backend or a rotation on its own, is measured if its file was replaced since it was. With
+    // screens of their own, even with normalization off (which measures the whole library):
     // "Loudest" compares it and a silent track is passed over. One ffmpeg
     // over the audio alone per library file, once (one outside the library has nowhere to keep the result). Never under NoAudio.
     private static void MeasureShown()
     {
-        if (LiascapePlayerScreens.OwnTargets().Count == 0 || SettingsService.Load() is not { NoAudio: false, NormalizeAudio: false }) return;
+        if (SettingsService.Load() is not { NoAudio: false } s || !s.NormalizeAudio && LiascapePlayerScreens.OwnTargets().Count == 0) return;
         foreach (var path in ShownByTarget().Values)
             if (path != null && !PlayerHelper.IsScenePath(path) && !IsImagePath(path) && LibraryStore.Locate(path) != null) _ = LibraryService.EnsureLoudnessAsync(path);
     }
@@ -1306,6 +1310,95 @@ public static class LiascapePlayerMedia
         var af = LibraryService.LoudnormAf(path, s.NormalizeTargetLufs);
         if (af == null) _ = LibraryService.EnsureLoudnessAsync(path);
         return af;
+    }
+
+    // ---- the file a source has open ---------------------------------------------------------------
+    // The player opens a video once and loops that open file: one replaced at its path plays on, and the new file is opened
+    // by the next source of it (or this one, reopened after a low-VRAM hold or a player restart). So the new file's loudness
+    // isn't this source's: after a loud file is replaced by a quiet one, its gain would be a boost of the loud sound.
+    // A source opened (`source.ready`) before its file last changed keeps the gain of the file it opened: that file's
+    // loudness under the settings of now, else (not known: another backend measured) the gain it runs.
+    // A change that isn't a replacement (rights, a write in place) counts as one: the gain waits for the next load.
+    // Guard: adapter IT § normalization
+    private static readonly ConcurrentDictionary<string, DateTime> _openedAt = new();   // source id → when
+    private static readonly ConcurrentDictionary<string, (string Path, LibraryService.Loudness? L)> _opened = new(); // …and how loud that file is
+    private static readonly ConcurrentDictionary<string, byte> _openBefore = new();     // sources found with the earlier file
+
+    private static void NoteOpened(string kind, JsonElement e)
+    {
+        var at = e.TryGetProperty("t_wall", out var w) && w.TryGetDateTimeOffset(out var t) ? t.UtcDateTime : DateTime.UtcNow;
+        var ids = new List<string>();
+        if (kind == "source.ready") ids.Add(Str(e, "id"));
+        else if (e.TryGetProperty(kind == "vram.released" ? "reopened" : "sources", out var re) && re.ValueKind == JsonValueKind.Array)
+            ids.AddRange(re.EnumerateArray().Select(x => x.GetString() ?? ""));
+        bool again = false;
+        foreach (var id in ids)
+        {
+            _openedAt[id] = at;
+            if (!_openBefore.TryRemove(id, out _)) continue;
+            _opened.TryRemove(id, out _);
+            lock (_pinLock) _loudPins.Remove(id);
+            again = true;
+        }
+        if (again) ApplyEffective(); // it has the new file now
+    }
+
+    private static bool OpenedBefore(LiascapePlayerClient client, string id, string path)
+    {
+        if (!_openedAt.TryGetValue(id, out var at)) at = OpenedAtOf(client, id);
+        // not there now: what was known of it stands
+        bool before = FileStamp.ChangedAt(path) is { } changed ? changed > at : _openBefore.ContainsKey(id);
+        if (!before)
+        {
+            _openBefore.TryRemove(id, out _);
+            _opened[id] = (path, LibraryService.ReadLoudness(path));
+        }
+        else if (_openBefore.TryAdd(id, 0) && !(_opened.TryGetValue(id, out var o) && o.Path == path))
+            _opened[id] = (path, LibraryService.LoudnessBefore(path));
+        return before;
+    }
+
+    // opened before this backend listened: the player's own log says when. One it no longer has (a source playing for days)
+    // may be as old as the player
+    private static DateTime OpenedAtOf(LiascapePlayerClient client, string id)
+    {
+        var at = DateTime.MaxValue;
+        try { if (client.PlayerPid is int pid) using (var p = System.Diagnostics.Process.GetProcessById(pid)) at = p.StartTime.ToUniversalTime(); }
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { }
+        try
+        {
+            var logs = client.Call("logs", new Dictionary<string, object?> { ["kind_prefix"] = "source.ready", ["limit"] = 10000 }, LiascapePlayerClient.QuickMs);
+            if (logs.TryGetProperty("events", out var evs) && evs.ValueKind == JsonValueKind.Array)
+                foreach (var e in evs.EnumerateArray())
+                    if (Str(e, "id") == id && e.TryGetProperty("t_wall", out var w) && w.TryGetDateTimeOffset(out var t)) at = t.UtcDateTime;
+        }
+        catch (LiascapePlayerException e) { LiascapePlayerClient.Log($"logs failed — {e}"); return at; } // asked again at the next pass
+        return _openedAt.GetOrAdd(id, at);
+    }
+
+    private static object OfOpened(string id, string path, string prop, object? runs, object now, AppSettings s)
+    {
+        var l = _opened.TryGetValue(id, out var o) ? o.L : null;
+        if (prop == "loudness_lufs")
+            return l is { } f ? LoudnessLufs(path, new LibMeta { LoudnessI = f.I, LoudnessTP = f.TP, LoudnessLRA = f.LRA, LoudnessThresh = f.Thresh }, s) : runs ?? now;
+        if (!s.NormalizeAudio || s.NoAudio) return "";
+        return l is { } m && double.IsFinite(m.I) ? LibraryService.LoudnormAf(m, s.NormalizeTargetLufs) : runs ?? "";
+    }
+
+    private static void ForgetOpenedAll()
+    {
+        // one that held the earlier file has the new one now: nor its loudness for "Sound from"
+        lock (_pinLock) foreach (var id in _openBefore.Keys) _loudPins.Remove(id);
+        _openedAt.Clear(); _opened.Clear(); _openBefore.Clear();
+    }
+
+    private static void ForgetOpened(Dictionary<string, Dictionary<string, object?>> live)
+    {
+        foreach (var (id, at) in _openedAt)
+            if (!live.ContainsKey(id) && DateTime.UtcNow - at > TimeSpan.FromMinutes(1)) // (one the read was too early for)
+            {
+                _openedAt.TryRemove(id, out _); _opened.TryRemove(id, out _); _openBefore.TryRemove(id, out _);
+            }
     }
 
     // ---- in-place upgrade -----------------------------------------------------------------------
@@ -1997,6 +2090,7 @@ public static class LiascapePlayerMedia
         for (int attempt = 0; attempt < 2; attempt++)
         {
             if ((r.Fresh ? ReadLive(client) : CachedLive(client)) is not { } live) return 0;
+            if (r.Fresh) ForgetOpened(live.Values);
             if (r.Fresh) lock (_pinLock) foreach (var pins in new[] { _normPins, _loudPins })
                 foreach (var gone in pins.Keys.Where(k => !live.Values.ContainsKey(k)).ToList()) pins.Remove(gone);
             AppSettings? loaded = null;
@@ -2050,8 +2144,12 @@ public static class LiascapePlayerMedia
                     }
                     if (!live.Values.TryGetValue(id, out var have)) live.Values[id] = have = [];
                     bool keyChanged = false;
-                    foreach (var (prop, v0) in want)
+                    bool? before = null; // it has the file open that was at its path before this one
+                    foreach (var (prop, wanted) in want)
                     {
+                        var v0 = wanted;
+                        if (prop is "af" or "loudness_lufs" && !PlayerHelper.IsScenePath(path) && (before ??= OpenedBefore(client, id, path)) == true)
+                            v0 = OfOpened(id, path, prop, have.GetValueOrDefault(prop), v0, S());
                         var v = prop == "scene_props" && v0 is JsonElement sp ? WithResets(path, sp, have.GetValueOrDefault(prop)) : v0;
                         if (prop == "gain.normalize" && v0 is double indexDb)
                             lock (_pinLock)
