@@ -578,9 +578,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       command or another window lifts the hold in the player, but sends the open page nothing about it, so the now-playing
       line and the item sidebar say it still loops until a reload (`kept` in `app/ui/src/store/index.ts`; the page clears it
       only for its own Plays). Found reading the code, not reproduced.
-- [ ] Card pictures and preview clips that stay wrong or missing (read in the code, not reproduced):
-      2. A Browse card whose picture failed twice (offline for a moment) stays empty until the list is built again
-         (`Card.tsx` takes an error as "in"): ask again when the network is back, without a repaint of the cards at rest.
 - [ ] The adapter-vs-schema check (`scripts/check-player-api-schema.py`) resolves a field to the shape that produces it:
       a read of `p` from `state.programs[]` is checked against `ProgramStatus` (a rename of `path` there is missed while
       another shape still has a `path`), and a compared string (`Str(p, "phase") is "scheduled"`) against that shape's

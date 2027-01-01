@@ -1102,6 +1102,103 @@ C["browse:nearStills"] = { states: ["idle"], noSwitch: true, async run(c) {
     if (!v.length && !(c.scrolled.asked >= 6 && c.scrolled.gifs >= 6)) return [`after the scroll only ${c.scrolled.asked} stills and ${c.scrolled.gifs} gifs asked (want ≥ 6 each) — the cell proved nothing`];
     return v;
   } };
+// A Browse card whose picture couldn't be had (the network away for a moment) asks again when the PC is online again, or when
+// it comes back into view, and only then: at rest nothing is asked, two asks are seconds apart, and the network's return asks
+// for the cards in view alone, the others as they come into view (components/pictureRetry.ts).
+// Staged as browse:nearStills, every card's still and gif refused until the network is "back"; from then on each is answered
+// with a library video's own frame. Asks are counted by the gifs': Chromium asks for a still again by itself as the gif's
+// failed backgroundImage is painted again. RED when a card on screen stays empty after the network's return.
+C["browse:lostPicture"] = { states: ["idle"], noSwitch: true, async run(c) {
+    const ws = path.join(path.dirname(path.dirname(path.dirname(path.dirname(K[0])))), "we-lost"), d = path.join(ws, "9106");
+    fs.mkdirSync(d, { recursive: true });
+    fs.copyFileSync(K[0], path.join(d, "v.mp4"));
+    fs.writeFileSync(path.join(d, "project.json"), JSON.stringify({ title: "weLost", type: "video", file: "v.mp4" }));
+    const s0 = await getSettings();
+    const wr = session.defaultSession.webRequest, filter = { urls: ["<all_urls>"] };
+    const cardOf = (u) => { const m = /[?&]u=([^&]+)/.exec(u); return m ? /lp-(\d+)\.gif/.exec(decodeURIComponent(m[1]))?.[1] ?? null : null; };
+    let up = false, stills = {}, anims = {};
+    wr.onBeforeRequest(filter, (q, cb) => {
+      const n = cardOf(q.url);
+      if (!n) return cb({});
+      const t = /\/anim\?/.test(q.url) ? anims : stills;
+      t[n] = (t[n] ?? 0) + 1;
+      if (!up) return cb({ cancel: true });
+      const u = new URL(q.url);
+      u.pathname = "/still"; u.searchParams.set("u", K[0]);
+      cb({ redirectURL: u.href });
+    });
+    const sum = (t) => Object.values(t).reduce((x, y) => x + y, 0);
+    // the cards on screen, and whether each shows its still
+    const onScreen = () => js(`(() => { const sc = document.querySelector(".br-scroll"), b = sc.getBoundingClientRect();
+      return [...sc.querySelectorAll(".card.lib")].map((x) => { const r = x.getBoundingClientRect(), n = /lp-(\\d+)/.exec(x.dataset.key ?? "")?.[1];
+        return n && r.bottom > b.top && r.top < b.bottom && { n, shown: x.querySelector("img.thumb").naturalWidth > 0 }; }).filter(Boolean); })()`);
+    const scrollTo = (screens) => js(`(() => { const sc = document.querySelector(".br-scroll"); sc.scrollTop = ${screens} * sc.clientHeight; })(); true`);
+    const quiet = async () => { let was = -1; await waitFor(() => { const now = sum(stills) + sum(anims), still = now === was; was = now; return still; }, 8000, 700); };
+    try {
+      await post("/settings", { ...s0, workshopFolder: ws, autoAddWeWallpapersToLibrary: false });
+      await ui(`m.tab("Settings"); await m.sleep(400); await m.select("Card previews", "Always animate"); await m.sleep(300);`);
+      c.gifIdle = await waitFor(async () => (await getSettings()).previewNotHovered?.[0] === "gif", 4000, 100);
+      const srcs = (await http("GET", "/sources")).json || [];
+      c.src = (srcs.find?.((x) => x.index === 3) ?? srcs[3])?.name;
+      const items = Array.from({ length: 200 }, (_, i) => ({ title: `lp-${i + 1}`, thumbnailUrl: `https://lost.invalid/lp-${i + 1}.gif`,
+        animatedThumbnailUrl: `https://lost.invalid/lp-${i + 1}.gif`, pageUrl: `https://lost.invalid/page/lp-${i + 1}`, isScene: false, workshopId: null, addedAt: null }));
+      await js(`${BS.SHIM} (() => { const items = ${JSON.stringify(items)}, f = window.__lpFetch = window.fetch; window.fetch = (u, o) => {
+        if (String(u).split("?")[0].endsWith("/browse") && o?.method === "POST") { const b = JSON.parse(o.body);
+          if (b.source === 3 && !b.query) return Promise.resolve(new Response(JSON.stringify(b.page > 1 ? [] : items), { status: 200, headers: { "Content-Type": "application/json" } })); }
+        return f(u, o); }; })(); true`);
+      await ui(`m.tab("Browse"); await m.sleep(300); await ${BS.only(JSON.stringify(c.src))}; document.querySelector(".tb-refresh").click();`);
+      c.listed = await waitFor(() => ui(`return !!m.browseCard("lp-1");`), 8000, 100);
+      await waitFor(() => Object.keys(stills).length >= 6 && Object.keys(anims).length >= 6, 8000, 100);
+      await quiet();
+      const t0 = Date.now();
+      const top = (await onScreen()).map((x) => x.n);
+      c.cards = top.length; const s0c = { ...stills };
+      c.first = { stills: top.filter((n) => stills[n] > 0).length, anims: top.filter((n) => anims[n] === 1).length, shown: (await onScreen()).filter((x) => x.shown).length };
+      await sleep(Math.max(0, 10500 - (Date.now() - t0))); // past the gap between two asks; at rest meanwhile
+      c.rest = top.filter((n) => stills[n] !== s0c[n] || anims[n] !== 1).length;
+      // away and back, then once more at once
+      const roundTrip = async () => { await scrollTo(4); await quiet(); await scrollTo(0); await quiet(); };
+      await roundTrip();
+      c.back = top.filter((n) => stills[n] > s0c[n] && anims[n] === 2).length;
+      await roundTrip();
+      c.again = top.filter((n) => anims[n] > 2).length;
+      // the network is back
+      up = true; const s1 = { ...stills }, a1 = { ...anims }, far = Object.keys(stills).filter((n) => !top.includes(n));
+      await js(`dispatchEvent(new Event("online")); true`);
+      c.shownAll = await waitFor(async () => (await onScreen()).every((x) => x.shown), 15000, 200);
+      await quiet();
+      c.shown = (await onScreen()).filter((x) => x.shown).length;
+      c.extra = top.filter((n) => anims[n] !== (a1[n] ?? 0) + 1).length;
+      c.farAsked = (await js(`(() => { const sc = document.querySelector(".br-scroll"), b = sc.getBoundingClientRect(), h = b.height;
+        return [...sc.querySelectorAll(".card.lib")].filter((x) => { const r = x.getBoundingClientRect(); return r.top - b.bottom > h / 2; }).map((x) => /lp-(\\d+)/.exec(x.dataset.key)?.[1]); })()`))
+        .filter((n) => stills[n] !== s1[n]).length;
+      c.farLost = far.length;
+      await scrollTo(4);
+      c.belowShown = await waitFor(async () => { const o = await onScreen(); return o.length > 0 && o.every((x) => x.shown); }, 15000, 200);
+      console.log(`        lostPicture: ${c.cards} cards on screen; asked again after coming back into view ${c.back}, at once again ${c.again}; online: ${c.shown} shown, ${c.farAsked} of ${c.farLost} far ones asked, below ${c.belowShown}`);
+    } finally {
+      wr.onBeforeRequest(filter, null);
+      await js(`(() => { const sc = document.querySelector(".br-scroll"); if (sc) sc.scrollTop = 0; if (window.__lpFetch) { window.fetch = window.__lpFetch; delete window.__lpFetch; } })(); true`).catch(() => {});
+      await ui(`m.tab("Settings"); await m.sleep(400); await m.select("Card previews", "Animate on hover"); await m.sleep(300);`).catch(() => {});
+      await post("/settings", { ...(await getSettings()), workshopFolder: s0.workshopFolder, autoAddWeWallpapersToLibrary: s0.autoAddWeWallpapersToLibrary,
+        previewOnHover: s0.previewOnHover, previewNotHovered: s0.previewNotHovered });
+      await ui(`m.tab("Library"); await m.sleep(400);`);
+    }
+  }, check(c) {
+    if (!c.gifIdle) return ["choosing Card previews → Always animate wasn't saved (\"Not hovered\" starts with the gif) — the cell proved nothing"];
+    if (!c.listed) return [`${c.src}'s stubbed list never showed within 8 s`];
+    if (!(c.cards >= 6 && c.first.stills === c.cards && c.first.anims === c.cards && c.first.shown === 0))
+      return [`before: of ${c.cards} cards on screen ${c.first.stills} asked for their still, ${c.first.anims} once for their gif, ${c.first.shown} show one (want all, all, none) — the cell proved nothing`];
+    const v = [];
+    if (c.rest) v.push(`${c.rest} cards asked again while nothing happened: a source that refuses would be asked on a timer`);
+    if (c.back !== c.cards) v.push(`${c.back} of ${c.cards} cards asked for their lost picture when they came back into view`);
+    if (c.again) v.push(`${c.again} cards asked a third time within seconds of the second`);
+    if (!c.shownAll) v.push(`the network back: ${c.shown} of ${c.cards} cards on screen show their picture`);
+    else if (c.extra) v.push(`the network back: ${c.extra} of ${c.cards} cards asked for their picture more than once`);
+    if (c.farAsked) v.push(`the network back: ${c.farAsked} cards more than half a screen below the view asked at once`);
+    if (!c.belowShown) v.push("the network back: cards further down that had lost their picture stay empty when they come into view");
+    return v;
+  } };
 // Wallpaper Engine (Local)'s list as a stubbed page of 24 cards, the pointer off them, for the cells that look at Browse's
 // cards at rest (browse:cardLayers, browse:restPaint); `fn(d)` runs with the page's debugger attached, then everything goes back
 const clStage = async (c, fn) => {

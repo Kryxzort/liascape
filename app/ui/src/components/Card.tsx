@@ -7,6 +7,7 @@ import { DownloadStep } from "./DownloadStep";
 import { actionBlocked, isWorkshopItem, subscribeIsDownload } from "./subscribeMode";
 import { TypeIcon } from "./TypeIcon";
 import { useNearScreen } from "./nearScreen";
+import { pictureFound, pictureLost } from "./pictureRetry";
 import { useSeenOnce } from "./autoplay";
 import { useCardHover } from "./cardHover";
 
@@ -72,7 +73,7 @@ export const Card = memo(function Card({
   // dropped list's thumbnails stop holding the backend's connections (store reload). Guard: matrix browse:switchSource.
   useEffect(() => {
     const wrap = wrapRef.current;
-    return () => { for (const i of wrap?.querySelectorAll("img") ?? []) if (!i.complete) i.removeAttribute("src"); };
+    return () => { for (const i of wrap?.querySelectorAll("img") ?? []) { pictureFound(i); if (!i.complete) i.removeAttribute("src"); } };
   }, []);
   return (
     <div className={`card lib${playing ? " playing" : ""}${selected ? " selected" : ""}${focused ? " focused" : ""}`} data-key={w.pageUrl}>
@@ -84,10 +85,11 @@ export const Card = memo(function Card({
         onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); onMiddle(w); } }}
        >
         <img ref={stillRef} className="thumb" src={askStill ? staticSrc : undefined} loading="lazy" decoding="async" alt=""
-          onLoad={() => setStillIn(true)} onError={() => setStillIn(true)} />
+          onLoad={(e) => { pictureFound(e.currentTarget); setStillIn(true); }} onError={(e) => { pictureLost(e.currentTarget, ".br-scroll"); setStillIn(true); }} />
         {gifSrc && mounted && (
           // backgroundImage = the static frame → the gif's loop-gap shows the thumbnail, not black flicker
           <img className="thumb anim" src={gifSrc} decoding="async" alt=""
+            onLoad={(e) => pictureFound(e.currentTarget)} onError={(e) => pictureLost(e.currentTarget, ".br-scroll")}
             style={{ opacity: active ? 1 : 0, backgroundImage: `url("${staticSrc}")`, backgroundSize: "cover", backgroundPosition: "center" }} />
         )}
         {/* its type's icon, top-left, as on the Library's card. Guard: probe-filters filter:type:icon */}
