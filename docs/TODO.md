@@ -423,14 +423,9 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       picture at 3.0 s. A debug build's synthetic scene takes 0.22 s warm, 0.28 to 0.32 s with the worker's files out of the
       page cache, so the worker alone isn't it. Log the parts of the 2.2 s (reading the package, textures, shader builds, the
       driver) at a cold start first, then shorten the longest.
-- [ ] For 0.1.0 if ordinary defaults show it too: auto-mute (on by default) may cost far more than it should while no other
-      app makes a sound. Seen once, in 20 s of a debug player on a private PipeWire with a paused stand-in media player that
-      has no stream, "Only mute for media players" on: the process woke 1001 times a second and used 47 ms of CPU a second,
-      `data-loop.0` 750 and 24.9 ms, `lia-bus` 99 and 3.4 ms, `lia-sysmon` 50 and 1.2 ms; a test wallpaper was drawn beside
-      it, so not all of it is auto-mute's. Measure at PipeWire's own defaults with auto-mute on and off: no other stream, a
-      paused media player whose stream is still open, one app playing, many streams at once (a VR streamer). For each: the
-      graph's quantum, wakes per thread, CPU, and whether our captures (`src/player/src/audio/sysmon.rs`) keep the graph
-      running or shorten its quantum with nothing playing. Only the test's set-up does it: delete this item.
+- [ ] After 0.1.0: on PCs with a system-wide low-latency setting (`node.latency` 64/48000) our audio bus inherits the 64 quantum
+      (the player wakes 940 to 1740 times a second, 237 to 287 at PipeWire's defaults): try a larger latency request of our own,
+      checking sound delay and picture sync.
 - [ ] The nightly player run can fail `tests/scene.rs::transport_meets_the_spike_budget` ("load: compositor update CPU
       5.94 %") while the test passes alone (33 s): its worker-CPU check says "MACHINE, NOT WORK" and skips for load when
       the per-frame work is within budget, but the compositor-update check beside it has no such branch, so a busy
