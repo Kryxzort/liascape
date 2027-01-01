@@ -21,6 +21,9 @@
 #     leaves the untrimmed gif (better than none).
 #  6. "hiccup": a gif whose first download breaks half-way, or gets a 503, is asked for once more and its card has its still
 #     and gif; a 404 isn't, and a CDN that keeps failing is asked twice, not for ever.
+#  7. "not a picture": an error page answered with 200 is never kept, the next ask gets the picture; a PNG, JPEG, WebP and
+#     AVIF preview is taken as a gif is.
+#  8. "a full disk": a still or a trimmed gif the disk had no room for isn't kept: once there is room the next ask has it whole.
 # Never touches ~/.config/liascape, ~/.cache or the real library; everything it started is stopped on exit.
 #
 # Usage: scripts/test-card-pictures.sh [--no-build]   LIASCAPE_BACKEND_DLL=<dll>: another backend build (a RED run).
@@ -246,7 +249,43 @@ hiccup 903 "a 503" 200 2
 hiccup 905 "a 404" 502 1
 hiccup 907 "a CDN that keeps failing" 502 2
 
+echo "== 7. not a picture"
+hiccup 909 "an error page with 200" 502 1
+f=$(left "$(uhash "$CDN/ugc/909/plain.gif")")
+[ -z "$f" ] && ok "not a picture: nothing kept" || bad "not a picture: kept as the preview: $f"
+hiccup 909 "the picture after it" 200 2
+n=911; for e in png jpg webp avif; do
+  n=$((n + 2)); [ $e = avif ] && enc="-c:v libaom-av1 -cpu-used 8 -still-picture 1" || enc=""
+  ffmpeg -nostdin -loglevel error -y -i "$T/cdn/plain.gif" -frames:v 1 $enc "$T/cdn/pic.$e" || { bad "ffmpeg can't make the $e (proved nothing)"; continue; }
+  got=$(still "$CDN/ugc/$n/pic.$e"); [ "$got" = 200 ] && ok "a $e preview has its still" || bad "a $e preview's still answered $got"
+done
+
+echo "== 8. a full disk"
+# the picture cache on a small disk of its own (this mount namespace only)
+small() { mountpoint -q "$PREV" && [ "$(df --output=fstype,size -B1 "$PREV" | tail -1 | xargs)" = "tmpfs 8388608" ]; }
+# fills the small disk but for $1 bytes; never any other
+room() { small || { bad "no small disk at $PREV: nothing filled"; return 1; }; rm -f "$PREV/fill"; local free; free=$(df --output=avail -B1 "$PREV" | tail -1); head -c $((free - $1)) /dev/zero > "$PREV/fill"; }
+lstill() { curl -s -o "$T/served.jpg" -w '%{http_code}' -m 40 "$MEDIA/still?u=$(jq -rn --arg u "$LGIF" '$u|@uri')&w=640&token=$TOKEN"; }
+lend() { tail -c 2 "$T/served.jpg" | od -An -tx1 | tr -d ' \n'; }
+mount -t tmpfs -o size=8m tmpfs "$PREV"
+if small; then
+  touch -d @1700000200 "$LGIF"; h=$(lhash)
+  room 8192
+  got=$(lstill); [ "$(stat -c %s "$PREV/fill")" -gt 1000000 ] || bad "the disk wasn't full (proved nothing)"
+  [ "$got" = 502 ] && [ -z "$(left "$h")" ] && ok "a full disk: no half still" || bad "a full disk: the still answered $got, kept: $(left "$h")"
+  # room for the gif as it came, not for its trim beside it
+  room $(( $(stat -c %s "$LGIF") + 300000 ))
+  anim "$LGIF" > /dev/null
+  [ -z "$(left "$h")" ] && ok "a full disk: no half gif" || bad "a full disk: kept: $(left "$h")"
+  rm -f "$PREV/fill"
+  got=$(lstill); [ "$got $(lend)" = "200 ffd9" ] && ok "room again: the still whole" || bad "room again: the still answered $got, ends in $(lend) (want 200, ffd9)"
+  anim "$LGIF" > "$T/served.gif"
+  got="$(trimmed "$T/served.gif") $(tail -c 1 "$T/served.gif" | od -An -tx1 | tr -d ' ')"
+  [ "$got" = "trimmed 3b" ] && ok "room again: the gif whole and trimmed" || bad "room again: the gif: $got (want trimmed, ending in 3b)"
+else bad "can't mount the small disk: this part left out"; fi
+
 stopbe
+small && umount "$PREV"
 grep -E "error|Exception" "$LOG" | head -5
 echo "RESULT pass=$PASS fail=$FAIL"
 [ $FAIL = 0 ]

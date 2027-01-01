@@ -23,7 +23,8 @@
 # 10. the files of items imported by a link are replaced at their paths (by ones with an older date): the card picture made
 #     at the import, its still and the trimmed gif are made again from the new ones, each page told; with their drive away
 #     all stay, over a restart too, nothing remembered as broken; back again, nothing is made twice. A link whose file is
-#     the same keeps the still it had. Replaced again while its card picture is being made, the newest file's shows in the end.
+#     the same keeps the still it had. Replaced again while its card picture is being made, the newest file's shows in the
+#     end; one that breaks off half-way never takes the old one's place.
 # Never touches ~/.config/liascape, ~/.cache or the real library; everything it started is stopped on exit.
 #
 # Usage: scripts/test-preview-backfill.sh [--no-build]   LIASCAPE_BACKEND_DLL=<dll>: another backend build (a RED run).
@@ -402,13 +403,14 @@ check "the unchanged link's card picture wasn't made again" "$(stat -c %.9Y "$(c
 stopbe; mv "$D" "$T/gone10"
 before=$(ls "$PC" | sort)
 # the backend's ffmpeg, making a card picture of the library's: with $T/swap ("<new file> <path>") the file is replaced
-# while it reads
+# while it reads, with $T/cut it writes half of one and fails
 mkdir -p "$T/ff10"
 printf 'T=%q\n"%s" "$@"; rc=$?\n' "$T" "$(command -v ffmpeg)" > "$T/ff10/ffmpeg"
 cat >> "$T/ff10/ffmpeg" <<'EOF'
 out=${!#}
 if [[ "$*" == *scale=320:-1* ]] && [ -s "$out" ]; then
   if [ -e "$T/swap" ]; then read -r new at < "$T/swap"; rm -f "$T/swap"; mv "$new" "$at"; sleep 0.1; touch "$out"; fi
+  if [ -e "$T/cut" ]; then truncate -s $(( $(stat -c %s "$out") / 2 )) "$out"; exit 1; fi
 fi
 exit $rc
 EOF
@@ -436,6 +438,11 @@ api -X POST "$U/library/import-found" -d "$(jq -nc --arg d "$D" '{paths: [$d + "
 for _ in $(seq 1 100); do [ -s "$(card lz)" ] && break; sleep 0.1; done; [ ! -e "$T/swap" ] || bad "not replaced during the import (proved nothing)"
 sync
 check "replaced while it was imported: the newest file's" "$(waitlook lz orange)" orange
+touch "$T/cut"; n=$(grep -c 'import: lk: ' "$LOG"); tint teal "$T/n.mp4" 4; mv "$T/n.mp4" "$D/lk.mp4"; sync
+waitlog 'import: lk: ' $((n + 1)) 20 || bad "its card picture wasn't tried (proved nothing)"
+check "a card picture that broke off half-way: the old one stays, whole" "$(tail -c 2 "$(card lk)" | od -An -tx1 | tr -d ' ') $(look "$(card lk)")" "ffd9 orange"
+rm -f "$T/cut"; tint teal "$T/n.mp4" 3; mv "$T/n.mp4" "$D/lk.mp4"; sync
+check "the next file: its own" "$(waitlook lk teal)" teal
 export PATH=$P10
 stopbe
 

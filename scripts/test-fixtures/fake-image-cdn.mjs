@@ -1,5 +1,5 @@
 // A stand-in for Steam's image CDN (images.steamusercontent.com) on loopback, for scripts/test-card-pictures.sh: every
-// GET /ugc/<n>/<name>.gif answers <dir>/<name>.gif after `latencyMs`, its bytes paced through ONE shared link of
+// GET /ugc/<n>/<name>.gif (or another picture's extension) answers <dir>/<name>.gif after `latencyMs`, its bytes paced through ONE shared link of
 // `bytesPerSec` (every response's chunks queue for it in turn, as downloads share a home connection). Each request is a
 // JSON line on stdout: {ev: "start" | "end" | "abort", path, bytes, ms}. HICCUP's numbers fail as named there.
 // GET /stats → {gets: {path: n}, bytes: total sent}.
@@ -11,8 +11,9 @@ import path from "node:path";
 const [portFile, dir, bpsArg, latArg] = process.argv.slice(2);
 const BPS = Number(bpsArg), LAT = Number(latArg), CHUNK = 16384;
 const gets = {};
-// <n> → what the k-th GET of it gets instead of the gif: a status, or "cut" (half the gif, then the connection breaks)
-const HICCUP = { 901: (k) => k === 1 && "cut", 903: (k) => k === 1 && 503, 905: () => 404, 907: () => 503 };
+// <n> → what the k-th GET of it gets instead of the gif: a status, "cut" (half the gif, then the connection breaks), or "page" (an error
+// page answered with 200)
+const HICCUP = { 901: (k) => k === 1 && "cut", 903: (k) => k === 1 && 503, 905: () => 404, 907: () => 503, 909: (k) => k === 1 && "page" };
 let sent = 0, linkFree = 0;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // the shared link: a chunk leaves when the link is free, and holds it for its own length
@@ -26,8 +27,8 @@ const log = (o) => process.stdout.write(JSON.stringify({ t: Date.now(), ...o }) 
 http.createServer(async (req, res) => {
   const p = req.url.split("?")[0];
   if (p === "/stats") { res.writeHead(200, { "Content-Type": "application/json" }); res.end(JSON.stringify({ gets, bytes: sent })); return; }
-  const m = /^\/ugc\/(\d+)\/([a-z]+)\.gif$/.exec(p);
-  const file = m && path.join(dir, `${m[2]}.gif`);
+  const m = /^\/ugc\/(\d+)\/([a-z]+)\.(gif|png|jpg|webp|avif)$/.exec(p);
+  const file = m && path.join(dir, `${m[2]}.${m[3]}`);
   if (!file || !fs.existsSync(file)) { res.writeHead(404); res.end(); return; }
   gets[p] = (gets[p] ?? 0) + 1;
   const t0 = Date.now();
@@ -37,8 +38,9 @@ http.createServer(async (req, res) => {
   await sleep(LAT);
   const data = fs.readFileSync(file), wrong = HICCUP[m[1]]?.(gets[p]);
   if (gone) { log({ ev: "abort", path: p, bytes, ms: Date.now() - t0 }); return; }
+  if (wrong === "page") { res.writeHead(200, { "Content-Type": "text/html" }); res.end("<!doctype html><title>Sorry</title><p>Too busy, try again later."); log({ ev: "end", path: p, bytes, ms: Date.now() - t0 }); return; }
   if (wrong && wrong !== "cut") { res.writeHead(wrong); res.end(); log({ ev: "end", path: p, bytes, status: wrong, ms: Date.now() - t0 }); return; }
-  res.writeHead(200, { "Content-Type": "image/gif", "Content-Length": data.length });
+  res.writeHead(200, { "Content-Type": `image/${m[3] === "jpg" ? "jpeg" : m[3]}`, "Content-Length": data.length });
   for (let i = 0; i < data.length && !gone; i += CHUNK) {
     const part = data.subarray(i, i + CHUNK);
     await take(part.length);

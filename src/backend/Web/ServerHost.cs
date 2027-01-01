@@ -270,8 +270,10 @@ public static class ServerHost
     // Detect the leading black segment with ffmpeg blackdetect, trim from its end, re-encode (palette).
     // Falls back to the raw bytes on any failure (an ffmpeg out of its time too: the next ask would only take as long and end
     // the same) / no leading black. One-time per gif (then cached).
-    // A trim cut off says nothing about the gif: it throws and leaves no file, so the next ask makes it again.
-    // Guard: scripts/test-card-pictures.sh "cut off".
+    // A trim cut off, by the stop or by a full disk, says nothing about the gif: it throws and leaves no file, so the next ask
+    // makes it again.
+    // Guard: scripts/test-card-pictures.sh "cut off", "a full disk".
+    private const string DISK_FULL = "No space left on device"; // ffmpeg's words for it
     private static readonly Regex _blackRe = new(@"black_start:([\d.]+)\s+black_end:([\d.]+)", RegexOptions.Compiled);
     // `background`: the preview backfill's (PreviewBackfill.cs): nice'd ffmpeg outside the cards' gate
     private static async Task CacheGifTrimmed(byte[] data, string outPath, bool background = false)
@@ -287,12 +289,13 @@ public static class ServerHost
                 double ss = FindLeadingBlack(src, background);
                 if (ss > 0)
                 {
-                    RunFfmpeg(["-y", "-ss", ss.ToString(System.Globalization.CultureInfo.InvariantCulture), "-i", src,
+                    var (exit, err) = RunFfmpeg(["-y", "-ss", ss.ToString(System.Globalization.CultureInfo.InvariantCulture), "-i", src,
                         "-vf", "split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse", "-loop", "0", cut], background);
-                    if (new FileInfo(cut).Length > 0) done = cut;
+                    if (err.Contains(DISK_FULL, StringComparison.Ordinal)) throw new IOException($"the disk is full: {outPath}");
+                    if (exit == 0 && ImageFile.Whole(cut)) done = cut;
                 }
             }
-            catch (Exception e) when (e is not OperationCanceledException) { }
+            catch (Exception e) when (e is not (OperationCanceledException or IOException)) { }
             File.Move(done, outPath, true);
         }
         finally { foreach (var f in new[] { src, cut }) try { File.Delete(f); } catch { } }
@@ -309,7 +312,7 @@ public static class ServerHost
     {
         // blackdetect → stderr lines: "black_start:0 black_end:0.4 ..."
         var det = RunFfmpeg(["-hide_banner", "-i", gif, "-vf", "blackdetect=d=0.03:pix_th=0.10", "-an", "-f", "null", "-"], background);
-        var m = _blackRe.Match(det);
+        var m = _blackRe.Match(det.Err);
         return m.Success && double.TryParse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture, out var bs)
             && bs < 0.15 && double.TryParse(m.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture, out var be) && be > 0.02 ? be : 0;
     }
@@ -319,19 +322,29 @@ public static class ServerHost
     private static void ExtractStill(string gifPath, string outJpg, int width = 0, bool background = false)
     {
         string tmp = outJpg + ".tmp.jpg";
-        bool Ok() => File.Exists(tmp) && new FileInfo(tmp).Length > 0;
-        void Del() { try { if (File.Exists(tmp)) File.Delete(tmp); } catch { } }
         // PERF: decode-to-size — downscale the still to the card's pixel width (never upscale: min(w,iw)).
         // Card thumbs are ~160–360px but previews are ~1024px → a big GPU texture per card = memory + GC.
         // The enlarged modal asks for the native still (width=0) so it stays crisp → no quality loss.
         // lanczos = sharp downscale; -q:v 2 = near-lossless JPEG (the default mjpeg qscale was ugly).
         string scale = width > 0 ? $",scale='min({width},iw)':-2:flags=lanczos" : "";
-        try { RunFfmpeg(["-i", gifPath, "-vf", "signalstats,metadata=select:key=lavfi.signalstats.YAVG:value=30:function=greater,metadata=select:key=lavfi.signalstats.YAVG:value=225:function=less" + scale, "-frames:v", "1", "-q:v", "2", tmp, "-y"], background); if (Ok()) { File.Move(tmp, outJpg, true); return; } } catch { }
-        Del();
-        try { RunFfmpeg(["-i", gifPath, "-vf", @"select=eq(n\,1)" + scale, "-frames:v", "1", "-q:v", "2", tmp, "-y"], background); if (Ok()) { File.Move(tmp, outJpg, true); return; } } catch { }
-        Del();
-        try { RunFfmpeg(["-i", gifPath, "-vf", "select=eq(n\\,0)" + scale, "-frames:v", "1", "-q:v", "2", tmp, "-y"], background); if (Ok()) File.Move(tmp, outJpg, true); } catch { }
-        Del();
+        string[] picks = ["signalstats,metadata=select:key=lavfi.signalstats.YAVG:value=30:function=greater,metadata=select:key=lavfi.signalstats.YAVG:value=225:function=less", "select=eq(n\\,1)", "select=eq(n\\,0)"];
+        try
+        {
+            foreach (var pick in picks)
+                try
+                {
+                    try { File.Delete(tmp); } catch { }
+                    // a whole picture, whatever ffmpeg said of its source (a damaged gif still has good frames); a full disk
+                    // cuts it off, and half of one would be this card's picture for good. So would the next pick's: a black
+                    // frame is small enough to fit.
+                    // Guard: scripts/test-card-pictures.sh "a full disk"
+                    var (_, err) = RunFfmpeg(["-i", gifPath, "-vf", pick + scale, "-frames:v", "1", "-q:v", "2", tmp, "-y"], background);
+                    if (err.Contains(DISK_FULL, StringComparison.Ordinal)) return;
+                    if (ImageFile.Whole(tmp)) { File.Move(tmp, outJpg, true); return; }
+                }
+                catch { }
+        }
+        finally { try { File.Delete(tmp); } catch { } }
     }
 
     // PERF: cap concurrent ffmpeg. A fast scroll over hundreds of gif cards fires many /still + /anim
@@ -341,7 +354,7 @@ public static class ServerHost
     // `background` (the preview backfill, one at a time already): under `nice -n 19 ionice -c3`, and outside the gate, so it
     // never takes a slot a card on screen waits for.
     private static readonly SemaphoreSlim _ffmpegGate = new(Math.Clamp(Environment.ProcessorCount / 2, 2, 6));
-    private static string RunFfmpeg(string[] args, bool background = false)
+    private static (int Exit, string Err) RunFfmpeg(string[] args, bool background = false)
     {
         if (!background) _ffmpegGate.Wait();
         try
@@ -352,7 +365,7 @@ public static class ServerHost
             // the half it has and exits 255, which is the stop too, not its word on the file
             if (run.Exit == 255 && run.Err.Contains("received signal", StringComparison.Ordinal)) throw new OperationCanceledException("ffmpeg was stopped");
             // what a killed one wrote is half a picture: callers catch the throw and don't look at it
-            return run.Exit != null ? run.Err : throw new InvalidOperationException("ffmpeg isn't installed, or ran out of time");
+            return run.Exit is { } exit ? (exit, run.Err) : throw new InvalidOperationException("ffmpeg isn't installed, or ran out of time");
         }
         finally { if (!background) _ffmpegGate.Release(); }
     }
@@ -491,12 +504,16 @@ public static class ServerHost
         byte[] bytes; string ext;
         try { (bytes, ext) = await Fetch(); }
         // a broken connection (no status) or a server's own error says nothing about the picture, and a card whose picture
-        // failed stays empty (the page asks once): once more, in the same 30 s. Guard: scripts/test-card-pictures.sh "hiccup"
+        // failed stays empty until it comes back into view (pictureRetry.ts): once more, in the same 30 s.
+        // Guard: scripts/test-card-pictures.sh "hiccup"
         catch (Exception e) when (e is IOException or HttpRequestException { StatusCode: null or >= HttpStatusCode.InternalServerError })
         {
             await Task.Delay(1000, deadline.Token);
             (bytes, ext) = await Fetch();
         }
+        // an error page answered with 200 isn't the preview: kept, it would be this card's picture for good.
+        // Guard: scripts/test-card-pictures.sh "not a picture"
+        if (!ImageFile.IsPicture(bytes)) throw new InvalidDataException("the answer is no picture");
         f.Raw.TrySetResult((bytes, ext)); // the still's frames, before the trim below
         var part = $"{key}.{Guid.NewGuid():N}.part{ext}";
         try

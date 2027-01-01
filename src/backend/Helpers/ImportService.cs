@@ -510,7 +510,8 @@ public static partial class ImportService
 
     // A picture's thumbnail is the picture scaled down. A video's is its first frame that is neither near-black nor near-white
     // (signalstats' mean luma between 30 and 225: a fade-in's black frame tells nothing), else the frame at 1 s, else the
-    // first frame. Also a downloaded still's that came with no thumbnail (DownloadHelper.FetchAsync).
+    // first frame. No file at all when ffmpeg gave no whole one (`thumb` is a .jpg). Also a downloaded still's that came with
+    // no thumbnail (DownloadHelper.FetchAsync).
     internal static async Task ThumbnailAsync(string media, string thumb, bool picture, bool background = false)
     {
         const string scale = "scale=320:-1";
@@ -526,8 +527,9 @@ public static partial class ImportService
         foreach (var input in tries)
         {
             try { File.Delete(thumb); } catch { }
-            if ((await Ffmpeg(["-y", .. input, "-frames:v", "1", thumb], background)).Ok && File.Exists(thumb)) return;
+            if ((await Ffmpeg(["-y", .. input, "-frames:v", "1", thumb], background)).Ok && ImageFile.Whole(thumb)) return;
         }
+        try { File.Delete(thumb); } catch { } // what the last one left when it broke off
     }
 
     // `background`: the previews made ahead of their cards (PreviewBackfill.cs)
