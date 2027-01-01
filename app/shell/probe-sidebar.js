@@ -105,6 +105,8 @@
 //   lib:propsNum         a slider's number beside it: whole ones whole (100, not 1), a fraction without its trailing zeros
 //   lib:propsStale       s1's Scene properties: an answer older than the newest shown is dropped (the first change's answer held
 //                        until the second's has landed: the checkbox keeps the second's value, the count and the saved file agree)
+//   lib:propsTwice       a checkbox clicked twice: the first click's answer never shows while the second's save is out
+//   lib:propsClose       the sidebar closed on a change, its save still out: opened again it shows the new value from its first frame
 //   lib:propsColor       s1's colour picker keeps the colour being dragged while its save is under way (never white)
 //   lib:propsHead        once a property is changed ("Reset all" shows) at the usual sidebar width (1400 px window, ~364 px), the
 //                        head keeps "Scene properties" and its count each on one line, in the box, the button an icon with its
@@ -2430,6 +2432,100 @@ app.whenReady().then(async () => {
         if (late?.on !== c1.on) v.push(`the older answer landed last and the checkbox shows ${late?.on}, want the newest value ${c1.on}`);
         if (saved !== c1.on) v.push(`the saved clock is ${J(saved)}, want ${c1.on} (proved nothing)`);
         if (h?.count !== "· 3") v.push(`the count reads ${J(h?.count)}, want "· 3"`);
+      } finally { await post("/library/scene-props", { path: SC[0], reset: true }).catch(() => {}); await loadUi(); }
+      return v;
+    });
+
+    // POSTs to scene-props wait in __held, each until called (refuse, late): refused, or sent on to the backend, its answer
+    // kept until the promise `late`
+    const holdSaves = () => page(`window.__held = []; const f = window.fetch; window.fetch = (u, o) => {
+      if (!(o?.method === "POST" && String(u).endsWith("/library/scene-props"))) return f(u, o);
+      return new Promise((go) => window.__held.push((no, late) => go(no ? new Response('{"error":"Not saved: a test"}', { status: 400, headers: { "Content-Type": "application/json" } }) : f(u, o).then(async (r) => { await late; return r; })))); };`);
+    const CLOCK = `m.side()?.querySelector('[data-scene-prop="clock"] input[type=checkbox]')`, BARS = `m.side()?.querySelector('[data-scene-prop="bars"] input[type=range]')`;
+    const savedProp = async (n) => (await http("GET", "/library/scene-props?path=" + encodeURIComponent(SC[0]))).json?.props?.find((x) => x.name === n)?.value;
+    // lib:propsTwice — the clock checkbox clicked twice, both saves held back: the first one's answer, landing while the
+    // second is still out, never shows its value, nor hides the bars row that value would; the second refused, the first holds
+    await cell("lib:propsTwice", async () => {
+      const v = [];
+      try {
+        await post("/library/scene-props", { path: SC[0], reset: true });
+        await page(`localStorage.removeItem("${FOLD_KEY}");`); await loadUi();
+        await page(`await m.closeAll(); await m.openSide("s1");`); await waitProps("s1"); await sleep(500);
+        await holdSaves();
+        const was = await page(`return ${CLOCK}?.checked ?? null;`); if (was == null) return ["s1 has no clock checkbox: proved nothing"];
+        await page(`${CLOCK}.click(); await m.sleep(100); ${CLOCK}.click(); await m.sleep(100);`);
+        if (await page(`return window.__held.length;`) !== 2) return ["two clicks didn't send two saves: proved nothing"];
+        await page(`window.__held[0](false);`);
+        for (let i = 0; i < 40 && (await savedProp("clock")) === was; i++) await sleep(50);
+        if (await savedProp("clock") === was) return ["the first save never landed: proved nothing"];
+        await sleep(400);
+        const mid = await page(`return ${CLOCK}.checked;`);
+        if (mid !== was) v.push(`the first click's answer in, the second's out: the checkbox shows ${mid}, want the second click's ${was}`);
+        if (!(await page(`return !!${BARS};`))) v.push("the first click's answer in, the second's out: the bars row went");
+        await page(`window.__held[1](false); await m.sleep(500);`);
+        if (await page(`return ${CLOCK}.checked;`) !== was || await savedProp("clock") !== was) v.push(`both in: shown ${await page(`return ${CLOCK}.checked;`)}, saved ${await savedProp("clock")}, want ${was}`);
+        await page(`${CLOCK}.click(); await m.sleep(100); ${CLOCK}.click(); await m.sleep(100); window.__held[2](false); await m.sleep(500); window.__held[3](true); await m.sleep(500);`);
+        if (await savedProp("clock") === was) return [...v, "the third save never landed: proved nothing"];
+        if (await page(`return ${CLOCK}.checked;`) === was || await page(`return !!${BARS};`)) v.push("the second save refused: the sidebar doesn't show the first one's value");
+        // from here no read of the options answers: one follows each save and would soon put a wrong value right
+        await page(`const f = window.fetch; window.fetch = (u, o) => String(u).includes("/library/scene-props?") ? new Promise(() => {}) : f(u, o);`);
+        // three clicks, all but the last saved, the second's answer in before the first's, the last refused: the second holds
+        const shown = () => page(`return ${CLOCK}.checked;`), b = await shown();
+        await page(`for (let i = 0; i < 3; i++) { ${CLOCK}.click(); await m.sleep(100); }
+          window.__held[4](false, new Promise((r) => { window.__firstIn = r; })); await m.sleep(400); window.__held[5](false); await m.sleep(400);
+          window.__firstIn(); await m.sleep(400); window.__held[6](true); await m.sleep(400);`);
+        if (await savedProp("clock") !== b) return [...v, `three clicks saved ${await savedProp("clock")}, want the second's ${b}: proved nothing`];
+        if (await shown() !== b) v.push(`the first of three saves answered after the second, the last refused: shown ${await shown()}, want the second's ${b}`);
+        // two clicks, the second refused before the first has answered: the first holds
+        const a = await page(`${CLOCK}.click(); await m.sleep(100); const a = ${CLOCK}.checked; ${CLOCK}.click(); await m.sleep(100);
+          window.__held[8](true); await m.sleep(300); window.__held[7](false); await m.sleep(500); return a;`);
+        if (await savedProp("clock") !== a) return [...v, "the first of two saves never landed: proved nothing"];
+        if (await shown() !== a) v.push(`the second of two saves refused, then the first in: shown ${await shown()}, want the first's ${a}`);
+      } finally { await post("/library/scene-props", { path: SC[0], reset: true }).catch(() => {}); await loadUi(); }
+      return v;
+    });
+
+    // lib:propsClose — s1's sidebar closed straight after a colour and the bars were dragged, their saves held back: opened
+    // again it shows both new values from its first frame and once they are saved; a Default and a click the same way; a
+    // refused one goes back to what holds
+    await cell("lib:propsClose", async () => {
+      const v = [], J = JSON.stringify;
+      try {
+        await post("/library/scene-props", { path: SC[0], reset: true });
+        await page(`localStorage.removeItem("${FOLD_KEY}");`); await loadUi();
+        await page(`await m.closeAll(); await m.openSide("s1");`); await waitProps("s1"); await sleep(500);
+        await holdSaves();
+        const COLOR = `m.side()?.querySelector('[data-scene-prop="color"] input[type=color]')`, ROWS = `(() => { const c = ${CLOCK}, k = ${COLOR}, b = ${BARS}; return c && k ? { clock: c.checked, color: k.value, bars: b ? +b.value : null } : null; })()`;
+        const now = () => page(`return ${ROWS};`), held = () => page(`return window.__held.length;`);
+        const was = await now(); if (was?.bars == null) return [`s1's rows: ${J(was)}: proved nothing`];
+        // closed, opened again: each different set of values the rows showed, in order
+        const reopen = () => page(`await m.closeAll(); await m.sleep(100); const seen = [];
+          let on = true; const f = () => { const x = JSON.stringify(${ROWS}); if (x !== "null" && seen.at(-1) !== x) seen.push(x); if (on) requestAnimationFrame(f); }; requestAnimationFrame(f);
+          await m.openSide("s1"); await m.sleep(900); on = false; return seen;`);
+        const shows = async (what, seen, want) => { if (J(seen) !== J([J(want)])) v.push(`${what}, opened again: it showed ${seen.join(", then ") || "no rows"}, want ${J(want)} alone`); };
+        const isNow = async (what, want) => { const n = await now(); if (J(n) !== J(want)) v.push(`${what}: shown ${J(n)}, want ${J(want)}`); };
+        const want = { ...was, color: "#00ff00", bars: was.bars + 1 };
+        await page(`m.setValue(${COLOR}, "#00ff00"); m.setValue(${BARS}, ${want.bars});`);
+        await shows("two drags closed on", await reopen(), want);
+        if (await held() !== 2) return [...v, `${await held()} saves out, want 2: proved nothing`];
+        await page(`window.__held[0](false); window.__held[1](false); await m.sleep(800);`);
+        await isNow("both saved", want);
+        if (await savedProp("color") !== "0 1 0" || await savedProp("bars") !== want.bars) v.push(`saved ${await savedProp("color")} and ${await savedProp("bars")}`);
+        const back = { ...want, bars: was.bars };
+        await page(`m.side().querySelector('[data-scene-prop="bars"] .mini')?.click();`);
+        await shows("a Default closed on", await reopen(), back);
+        await page(`window.__held[2]?.(false); await m.sleep(800);`); await isNow("the Default saved", back);
+        // the bars row stays: what a clock switched off hides is the save's answer's to say, and this one is refused
+        const off = { ...back, clock: !was.clock };
+        await page(`${CLOCK}?.click();`);
+        await shows("a click closed on", await reopen(), off);
+        await page(`window.__held[3]?.(true); await m.sleep(800);`); await isNow("the click refused", back);
+        if (await held() !== 4) return [...v, `${await held()} saves out in all, want 4: the rest proved nothing`];
+        // refused while it is closed
+        await page(`${CLOCK}.click(); await m.closeAll(); await m.sleep(100);`);
+        if (await held() !== 5) return [...v, `${await held()} saves out after a click closed on, want 5: proved nothing`];
+        await page(`window.__held[4](true); await m.sleep(300);`);
+        await shows("a click refused while closed", await reopen(), back);
       } finally { await post("/library/scene-props", { path: SC[0], reset: true }).catch(() => {}); await loadUi(); }
       return v;
     });

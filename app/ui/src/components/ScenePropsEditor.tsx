@@ -4,7 +4,7 @@ import { ChevronDown, Image as ImageIcon, Layers, RotateCcw, Wand2 } from "lucid
 import { api, media, still, type SceneProp, type ScenePropsResp } from "../api/client";
 import { useStore } from "../store";
 import { Select } from "./Select";
-import { scenePropsCache as cache } from "./scenePropsCache";
+import { saveOut, savesOut, scenePropsCache as cache } from "./scenePropsCache";
 import { rangeFill } from "./sidePreview";
 import { FADE, NO_LAYOUT_GROUP, useMotion } from "./motion";
 import { FolderFlap } from "./icons";
@@ -70,7 +70,7 @@ export function ScenePropsEditor({ path, place = null, preset = false, fv = null
   // the place shown now: an answer for another one is dropped
   const nowKey = useRef(key);
   const saving = useRef(new Set<Promise<unknown>>());
-  const track = <T,>(p: Promise<T>) => { const s = saving.current; s.add(p); const done = () => { s.delete(p); }; p.then(done, done); return p; };
+  const track = <T,>(p: Promise<T>) => { const s = saving.current; s.add(p); const done = () => { s.delete(p); }; p.then(done, done); saveOut(key, p); return p; };
   const settle = useRef(async () => {});
   useImperativeHandle(ref, () => ({ saved: () => settle.current() }), []);
   const persistRef = useRef<Record<string, { tm: number; fn: () => void }>>({});
@@ -80,8 +80,12 @@ export function ScenePropsEditor({ path, place = null, preset = false, fv = null
   // change. Guard: probe-sidebar lib:propsStale
   const issued = useRef(0);
   const applied = useRef(0);
-  // the request each row's local value went out with, or that dropped it before it was sent (a reset)
-  const sentBy = useRef<Record<string, number>>({});
+  // each row's requests not answered yet, oldest first: the last one sent its local value, or dropped it unsent (a reset)
+  const sentBy = useRef<Record<string, number[]>>({});
+  // what each request still out sets its row to (`undefined`: its default), for the cache when the sidebar closes on it
+  const unsaved = useRef<Record<string, { id: number; value: unknown }>>({});
+  // the answer to a save whose row a newer one has set since: shown only if that one is refused
+  const passed = useRef<{ id: number; r: ScenePropsResp } | null>(null);
   const readyRef = useRef(onReady);
   useEffect(() => { readyRef.current = onReady; });
   // The item's files changed on disk while its sidebar is open (`fv`, its filesVersion, moves with the backend's
@@ -94,7 +98,7 @@ export function ScenePropsEditor({ path, place = null, preset = false, fv = null
     if (fvSeen.current === fv) return;
     fvSeen.current = fv;
     const id = ++issued.current;
-    api.sceneProps(path, at).then((r) => { if (alive.current && nowKey.current === key && id >= applied.current) { applied.current = id; setData(r); } }).catch(() => {});
+    Promise.allSettled(savesOut(key)).then(() => api.sceneProps(path, at)).then((r) => { if (alive.current && nowKey.current === key && id >= applied.current) { applied.current = id; setData(r); } }).catch(() => {});
   }, [fv]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // COOL: the fold. One remembered choice for every scene (store scenePropsFolded, localStorage), open until the user folds
@@ -127,32 +131,50 @@ export function ScenePropsEditor({ path, place = null, preset = false, fv = null
     nowKey.current = key;
     if (cache.has(key)) readyRef.current?.();
     const id = ++issued.current;
-    api.sceneProps(path, at).then((r) => { if (alive.current && nowKey.current === key && id >= applied.current) { applied.current = id; setData(r); } }).catch(() => {}).finally(() => { if (alive.current) readyRef.current?.(); });
+    Promise.allSettled(savesOut(key)).then(() => api.sceneProps(path, at)).then((r) => { if (alive.current && nowKey.current === key && id >= applied.current) { applied.current = id; setData(r); } }).catch(() => {}).finally(() => { if (alive.current) readyRef.current?.(); });
     const flush = () => { for (const d of Object.values(persistRef.current)) { clearTimeout(d.tm); d.fn(); } persistRef.current = {}; };
     settle.current = async () => { flush(); await Promise.allSettled([...saving.current]); };
-    return () => { alive.current = false; flush(); };
+    return () => {
+      alive.current = false; flush();
+      // closed on a change: opened again it shows that, not the value from before it
+      const was = cache.get(key), to = unsaved.current; unsaved.current = {}; passed.current = null;
+      if (was) cache.set(key, { ...was, props: was.props.map((p) => (!(p.name in to) || (to[p.name].value === undefined && (place != null || p.type === "scenetexture")) ? p // what it goes back to: the read's
+        : to[p.name].value === undefined ? { ...p, value: p.default, overridden: false } : { ...p, value: to[p.name].value, overridden: true })) });
+    };
   }, [path, place]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!data || data.props.length === 0) return null;
 
   const nextRequest = () => ++issued.current;
+  const sent = (name: string, id: number) => { (sentBy.current[name] ??= []).push(id); };
+  const answered = (id: number) => { for (const [n, ids] of Object.entries(sentBy.current)) sentBy.current[n] = ids.filter((x) => x !== id); };
+  const newerOut = (name: string, id: number) => !!sentBy.current[name]?.some((x) => x > id);
   const landed = (r: ScenePropsResp, name: string | undefined, id: number) => {
+    answered(id);
     if (place != null) onOwn?.(place, r.props.some((p) => p.overridden));
     if (!alive.current || nowKey.current !== key) return;
+    // its row was set again since: this answer would flash the older value. Guard: probe-sidebar lib:propsTwice
+    if (name != null && newerOut(name, id)) { if (id > (passed.current?.id ?? 0)) passed.current = { id, r }; return; }
     const stale = id < applied.current;
     if (!stale) { applied.current = id; setData(r); }
-    // a value the user is still dragging keeps its local copy; a landed one shows what was saved
-    if (name != null && !persistRef.current[name]) setLocal((l) => { const n = { ...l }; delete n[name]; return n; });
-    if (name == null && !stale) setLocal({});
+    // a value the user is still dragging, or sent since, keeps its local copy; a landed one shows what was saved
+    const ours = (n: string) => (name == null || n === name) && !newerOut(n, id);
+    for (const [n, u] of Object.entries(unsaved.current)) if (u.id <= id && ours(n)) delete unsaved.current[n];
+    setLocal((l) => Object.fromEntries(Object.entries(l).filter(([n]) => !ours(n) || !!persistRef.current[n])));
   };
   // a save or a reset the backend refused: said (closed meanwhile too), and what request `id` sent back to the value
   // that holds: a value still being dragged, or sent since, stays. Guard: probe-sidebar lib:propsNotSaved
   const refused = (e: Error, id: number) => {
+    const back = new Set(Object.keys(sentBy.current).filter((n) => sentBy.current[n].at(-1) === id));
+    answered(id); // no longer newer than an answer still to come. Guard: probe-sidebar lib:propsTwice
     useStore.getState().setError(e.message);
-    if (!alive.current || nowKey.current !== key) return;
-    setLocal((l) => Object.fromEntries(Object.entries(l).filter(([n]) => sentBy.current[n] !== id || !!persistRef.current[n])));
+    if (!alive.current || nowKey.current !== key) { cache.delete(key); return; } // it was closed on the refused value: read anew
+    for (const [n, u] of Object.entries(unsaved.current)) if (u.id === id) delete unsaved.current[n];
+    const p = passed.current;
+    if (p && p.id >= applied.current) { applied.current = p.id; setData(p.r); }
+    setLocal((l) => Object.fromEntries(Object.entries(l).filter(([n]) => !back.has(n) || !!persistRef.current[n])));
   };
-  const persist = (name: string, value: unknown) => { const id = sentBy.current[name] = nextRequest(); return track(api.setSceneProp(path, name, value, at)).then((r) => landed(r, name, id)).catch((e: Error) => refused(e, id)); };
+  const persist = (name: string, value: unknown) => { const id = nextRequest(); sent(name, id); unsaved.current[name] = { id, value }; return track(api.setSceneProp(path, name, value, at)).then((r) => landed(r, name, id)).catch((e: Error) => refused(e, id)); };
   const queuePersist = (name: string, value: unknown) => {
     const d = persistRef.current[name];
     if (d) clearTimeout(d.tm);
@@ -165,9 +187,10 @@ export function ScenePropsEditor({ path, place = null, preset = false, fv = null
   const commit = (name: string, value: unknown) => { setLocal((l) => ({ ...l, [name]: value })); persist(name, value); };
   const reset = (name?: string) => {
     const id = nextRequest();
-    for (const n of name ? [name] : Object.keys(persistRef.current)) {
+    for (const n of name ? [name] : data.props.filter((p) => p.overridden || p.name in local).map((p) => p.name)) {
+      unsaved.current[n] = { id, value: undefined };
       const d = persistRef.current[n];
-      if (d) { clearTimeout(d.tm); delete persistRef.current[n]; sentBy.current[n] = id; }
+      if (d) { clearTimeout(d.tm); delete persistRef.current[n]; sent(n, id); }
     }
     setFileErr((e) => (name ? omit(e, name) : {}));
     track(api.resetSceneProp(path, name, at)).then((r) => landed(r, name, id)).catch((e: Error) => refused(e, id));
