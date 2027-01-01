@@ -547,10 +547,9 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 - [ ] A wallpaper removed for good (a watched folder's link whose file is gone, `POST /library/delete`: `LibraryService.DeleteLink`, `Delete`) with
       the app killed between its folder's removal and its index entry's leaves that entry behind: the Library doesn't show the
       wallpaper, yet an import of the same file says "Already in your library". Read in the code, not reproduced.
-- [ ] When Wallpaper Engine moves to another Steam library, the wallpapers that link to its old Workshop folder disappear from
-      the Library: their `local/<id>` links lead nowhere, and the auto-import makes no new link where an old one is
-      (`LibraryService.SyncWallpaperEngine`). Point them at Steam's folder of today, as a restored one already is
-      (`LibraryTrash.Repoint`). Read in the code, not reproduced.
+- [ ] A wallpaper unsubscribed in Liascape whose Workshop folder Steam hasn't removed yet can come back when that folder is moved
+      to another drive: the copy is newer than the unsubscribe, which the auto-import takes for a new subscription
+      (`WorkshopUnsubQueue.SubscribedAgain`, by the folder's birth time). Read in the code, not reproduced.
 - [ ] A preset asked to play (Enter, a double-click) while its plain download runs isn't played when its base scene is still on
       its way as the preset lands: its card says it needs the base, with a Retry. "Download and apply" waits for the base
       (`ServerHost.DownloadResultAsync`); the apply joined to a running download (`dlRuns` in `app/ui/src/store/index.ts`)

@@ -93,7 +93,7 @@ public static partial class LibraryTrash
                             item?.IsScene ?? e?.IsScene ?? false, item?.VideoPath, item?.ThumbnailPath, item?.AnimatedThumbnailPath, item?.FilesVersion,
                             link ? 0 : BytesOf(folder), link,
                             e == null ? Unreadable : BlockedBy(source, key, e, idx, folder),
-                            !link || Directory.Exists(folder) || SteamsNow(source, key) != null ? null : SteamRemoved(source, folder) ? "Steam has removed its files. Bringing it back subscribes to it again."
+                            !link || Directory.Exists(folder) || SteamsNow(source, folder, e?.Meta) != null ? null : SteamRemoved(source, folder, e?.Meta) ? "Steam has removed its files. Bringing it back subscribes to it again."
                                 : "The files it links to can't be found now."));
                     }
                     catch (Exception x) when (x is IOException or UnauthorizedAccessException) { Console.WriteLine($"library: trash: {file}: {x.Message}"); }
@@ -309,34 +309,37 @@ public static partial class LibraryTrash
 
     // A `local/<id>` link into Steam's Workshop folder whose item is gone from there (unsubscribed since) while the folder
     // itself is there: not a drive that is away.
-    private static bool SteamRemoved(string source, string folder)
+    private static bool SteamRemoved(string source, string folder, LibMeta? m)
     {
-        if (source != LibraryStore.Local || Directory.Exists(folder)) return false;
+        if (source != LibraryStore.Local || Directory.Exists(folder) || !LibraryService.SteamsLink(folder, m?.LinkedTo, SettingsService.Load().WorkshopFolder)) return false;
         try { return new DirectoryInfo(folder).LinkTarget is { } t && Path.GetDirectoryName(Path.GetFullPath(t, Path.GetDirectoryName(folder)!)) is { } parent && Directory.Exists(parent); }
         catch { return false; }
     }
 
     // Where Steam has a `local/` item's files now, when its own link leads to nothing: Wallpaper Engine's library may have moved to
-    // another drive since the delete. null: nowhere. Guard: scripts/test-trash-view.sh § steam
-    private static string? SteamsNow(string source, string key)
+    // another drive since the delete. null: nowhere, or the link leads to a folder of the user's own. Guard: scripts/test-trash-view.sh § steam
+    private static string? SteamsNow(string source, string link, LibMeta? m)
     {
         if (source != LibraryStore.Local) return null;
-        return WorkshopDownloader.SteamWorkshopRoots(SettingsService.Load().WorkshopFolder).Select(r => Path.Combine(r, key)).FirstOrDefault(Directory.Exists);
+        var we = SettingsService.Load().WorkshopFolder;
+        if (!LibraryService.SteamsLink(link, m?.LinkedTo, we)) return null;
+        return WorkshopDownloader.SteamWorkshopRoots(we).Select(r => Path.Combine(r, Path.GetFileName(link))).FirstOrDefault(Directory.Exists);
     }
 
     // A restored link that leads to nothing leads to Steam's folder of today instead; when Steam has removed the item, to where it
     // will download it again. A folder that is only away (its drive) keeps its link.
-    private static void Repoint(string source, string key, string link)
+    private static void Repoint(string source, string key, string link, LibMeta? m)
     {
         if (source != LibraryStore.Local || !LibraryService.IsSymlink(link) || Directory.Exists(link)) return;
-        var target = SteamsNow(source, key);
-        if (target == null && SteamRemoved(source, link) && SettingsService.Load().WorkshopFolder is { Length: > 0 } now && Directory.Exists(now)) target = Path.Combine(now, key);
+        var target = SteamsNow(source, link, m);
+        if (target == null && SteamRemoved(source, link, m) && SettingsService.Load().WorkshopFolder is { Length: > 0 } now && Directory.Exists(now)) target = Path.Combine(now, key);
         if (target == null || target == new DirectoryInfo(link).LinkTarget) return;
         var next = Path.Combine(Path.GetDirectoryName(link)!, $".{Guid.NewGuid():N}.tmp");
         try
         {
             File.CreateSymbolicLink(next, target);
             LibraryService.ReplaceLink(next, link);
+            LibraryStore.UpdateIndex(source, idx => { if (idx.GetValueOrDefault(key) is not { } now) return false; now.LinkedTo = target; return true; });
             Console.WriteLine($"library: restore: {source}/{key} leads to {target} now");
         }
         catch (Exception x) when (x is IOException or UnauthorizedAccessException) { Console.WriteLine($"library: restore: {source}/{key}: {x.Message}"); try { File.Delete(next); } catch { } }
@@ -445,11 +448,11 @@ public static partial class LibraryTrash
         try { Directory.Delete(dir); } catch { } // empty folders only
         DropEmpty(batchDir);
         Console.WriteLine($"library: restore: {source}/{key} is back from the trash");
-        Repoint(source, key, to);
+        Repoint(source, key, to, e.Meta);
         var path = e.VideoPath is { } p && LibraryStore.Locate(p) == (source, key) ? p : to;
         return new Outcome(LibraryService.LoadOne(source, key)
             ?? new LibraryItem { Title = e.Title ?? e.Meta?.Title ?? key, VideoPath = path, IsScene = e.IsScene, WorkshopId = e.WorkshopId ?? e.Meta?.WorkshopId },
-            SteamRemoved: SteamRemoved(source, to));
+            SteamRemoved: SteamRemoved(source, to, LibraryStore.LoadIndex(source).GetValueOrDefault(key)));
     }, () => new Outcome(null, Why: "Another Liascape window or command is restoring something right now. Try again in a moment."));
 
     // A batch that holds no wallpaper any more goes, with the note of its places; one that holds something stays as it is.

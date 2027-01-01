@@ -66,7 +66,7 @@ public static class DownloadHelper
             // another download of the same item made it meanwhile (a preset's base fetch beside the user's own): that one stands
             catch (IOException) when (Directory.Exists(item) || File.Exists(item)) { }
         }
-        try { Record(source, id, d, sourceUrl: null); }
+        try { Record(source, id, d, sourceUrl: null, linkedTo: made && steams ? folder : null); }
         // only what this download made: an item that was there, or that another download of it recorded meanwhile, stays
         catch when (made && !LibraryStore.LoadIndex(source).ContainsKey(id)) { LibraryService.TryDeleteDir(item); throw; }
         progress?.Report(1.0);
@@ -320,7 +320,7 @@ public static class DownloadHelper
     // fails the download, whose caller takes back what it made, as an import's does (ImportService.AdmitAsync): without its
     // page the item isn't known as in the library, and downloading it again would add a second one.
     // Guard: scripts/test-item-actions.sh § browse download, § workshop copy "an index that can't be read"
-    private static void Record(string source, string key, WallpaperDetail d, string? sourceUrl)
+    private static void Record(string source, string key, WallpaperDetail d, string? sourceUrl, string? linkedTo = null)
     {
         LibraryStore.UpdateIndex(source, (index) =>
         {
@@ -328,6 +328,7 @@ public static class DownloadHelper
             m.Title = d.Title;
             m.IsScene = d.IsScene;
             m.WorkshopId = d.WorkshopId;
+            if (linkedTo != null) m.LinkedTo = linkedTo;
             m.SourceUrl = sourceUrl;
             m.PageUrl = d.PageUrl;
             m.Resolution = d.Resolution;

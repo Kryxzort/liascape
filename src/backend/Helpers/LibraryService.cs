@@ -947,22 +947,25 @@ public static class LibraryService
     // Read, never written to the index: Steam may update the file under a local/<id> link, and an old index needs nothing
     // new. PERF: cached per file by its write time — every library read (a sidebar close re-reads it) would otherwise
     // parse ~300 files again.
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (DateTime At, string? Age, string[]? Tags)> _projFacts = new();
-    private static (string? Age, string[]? Tags) ProjectFactsOf(string folder)
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (DateTime At, string? Age, string[]? Tags, string? Video)> _projFacts = new();
+    // Video: the file a video's project.json names.
+    private static (string? Age, string[]? Tags, string? Video) ProjectFactsOf(string folder)
     {
         var pj = Path.Combine(folder, "project.json");
         DateTime at;
         try { if (!File.Exists(pj)) return default; at = File.GetLastWriteTimeUtc(pj); } catch { return default; }
-        if (_projFacts.TryGetValue(pj, out var hit) && hit.At == at) return (hit.Age, hit.Tags);
-        (string? Age, string[]? Tags) facts = default;
+        if (_projFacts.TryGetValue(pj, out var hit) && hit.At == at) return (hit.Age, hit.Tags, hit.Video);
+        (string? Age, string[]? Tags, string? Video) facts = default;
         try
         {
             using var doc = JsonDocument.Parse(File.ReadAllText(pj));
             var (age, tags) = WorkshopTags.FromProject(doc.RootElement);
-            facts = (age, tags.Length > 0 ? tags : null);
+            facts = (age, tags.Length > 0 ? tags : null,
+                doc.RootElement.TryGetProperty("type", out var t) && t.ValueKind == JsonValueKind.String && string.Equals(t.GetString(), "video", StringComparison.OrdinalIgnoreCase)
+                && doc.RootElement.TryGetProperty("file", out var f) && f.ValueKind == JsonValueKind.String && f.GetString() is { Length: > 0 } video ? video : null);
         }
         catch { }
-        _projFacts[pj] = (at, facts.Age, facts.Tags);
+        _projFacts[pj] = (at, facts.Age, facts.Tags, facts.Video);
         return facts;
     }
 
@@ -1027,18 +1030,20 @@ public static class LibraryService
 
     // ---------- a Workshop item whose Steam library moved ----------
     // Steam moves Wallpaper Engine, its Workshop items with it, to another of its libraries: a `local/<id>` link then points at
-    // a folder that is gone (or that the move left empty). Such a link follows to the item's folder in another Steam library:
-    // the same Workshop id (a link's name), in a folder that can only be Steam's (WorkshopDownloader.SteamWorkshopRoots), with
-    // all its files there. The item's path stays, so its index entry, the playlists, the session and a preset's base need no
-    // change. Nothing found = nothing touched: a drive that is away, a move not done yet and an item Steam deleted look the
-    // same from here, and the link waits. Never one queued for unsubscribing, whose folders are only what Steam still has to
-    // delete. Under the index lock, which a trash's move holds too (another process's as well): a link trashed or changed
-    // meanwhile stays as it is. → the ids that followed. Guard: scripts/test-library-facts.sh § 12
+    // a folder that is gone (or that the move left empty, or without its video). Such a link follows to the item's folder in
+    // another Steam library: the same Workshop id (a link's name), in a folder that can only be Steam's
+    // (WorkshopDownloader.SteamWorkshopRoots), with all its files there. The item's path stays, so its index entry, the
+    // playlists, the session and a preset's base need no change. Nothing found = nothing touched: a drive that is away, a move
+    // not done yet and an item Steam deleted look the same from here, and the link waits. Never one queued for unsubscribing,
+    // whose folders are only what Steam still has to delete, and never one that isn't Liascape's
+    // (SteamsLink): the user made that one. Under the index lock, which a trash's move holds too (another process's as well): a
+    // link trashed or changed meanwhile stays as it is. → the ids that followed. Guard: scripts/test-library-facts.sh § 12
     public static List<string> FollowMovedLinks(string workshopPath, string? onlyId = null)
     {
         var followed = new List<string>();
-        // one or two stats a link: this runs every minute (Web/FolderWatch.cs)
-        static bool There(string dir) => File.Exists(Path.Combine(dir, "project.json")) || File.Exists(Path.Combine(dir, "scene.pkg"));
+        // a few stats a link: this runs every minute (Web/FolderWatch.cs)
+        static bool There(string dir) => ProjectFactsOf(dir).Video is { } video ? File.Exists(Path.Combine(dir, video))
+            : File.Exists(Path.Combine(dir, "project.json")) || File.Exists(Path.Combine(dir, "scene.pkg"));
         // the new links are made in the trash's staging, then renamed over the old ones: no moment without the item
         var stage = Path.Combine(TrashPath, $"link-{Guid.NewGuid():N}");
         // never throws: an Undo (AppOps.RestoreUndo) still has the playlist to put back after it
@@ -1046,6 +1051,9 @@ public static class LibraryService
         {
             var gone = LinksIn(LibraryStore.SourceDir(LibraryStore.Local))
                 .Where(l => l.Name.All(char.IsAsciiDigit) && (onlyId == null || l.Name == onlyId) && !There(l.FullName)).ToList();
+            if (gone.Count == 0) return followed;
+            var idx = LibraryStore.LoadIndex(LibraryStore.Local);
+            gone.RemoveAll(l => !SteamsLink(l.FullName, idx.GetValueOrDefault(l.Name)?.LinkedTo, workshopPath));
             if (gone.Count == 0) return followed;
             // never a relative Wallpaper Engine folder: it counts from the working directory, a link's target from the link's folder
             var roots = WorkshopDownloader.SteamWorkshopRoots(workshopPath).Where(Path.IsPathFullyQualified).ToList();
@@ -1057,16 +1065,16 @@ public static class LibraryService
                     moves.Add((l.Name, l.FullName, was, now));
             if (moves.Count == 0) return followed;
             Directory.CreateDirectory(stage);
-            LibraryStore.UpdateIndex(LibraryStore.Local, _ =>
+            LibraryStore.UpdateIndex(LibraryStore.Local, idx =>
             {
                 foreach (var (id, link, was, now) in moves)
                 {
-                    if (new FileInfo(link).LinkTarget != was) continue;
+                    if (new FileInfo(link).LinkTarget != was || There(link)) continue; // changed, or its drive is back
                     var next = Path.Combine(stage, id);
                     try { File.CreateSymbolicLink(next, now); }
                     catch (Exception e) { Console.WriteLine($"library: {id}: its Steam library moved, but its link can't be made: {e.Message}"); continue; }
                     // rename(2), as File.Move refuses a link to a folder; it never replaces a folder (the library's own copy)
-                    if (rename(next, link) == 0) { followed.Add(id); Console.WriteLine($"library: {id}: Steam moved it, its link follows: {was} -> {now}"); }
+                    if (rename(next, link) == 0) { followed.Add(id); if (idx.GetValueOrDefault(id) is { } m) m.LinkedTo = now; Console.WriteLine($"library: {id}: Steam moved it, its link follows: {was} -> {now}"); }
                     else Console.WriteLine($"library: {id}: its Steam library moved, but its link can't be replaced: {System.Runtime.InteropServices.Marshal.GetLastPInvokeErrorMessage()}");
                 }
                 return followed.Count > 0; // written though no entry changed: whoever listens for an item that came back hears it (LibraryStore.Saved)
@@ -1081,6 +1089,25 @@ public static class LibraryService
         [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPUTF8Str)] string from,
         [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPUTF8Str)] string to);
 
+    // Is a `local/<id>` link Liascape's, leading into Steam's Workshop folder, there or not? It leads where Liascape linked it
+    // (`made`: its entry's LinkedTo), whatever that folder is called; else, with nothing recorded of it, into the folder the
+    // setting names or a Steam library's own Workshop folder. Any other is the user's, and stays as it is.
+    // Guard: scripts/test-library-facts.sh § 12, scripts/test-trash-view.sh § steam
+    internal static bool SteamsLink(string link, string? made, string workshopPath)
+    {
+        try
+        {
+            if (new FileInfo(link).LinkTarget is not { } to) return false;
+            if (to == made) return true;
+            to = Path.TrimEndingDirectorySeparator(Path.GetFullPath(to, Path.GetDirectoryName(link)!));
+            if (Path.GetFileName(to) != Path.GetFileName(link) || Path.GetDirectoryName(to) is not { } root) return false;
+            return InSteamLibrary(root) || InSteamLibrary(DownloadHelper.RealPath(root))
+                || (Path.IsPathFullyQualified(workshopPath) && Path.TrimEndingDirectorySeparator(Path.GetFullPath(workshopPath)) == root);
+        }
+        catch { return false; }
+        static bool InSteamLibrary(string root) => root.EndsWith($"/steamapps/workshop/content/{SteamCommunity.AppId}", StringComparison.OrdinalIgnoreCase);
+    }
+
     // the links in a folder, those whose target is gone too (which Directory.GetDirectories leaves out)
     private static List<FileSystemInfo> LinksIn(string dir)
     { try { return new DirectoryInfo(dir).GetFileSystemInfos().Where(e => e.LinkTarget != null).ToList(); } catch { return []; } }
@@ -1094,6 +1121,13 @@ public static class LibraryService
         Directory.CreateDirectory(localDir);
         WorkshopDownloader.UnblockSubscribedAgain(SettingsService.Load());
         var adds = new Dictionary<string, LibMeta>(); // applied under the index lock at the end
+        // LinkedTo only for a link made here: one that was there meanwhile is someone else's
+        static string? Linked(string link, string dir)
+        {
+            if (Directory.Exists(link) || File.Exists(link)) return null;
+            File.CreateSymbolicLink(link, dir);
+            return dir;
+        }
         var have = ExistingWorkshopIds();
         var blocked = WorkshopUnsubQueue.SnapshotBlockedSet();
 
@@ -1124,21 +1158,21 @@ public static class LibraryService
             {
                 if (!File.Exists(Path.Combine(dir, file!))) continue;
                 var link = Path.Combine(localDir, id);
-                try { if (!Directory.Exists(link) && !File.Exists(link)) File.CreateSymbolicLink(link, dir); } catch { continue; }
-                adds[id] = new LibMeta { Title = SanitizeName(title) is { Length: > 0 } st ? st : id, WorkshopId = id };
+                string? made; try { made = Linked(link, dir); } catch { continue; }
+                adds[id] = new LibMeta { Title = SanitizeName(title) is { Length: > 0 } st ? st : id, WorkshopId = id, LinkedTo = made };
                 added.Add(Path.Combine(link, file!));
             }
             else if (isScene && allowScenes)
             {
                 var link = Path.Combine(localDir, id);                          // local/<id> → WE dir; the folder IS the scene
-                try { if (!Directory.Exists(link) && !File.Exists(link)) File.CreateSymbolicLink(link, dir); } catch { continue; }
-                adds[id] = new LibMeta { Title = SanitizeName(title) is { Length: > 0 } st2 ? st2 : id, WorkshopId = id, IsScene = true };
+                string? made; try { made = Linked(link, dir); } catch { continue; }
+                adds[id] = new LibMeta { Title = SanitizeName(title) is { Length: > 0 } st2 ? st2 : id, WorkshopId = id, IsScene = true, LinkedTo = made };
                 added.Add(link);
             }
         }
         if (adds.Count > 0)
             // an entry already there (another process's same sync, a link the user removed by hand) keeps what the user set on it
-            LibraryStore.UpdateIndex(LibraryStore.Local, idx => { foreach (var (id, m) in adds) idx.TryAdd(id, m); return true; });
+            LibraryStore.UpdateIndex(LibraryStore.Local, idx => { foreach (var (id, m) in adds) if (!idx.TryAdd(id, m) && m.LinkedTo != null) idx[id].LinkedTo = m.LinkedTo; return true; });
         return added;
     }
 

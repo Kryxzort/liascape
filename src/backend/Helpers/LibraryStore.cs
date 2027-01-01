@@ -18,6 +18,9 @@ public sealed class LibMeta
     public string? Title { get; set; }
     public bool IsScene { get; set; }
     public string? WorkshopId { get; set; }
+    // where the `local/<id>` link Liascape made leads, as written into it: a link that leads anywhere else is the user's own
+    // (LibraryService.SteamsLink). Written with the link, by whoever makes or moves it.
+    public string? LinkedTo { get; set; }
     public int? Volume { get; set; }          // null = use global
     public double? Speed { get; set; }        // null = use global
     // EBU R128 loudness measured once (ffmpeg loudnorm pass 1) → normalizes loudness between videos.

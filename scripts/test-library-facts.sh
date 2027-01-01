@@ -38,7 +38,9 @@
 #     local/<id> link follows its item to the folder of its id there, at the next start, at a sync and live, with or without
 #     filesystem events, its index entry (name, volume, speed, tags, scene picks, crash mark), the playlist bar and a preset's
 #     base as they were; pointing the Wallpaper Engine folder at the new library resets no entry; an item half moved, on a
-#     drive that is away, queued for unsubscribing, gone from every library, or whole where it is keeps its link; an Undo of
+#     drive that is away, queued for unsubscribing, gone from every library, or whole where it is keeps its link; one whose old folder has lost only its
+#     video follows; a link the user made to a folder of their own stays; Liascape's
+#     links into a folder of any name follow when the user moves it and changes the setting; an Undo of
 #     one trashed before the move brings it back whole; an item added again takes its dead link's place; an imported link to the user's own folder never follows; a followed
 #     item opens and is revealed where it is now; four processes at once leave one good link each and nothing in the trash;
 #     nothing in a Steam library is written; a video that is itself a link out of every library doesn't open, and a relative
@@ -500,10 +502,17 @@ cp -a "$A/$BOTH" "$B/$BOTH"
 OWN=920000010; mkdir -p "$T/mine/$OWN"; WE=$B; we_item $OWN video '["Anime"]' 320x180 arrival; cp -a "$B/$OWN/." "$T/mine/$OWN/"
 ln -s "$T/mine/$OWN" "$LIB/imported/mine"
 printf '{"mine":{"title":"mine","workshopId":"%s","sourceUrl":"import:%s","volume":12}}' $OWN "$T/mine/$OWN" > "$LIB/imported/index.json"
+# links the user made in local/, named like Workshop items Steam has too: one to a drive that is away, one to a folder with only a
+# video in it. LEFT: the move leaves its project.json behind in the old library, without the video
+MINE=920000016 MINE2=920000017 LEFT=920000018
+for i in $MINE $MINE2; do we_item $i video '["Anime"]' 320x180; done
+mkdir -p "$T/mine/$MINE2"; vid "$T/mine/$MINE2/$MINE2.mp4" 320x180
+for i in $MINE $MINE2; do ln -sfn "$T/mine/$i" "$LIB/local/$i"; done
+WE=$A; we_item $LEFT video '["Anime"]' 320x180
 PICK=$SF/ddddddddddd1; pick ddddddddddd1
 jq -n --arg pick "$PICK/p.png" --arg s $S --arg v $V '
   def e(t): {title: t, tags: ["Video", "Everyone", "1920 x 1080", "Anime"], trailerCheckedAt: 4102444800};
-  reduce ("920000003", "920000004", "920000005", "920000006", "920000007", "920000008", "920000011", "920000012", "920000013") as $k ({}; .[$k] = e("named-" + $k) + {workshopId: $k, volume: 33})
+  reduce ("920000003", "920000004", "920000005", "920000006", "920000007", "920000008", "920000011", "920000012", "920000013", "920000016", "920000017", "920000018") as $k ({}; .[$k] = e("named-" + $k) + {workshopId: $k, volume: 33})
   | .[$v] = e("My name") + {workshopId: $v, volume: 40, speed: 1.25, whitelist: true, addedAt: 1700000000}
   | .[$s] = e("My scene") + {workshopId: $s, isScene: true, crashed: true, sceneProps: {tex: $pick}}
   | .["920000008"].isScene = true' > "$LIB/local/index.json"
@@ -528,7 +537,8 @@ check "before the move: every item listed, its base found" "$(listed $V)$(listed
 stopbe
 
 # the move, with the app closed: three items whole in the new library, one half there, one gone from Steam, C's drive away
-moved "$A" "$B" $V $S $P $BLOCKED $LINKED
+moved "$A" "$B" $V $S $P $BLOCKED $LINKED $LEFT
+mkdir "$A/$LEFT"; cp "$B/$LEFT/project.json" "$A/$LEFT/"
 mkdir -p "$B/$HALF"; mv "$A/$HALF/project.json" "$B/$HALF/"; : > "$B/$HALF/v.mp4"; mv "$A/$HALF/v.mp4" "$T/half.mp4"
 mv "$A/$GONE" "$T/gone"; mv "$T/steam-c" "$T/steam-c.away"
 SUM=$(steams)
@@ -542,6 +552,8 @@ check "…the scene's picked file too" "$([ -f "$PICK/p.png" ] && echo kept || e
 check "…and the playlist" "$(bar)" "$BAR"
 check "half moved, gone from Steam, on a drive that is away, queued for unsubscribing: each link as it was" "$(to $HALF) $(to $GONE) $(to $AWAY) $(to $BLOCKED)" "a:$HALF a:$GONE c:$AWAY a:$BLOCKED"
 check "in both libraries: the link stays where the item is whole" "$(to $BOTH)" "a:$BOTH"
+check "the old folder left behind without its video: the link follows to the whole one" "$(to $LEFT) $(listed $LEFT)" "b:$LEFT [\"named-$LEFT\"]"
+check "a link the user made to a folder of their own, away or there: left alone" "$(to $MINE) $(to $MINE2)" "$T/mine/$MINE $T/mine/$MINE2"
 check "an imported link to the user's own folder is left alone" "$(readlink "$LIB/imported/mine")" "$T/mine/$OWN"
 check "nothing in a Steam library was written" "$(steams)" "$SUM"
 # opened and shown in the file manager where it is now, the Wallpaper Engine folder still naming the old library
@@ -575,8 +587,10 @@ sleep 1
 moved "$B" "$A" $V $S
 within 10 follows $V a:$V; within 10 follows $S a:$S
 check "moved while the app runs: followed live" "$(to $V) $(to $S) $(listed $V)" "a:$V a:$S [\"My name\"]"
-api -X POST "$U/library/trash" -d "$(jq -nc --argjson i "$(item $V)" '{items: [$i]}')" >/dev/null || bad "POST /library/trash"
+api -X POST "$U/workshop/delete-from-source" -d "$(jq -nc --argjson i "$(item $V)" '{items: [$i]}')" >/dev/null || bad "POST /workshop/delete-from-source"
 moved "$A" "$B" $V
+api -X POST "$U/library/sync" -d '{}' >/dev/null || bad "POST /library/sync"
+check "deleted with its subscription, then moved into the Wallpaper Engine folder: a sync doesn't bring it back" "$(listed $V) $([ -L "$LIB/local/$V" ] && echo linked)" "[] "
 api -X POST "$U/library/undo" >/dev/null || bad "POST /library/undo"
 check "trashed, moved, undone: back whole" "$(to $V) $(listed $V)" "b:$V [\"My name\"]"
 check "…every entry as it was" "$(kept)" "$KEPT"
@@ -659,6 +673,34 @@ check "a relative Wallpaper Engine folder that holds the item: its link isn't po
 cp -a "$D/$REL" "$B/$REL"; sync12
 within 10 follows $REL b:$REL
 check "…it follows to the real library once it's there" "$(to $REL) $(listed $REL)" "b:$REL [\"named-$REL\"]"
+stopbe
+
+# a Wallpaper Engine folder of any name, moved by the user, who then changes the setting. AUTO: its link made by a sync, DOWN: by a
+# download; SWAPPED: a sync's link the user replaced with one to their own folder; BACKUP: theirs, into a folder named 431960
+AUTO=920000021 DOWN=920000022 SWAPPED=920000023 BACKUP=920000024
+W1=$T/disk-a/wallpapers W2=$T/disk-b/wallpapers W3=$T/disk-c/wallpapers; mkdir -p "$W1" "$T/disk-b" "$T/disk-c"
+WE=$W1; for i in $AUTO $SWAPPED $BACKUP; do we_item $i video '["Anime"]' 320x180 arrival; done
+ln -s "$T/backup/431960/$BACKUP" "$LIB/local/$BACKUP"
+wefolder "$W1"
+start run12h
+sync12; within 10 test -L "$LIB/local/$AUTO"
+we_item $DOWN video '["Anime"]' 320x180 arrival
+api -X POST "$U/download" -d "$(jq -nc --argjson s "${SRC:-null}" --arg id $DOWN --arg p "$W1/$DOWN/v.mp4" '{source: $s, apply: false, result: {title: "down", thumbnailUrl: "", pageUrl: $p, workshopId: $id, isScene: false}}')" >/dev/null || bad "POST /download"
+check "(a folder of any name: a sync and a download link into it)" "$(readlink "$LIB/local/$AUTO" "$LIB/local/$DOWN" "$LIB/local/$SWAPPED" | tr '\n' ' ')" "$W1/$AUTO $W1/$DOWN $W1/$SWAPPED "
+stopbe
+ln -sfn "$T/mine/$SWAPPED" "$LIB/local/$SWAPPED"
+jq --arg a $AUTO '.[$a].volume = 44' "$LIB/local/index.json" > "$T/i.json" && mv "$T/i.json" "$LIB/local/index.json"
+mv "$W1" "$W2"; wefolder "$W2"
+start run12i
+sync12
+check "that folder moved and the setting changed: the links follow" "$(readlink "$LIB/local/$AUTO" "$LIB/local/$DOWN" | tr '\n' ' ')$(listed $AUTO | jq length) $(jq -c --arg a $AUTO '.[$a].volume' "$LIB/local/index.json")" "$W2/$AUTO $W2/$DOWN 1 44"
+check "…a link the user put in the place of Liascape's stays" "$(readlink "$LIB/local/$SWAPPED")" "$T/mine/$SWAPPED"
+check "…as does one into their own folder named 431960" "$(readlink "$LIB/local/$BACKUP")" "$T/backup/431960/$BACKUP"
+stopbe
+mv "$W2" "$W3"; wefolder "$W3"
+start run12j
+sync12
+check "…moved a second time: they follow again" "$(readlink "$LIB/local/$AUTO" "$LIB/local/$DOWN" | tr '\n' ' ')" "$W3/$AUTO $W3/$DOWN "
 stopbe
 
 echo "== 13. The library's own copies stay"

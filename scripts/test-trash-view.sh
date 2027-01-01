@@ -51,7 +51,8 @@
 #            index that can't be written and a kill at each step (one swap, or three moves) lose neither; the other Workshop folder
 #  unread:   a trash that can't be read is a 500, never an empty list
 #  steam:    a link into Steam's folder whose item Steam has removed: listed with what a restore means, back as the link (`waits`);
-#            one whose unsubscribe still waits: taken back; Wallpaper Engine moved to another Steam library: the link follows
+#            one whose unsubscribe still waits: taken back; Wallpaper Engine moved to another Steam library: the link follows; a link
+#            the user made to a folder of their own never does
 #  nothing here ever deletes a wallpaper: at the end every one that wasn't restored is still in the trash
 # Runs in its own network namespace (`unshare -rnm` + `scripts/test-netns.sh`), a temp HOME + XDG dirs, private backends whose
 # player is an `exit 1` stub. It deletes and restores wallpapers, so it stops at once unless the library it would use is inside its
@@ -100,7 +101,7 @@ export HOME=$H XDG_CONFIG_HOME=$H/.config XDG_CACHE_HOME=$H/.cache XDG_DATA_HOME
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$T/no-bus LIASCAPE_SECRETS=file DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 LIASCAPE_TEST_NO_NETWORK=1
 mkdir -p "$T/bin"; printf '#!/bin/sh\nexit 1\n' > "$T/bin/liascape-player"; chmod +x "$T/bin/liascape-player"
 export LIASCAPE_PLAYER_BIN=$T/bin/liascape-player
-D=$XDG_DATA_HOME/liascape; LIB=$D/library; TR=$LIB/.trash; WE=$T/steam/431960
+D=$XDG_DATA_HOME/liascape; LIB=$D/library; TR=$LIB/.trash; WE=$T/steam/steamapps/workshop/content/431960
 
 # the library this run uses, resolved, must be in its own scratch folder, and that folder one lp_tmp_make made
 private() {
@@ -834,7 +835,7 @@ restore Steams >/dev/null
 check "back as the link it was, waiting for Steam" "$(jq -c '[.restored[0].title, .restored[0].waits]' "$T/body") $(readlink "$LIB/local/222000333") $(entry local 222000333 | jq .volume)" "[\"Steams\",true] $WE/222000333 21"
 
 # Wallpaper Engine in another Steam library since, the old folder still there
-WE2=$T/steam2/431960; mkdir -p "$WE2" "$WE/222000444"; cp "$LIB"/workshop/111000111/* "$WE/222000444/"; ln -s "$WE/222000444" "$LIB/local/222000444"
+WE2=$T/steam2/steamapps/workshop/content/431960; mkdir -p "$WE2" "$WE/222000444"; cp "$LIB"/workshop/111000111/* "$WE/222000444/"; ln -s "$WE/222000444" "$LIB/local/222000444"
 index local '."222000444" = {title: "Moved", workshopId: "222000444", isScene: true, volume: 22}'
 moved() { stopbe; jq --arg w "$1" '.WorkshopFolder = $w' "$XDG_CONFIG_HOME/liascape/settings.json" > "$T/set" && cp "$T/set" "$XDG_CONFIG_HOME/liascape/settings.json"; startbe; }
 delete Moved; mv "$WE/222000444" "$WE2/"; moved "$WE2"
@@ -845,6 +846,24 @@ rm "$LIB/local/222000444"; ln -s "$WE/222000444" "$LIB/local/222000444"; mkdir "
 delete Moved; rm -rf "$WE/222000444" "$WE2/222000444"; stopbe; startbe
 restore Moved >/dev/null
 check "Steam has removed it: the link leads to where Steam downloads it now" "$(jq -c '.restored[0].waits' "$T/body") $(readlink "$LIB/local/222000444")" "true $WE2/222000444"
+# a link the user made to a folder of their own, gone since, named like an item Steam has
+mkdir -p "$T/mine/222000555" "$WE2/222000555"; cp "$LIB"/workshop/111000111/* "$T/mine/222000555/"; ln -s "$T/mine/222000555" "$LIB/local/222000555"
+index local '."222000555" = {title: "Mine", workshopId: "222000555", isScene: true, volume: 23}'
+delete Mine; rm -rf "$T/mine/222000555"; cp "$LIB"/workshop/111000111/* "$WE2/222000555/"; stopbe; startbe
+check "a link to the user's own folder, gone since: nothing said of Steam" "$(row Mine | jq -c .note)" '"The files it links to can'"'"'t be found now."'
+restore Mine >/dev/null
+check "…restored, it leads where the user pointed it" "$(jq -c '.restored[0].waits' "$T/body") $(readlink "$LIB/local/222000555")" "false $T/mine/222000555"
+# the Wallpaper Engine folder has any name, and the user moved it and changed the setting while the wallpaper was in the trash
+W1=$T/disk-a/wallpapers W2=$T/disk-b/wallpapers; mkdir -p "$W1/222000666" "$T/disk-b"; cp "$LIB"/workshop/111000111/* "$W1/222000666/"
+moved "$W1"; post /library/sync '{}' >/dev/null
+check "(a sync links it)" "$(readlink "$LIB/local/222000666")" "$W1/222000666"
+index local '."222000666".title = "Custom"'
+delete Custom; mv "$W1" "$W2"; moved "$W2"
+check "its folder moved and the setting changed: nothing to say" "$(row Custom | jq -c '[.blocked, .note]')" "[null,null]"
+restore Custom >/dev/null
+check "…restored, it leads to the folder of today" "$(jq -c '.restored[0].waits' "$T/body") $(readlink "$LIB/local/222000666")" "false $W2/222000666"
+mv "$W2" "$W1"; moved "$W1"; post /library/sync '{}' >/dev/null
+check "…and follows when that moves too" "$(readlink "$LIB/local/222000666")" "$W1/222000666"
 
 echo "== nothing deleted"
 check "every wallpaper that wasn't restored is still in the trash" "$(titles | jq -c sort)" "$(jq -cn --arg m "${MT:-}" '["Scene One Again", "Scene Two", $m] | sort')"
