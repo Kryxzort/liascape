@@ -74,4 +74,7 @@ namespace Liascape.Models;
     // the stamp of its picture and media files (LibraryService.FilesVersionOf): its media URLs carry it, so a file rewritten in
     // place loads again
     public string? FilesVersion { get; init; }
+    // the stamp of its scene properties' own values, each screen's too (LibraryService.ScenePropsVersionOf); null = none: a
+    // new one tells an open sidebar to read them again
+    public string? ScenePropsVersion { get; init; }
 }

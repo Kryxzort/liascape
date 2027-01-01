@@ -161,7 +161,11 @@ export default function App() {
     else if (e.type === "library-synced") { s.loadLibrary(); s.bumpWsState(); }
     // API: the hidden cards changed (a Hide, an Unhide, an Undo; here or in another window): the grids follow
     else if (e.type === "hidden-changed") useStore.getState().setHidden(e.payload);
-    else if (e.type === "library-item-changed") { const { path, ...changed } = e.payload; s.itemChangedByBackend(path, changed); }
+    else if (e.type === "library-item-changed") {
+      const { path, client, ...changed } = e.payload;
+      // this page's own save: its values are here already, and may have moved on; the stamp is news. Guard: probe-sidebar lib:otherPage
+      s.itemChangedByBackend(path, client === CLIENT_ID ? { scenePropsVersion: changed.scenePropsVersion } : changed);
+    }
     // the library's background operations (the clip sweep, Steam's tags, frame sizes): the top bar's progress line
     else if (e.type === "library-ops") s.setLibraryOps(e.payload.ops);
     // the imports that didn't end in the library: the error modal names them on any tab (components/ErrorModal.tsx)

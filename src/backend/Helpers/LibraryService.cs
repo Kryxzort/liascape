@@ -902,6 +902,7 @@ public static class LibraryService
             // sidebar to read its properties again. Guard: probe-sidebar lib:sceneFile:updated
             // So does a scene's project.json, which holds its properties. Guard: probe-sidebar lib:propsUpdated
             FilesVersion = FilesVersionOf(new[] { thumbPath, animPath, media }.Concat(isScene || m.IsScene || preset != null ? [Path.Combine(folder, "project.json")] : []).Concat(preset != null ? SafeFiles(Path.Combine(folder, "files"), "*").Order(StringComparer.Ordinal) : []).ToArray()),
+            ScenePropsVersion = ScenePropsVersionOf(m),
             SourceId = m.SourceUrl ?? m.WorkshopId ?? workshopId,
             IsScene = isScene || m.IsScene,
             WorkshopId = m.WorkshopId ?? workshopId,
@@ -988,7 +989,19 @@ public static class LibraryService
             try { var fi = new FileInfo(f); sb.Append(fi.Exists ? $"{fi.LastWriteTimeUtc.Ticks}.{fi.Length}" : "x"); } catch { sb.Append('x'); }
             sb.Append('|');
         }
-        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(sb.ToString())))[..10].ToLowerInvariant();
+        return Stamp(sb.ToString());
+    }
+
+    private static string Stamp(string of) =>
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(of)))[..10].ToLowerInvariant();
+
+    // LibraryItem.ScenePropsVersion. Guard: scripts/test-item-actions.sh § files changed
+    public static string? ScenePropsVersionOf(LibMeta? m)
+    {
+        var own = new SortedDictionary<string, Dictionary<string, JsonElement>>(StringComparer.Ordinal);
+        if (m?.SceneProps is { Count: > 0 } all) own[""] = all;
+        foreach (var (place, v) in m?.Screens ?? []) if (v.SceneProps is { Count: > 0 } here) own[place] = here;
+        return own.Count == 0 ? null : Stamp(JsonSerializer.Serialize(own));
     }
 
     // thumbnail in an item folder: <key>.jpg (web/imported) or preview.* (workshop/local Steam folder)

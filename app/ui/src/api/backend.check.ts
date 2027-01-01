@@ -51,7 +51,7 @@ interface Events {
   "subscribe-progress": B.EventsSubscribeProgress;
   "library-synced": B.EventsLibrarySynced;
   "hidden-changed": B.HiddenItemsState;
-  "library-item-changed": { path: string } & B.LibraryItem;
+  "library-item-changed": { path: string; client?: string } & B.LibraryItem;
   "scene-loudness-progress": B.EventsSceneLoudnessProgress;
   "library-ops": B.LibraryOpsOpsAnswer;
   "import-failures": B.ImportFailuresAnswer;

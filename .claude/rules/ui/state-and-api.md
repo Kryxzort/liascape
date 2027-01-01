@@ -25,7 +25,8 @@ and § Settings & state.
 
 ## The store mirrors backend-owned state
 - Every settings save posts the WHOLE `settings`; merge backend-made changes (WS `settings-changed` → `mergeSettings`) and post `get().settings` at fire time, not a snapshot.
-- `library-item-changed` carries only changed fields: spread them into the item (`itemChangedByBackend`), never default the missing ones.
+- `library-item-changed` carries only changed fields: spread them into the item (`itemChangedByBackend`), never default the missing ones. With this page's id as `client` it is the
+  page's own save: it takes `scenePropsVersion` alone, its values may have moved on. Guard: probe-sidebar `lib:otherPage`.
 - A change of a library item the page makes goes in with `patchLibraryItem` (`unsaved` while its save still waits) and its save
   through `saveItem`: a library read asked before the save answered never puts the old value back
   (`app/ui/src/store/itemEdits.ts`). Guard: `app/ui/lint/item-edits.mjs` (in `npm run lint`), probe-sidebar `lib:volume:close`.

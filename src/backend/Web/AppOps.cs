@@ -244,7 +244,7 @@ public static class AppOps
     [ApiShape] public sealed record ScenePropsAnswer(string path, List<SceneProperties.PropRow> props);
 
     // POST /library/scene-props: save (field-level, the index lock), then live. Returns an error or null.
-    public static string? SetSceneProp(ServerHost.ScenePropReq r)
+    public static string? SetSceneProp(ServerHost.ScenePropReq r, string? client = null)
     {
         if (!IsSceneItem(r.Path)) return "not a scene item folder";
         string? Save() =>
@@ -267,6 +267,7 @@ public static class AppOps
         else err = Save();
         if (err == null)
         {
+            BroadcastValues(r.Path, client);
             // re-planned (its loudness configuration), then live
             PlayerHelper.ApplyScenePropsLive(r.Path, place: r.Place);
             SceneFiles.Release(taken);
@@ -338,11 +339,12 @@ public static class AppOps
         BroadcastValues(path);
     }
 
-    private static void BroadcastValues(string path)
+    // the item's own values, for every page but the one (`client`) whose save changed them
+    public static void BroadcastValues(string path, string? client = null)
     {
         var m = LibraryStore.GetMeta(path);
-        EventBus.ItemChanged(path, (nameof(LibraryItem.VolumeOverride), m?.Volume), (nameof(LibraryItem.SpeedOverride), m?.Speed),
-            (nameof(LibraryItem.Screens), LibraryService.OnScreens(m)));
+        EventBus.ItemChangedBy(client, path, (nameof(LibraryItem.VolumeOverride), m?.Volume), (nameof(LibraryItem.SpeedOverride), m?.Speed),
+            (nameof(LibraryItem.Screens), LibraryService.OnScreens(m)), (nameof(LibraryItem.ScenePropsVersion), LibraryService.ScenePropsVersionOf(m)));
     }
 
     // the scene properties an Undo may bring back: the pictures they name stay (SceneFiles.Release)

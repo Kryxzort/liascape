@@ -38,9 +38,13 @@ public static class EventBus
 
     // WS `library-item-changed` {path, …}: only the fields that changed, each named by LibraryItem's own (`nameof`), a null one
     // sent as null: a page lays them over its copy, so a field that didn't change must never be there.
-    public static void ItemChanged(string path, params (string Field, object? Value)[] fields)
+    public static void ItemChanged(string path, params (string Field, object? Value)[] fields) => ItemChangedBy(null, path, fields);
+
+    // `client`: the page whose own save it was (X-Liascape-Client), which leaves it out: it may have moved on since
+    public static void ItemChangedBy(string? client, string path, params (string Field, object? Value)[] fields)
     {
         var payload = new Dictionary<string, object?> { ["path"] = path };
+        if (client != null) payload["client"] = client;
         foreach (var (field, value) in fields) payload[Wire(field)] = value;
         Broadcast("library-item-changed", payload);
     }

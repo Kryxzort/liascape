@@ -323,6 +323,8 @@ export interface LibraryItem {
   // API: the stamp of its picture and media files (LibraryService.FilesVersionOf): its media URLs carry it (`fv`), so a file
   // rewritten in place shows its new picture; a library-item-changed brings the new one
   filesVersion?: string | null;
+  // API: the stamp of its scene properties' own values (LibraryService.ScenePropsVersionOf), null without any
+  scenePropsVersion?: string | null;
 }
 // a long background operation of the library (Web/LibraryOps.cs): `clips` = the preview clips' queue: following "Video
 // preview quality" (phase low | mid | high) or the cards' own first clips (make), `facts` = Steam's tags (steam), trailer

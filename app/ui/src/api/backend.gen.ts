@@ -459,6 +459,7 @@ export interface LibraryItem {
   presetReason?: string | null;
   downloadIncomplete?: boolean;
   filesVersion?: string | null;
+  scenePropsVersion?: string | null;
 }
 export interface LibraryOpsOpAnswer {
   id?: string;

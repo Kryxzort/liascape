@@ -752,17 +752,17 @@ public static class ServerHost
         app.MapPost("/library/clear", () => { AppOps.ClearLibrary(); return Results.Ok(); });
         // save the override (drops to global when == global) THEN apply it live to the playing wallpaper
         // 409: the item's library index can't be read or written, nothing saved (LibraryStore.SetMeta). Guard: scripts/test-library-facts.sh § 10
-        static IResult ApplyOverride(string path) { PlayerHelper.ApplyOverrideLive(path); return Results.Ok(); }
+        static IResult ApplyOverride(string path, HttpRequest req) { PlayerHelper.ApplyOverrideLive(path); AppOps.BroadcastValues(path, ClientOf(req)); return Results.Ok(); }
         static IResult IndexUnreadable(string path) => Results.Json(new { error =
             $"Not saved: the library's index file for this item ({LibraryStore.Locate(path)?.Source}/index.json) can't be read or written" }, statusCode: 409);
         // `place` ("all", the screens following All, or a screen's id): what it has there alone, on a wallpaper set per screen;
         // 409 on one that isn't, 404 no such screen. Absent = on every screen, whichever it is.
         static IResult? NotThere(string path, string? place) => LibraryService.PlaceRefusal(path, place) is not { } why ? null
             : Results.Json(new { error = why }, statusCode: why == ScreenOps.NoSuchScreen ? 404 : 409);
-        app.MapPost("/library/volume", (OverrideReq r) => NotThere(r.Path, r.Place) ?? (LibraryService.SaveVolumeOverride(r.Path, r.IntValue, r.Place)
-            ? ApplyOverride(r.Path) : IndexUnreadable(r.Path)));
-        app.MapPost("/library/speed", (OverrideReq r) => NotThere(r.Path, r.Place) ?? (LibraryService.SaveSpeedOverride(r.Path, r.DoubleValue, r.Place)
-            ? ApplyOverride(r.Path) : IndexUnreadable(r.Path)));
+        app.MapPost("/library/volume", (OverrideReq r, HttpRequest req) => NotThere(r.Path, r.Place) ?? (LibraryService.SaveVolumeOverride(r.Path, r.IntValue, r.Place)
+            ? ApplyOverride(r.Path, req) : IndexUnreadable(r.Path)));
+        app.MapPost("/library/speed", (OverrideReq r, HttpRequest req) => NotThere(r.Path, r.Place) ?? (LibraryService.SaveSpeedOverride(r.Path, r.DoubleValue, r.Place)
+            ? ApplyOverride(r.Path, req) : IndexUnreadable(r.Path)));
         // the sidebar's "Same everywhere" / "Set per screen" (AppOps.SetPerScreen)
         app.MapPost("/library/per-screen", (PerScreenReq r) => AppOps.SetPerScreen(r.Path, r.On) is { } now ? Results.Json(now) : IndexUnreadable(r.Path));
         // Live PREVIEW during a slider drag: the volume|speed NOW — no persist. Cheap vs hammering /library/volume per
@@ -801,7 +801,7 @@ public static class ServerHost
         // a scene's user properties (project.json general.properties): the editor's list, a set / reset (saved per
         // item in its index, then live on its source(s) under liascape-player), and the drag twin (live, nothing saved)
         app.MapGet("/library/scene-props", (string path, string? place) => NotThere(path, place) ?? Results.Json(AppOps.SceneProps(path, place)));
-        app.MapPost("/library/scene-props", (ScenePropReq r) => NotThere(r.Path, r.Place) ?? (AppOps.SetSceneProp(r) is string err
+        app.MapPost("/library/scene-props", (ScenePropReq r, HttpRequest req) => NotThere(r.Path, r.Place) ?? (AppOps.SetSceneProp(r, ClientOf(req)) is string err
             ? Results.BadRequest(new { error = err }) : Results.Json(AppOps.SceneProps(r.Path, r.Place))));
         app.MapPost("/library/scene-props/preview", (ScenePropReq r) => AppOps.PreviewSceneProp(r) is string err
             ? Results.BadRequest(new { error = err }) : Results.Ok());

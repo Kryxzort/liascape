@@ -294,10 +294,8 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        on its default page, preset1). The one fault found, 2904908532's track-name text script failing on its
        `import`, is fixed (fork patch 0158). Once the owner names the scene and the fault, reproduce it in a private
        player and fix it.
-69. [ ] Smaller faults of scene options and a wallpaper's own settings, read in the code, not reproduced:
-       - a clicked scene option waits for the scene's loudness estimate, seconds for a sound never measured
-         (`LiascapePlayerMedia.ApplySceneProps`; one pass on purpose, so no sound plays at the old level: decide);
-       - a changed volume, speed or option doesn't reach a second open page.
+69. [ ] A clicked scene option waits for the scene's loudness estimate, seconds for a sound never measured
+       (`LiascapePlayerMedia.ApplySceneProps`; one pass on purpose, so no sound plays at the old level: decide).
 70. [ ] A drive mounted on a sub-folder of a watched folder: while it is away its links leave the library, and when it is
        back they come in as new wallpapers, without their volume, speed, other settings of their own and place on the
        playlist (the user's files are never touched). Only the watched folder itself missing or empty is taken for an

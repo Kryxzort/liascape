@@ -693,6 +693,14 @@ printf '{"type":"scene","file":"scene.json","title":"whole scene","general":{"pr
 WV2=$WV1; for _ in $(seq 1 50); do WV2=$(evt "$WS" | jq -r '.filesVersion // empty'); [ "$WV2" != "$WV1" ] && break; sleep 0.1; done
 check "a scene's options alone rewritten: a new files version, every page told" \
   "$([ -n "$WV2" ] && [ "$WV2" != "$WV1" ] && echo new) $([ "$WV2" = "$(item "whole scene" | jq -r .filesVersion)" ] && echo same)" "new same"
+# a value one page saves: every page told, with the page that saved it, which leaves its own word out
+saved_by() { api -H "X-Liascape-Client: page-a" -X POST "$U/library/$1" -d "$(jq -nc --arg p "$WS" --argjson v "$2" '{path: $p} + $v')" > /dev/null; sleep 0.3; evt "$WS" | jq -c "[$3]"; }
+check "a volume saved: told, with its page" "$(saved_by volume '{"intValue":37}' '.volumeOverride, .client')" '[37,"page-a"]'
+check "…a speed" "$(saved_by speed '{"doubleValue":1.5}' '.speedOverride, .client')" '[1.5,"page-a"]'
+PV0=$(item "whole scene" | jq -r .scenePropsVersion)
+PV1=$(saved_by scene-props '{"name":"spin","value":7}' '.scenePropsVersion, .client')
+check "…an option: a new options version, /library's" "$([ "$PV1" != "[\"$PV0\",\"page-a\"]" ] && echo new) $PV1" "new [\"$(item "whole scene" | jq -r .scenePropsVersion)\",\"page-a\"]"
+check "…its reset: none" "$(saved_by scene-props '{"name":"spin","reset":true}' '.scenePropsVersion, .client')" '[null,"page-a"]'
 
 echo "== moved out: a wallpaper's folder leaves workshop/, and the next change there still shows at once (not at the 60 s look)"
 check "the backend runs on a .NET whose folder watcher goes on (10.0.15 or newer)" "$(v=$(grep -o 'listening on .*, \.NET [0-9.]*' "$LOG" | tail -1 | sed 's/.* //'); [ -n "$v" ] && printf '%s\n' 10.0.15 "$v" | sort -V -C && echo yes) $(grep -c 'its folder watcher can go silent' "$LOG")" "yes 0"

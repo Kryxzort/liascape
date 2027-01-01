@@ -108,6 +108,7 @@
 //   lib:propsTwice       a checkbox clicked twice: the first click's answer never shows while the second's save is out
 //   lib:propsClose       the sidebar closed on a change, its save still out: opened again it shows the new value from its first frame
 //   lib:propsUpdated     a scene's options changed on disk while its sidebar, then its preset's, is open: the new row comes
+//   lib:otherPage        a volume, a speed and an option another page saved show in the open sidebar; its own save's word doesn't
 //   lib:propsColor       s1's colour picker keeps the colour being dragged while its save is under way (never white)
 //   lib:propsHead        once a property is changed ("Reset all" shows) at the usual sidebar width (1400 px window, ~364 px), the
 //                        head keeps "Scene properties" and its count each on one line, in the box, the button an icon with its
@@ -2528,6 +2529,42 @@ app.whenReady().then(async () => {
         await page(`window.__held[4](true); await m.sleep(300);`);
         await shows("a click refused while closed", await reopen(), back);
       } finally { await post("/library/scene-props", { path: SC[0], reset: true }).catch(() => {}); await loadUi(); }
+      return v;
+    });
+
+    // lib:otherPage — a volume, a speed and an option of s1 saved by another page (a request without this page's id) show in
+    // its open sidebar; the word of this page's own save never moves its slider back
+    await cell("lib:otherPage", async () => {
+      const v = [], J = JSON.stringify, p = SC[0];
+      try {
+        await post("/library/scene-props", { path: p, reset: true }); await post("/library/volume", { path: p, intValue: null }); await post("/library/speed", { path: p, doubleValue: null });
+        await page(`localStorage.removeItem("${FOLD_KEY}");`); await loadUi();
+        await page(`await m.closeAll(); await m.openSide("s1");`); await waitProps("s1"); await sleep(500);
+        const VOL = `m.sideRow("volume")?.querySelector("input[type=range]")`;
+        const now = () => page(`return { volume: +(${VOL}?.value ?? NaN), speed: +(m.sideRow("speed")?.querySelector("input[type=range]")?.value ?? NaN), bars: +(${BARS}?.value ?? NaN) };`);
+        const was = await now(), want = { volume: 33, speed: 1.5, bars: was.bars + 1 };
+        if (J(was) === J(want) || Object.values(was).some(Number.isNaN)) return [`at first ${J(was)}: proved nothing`];
+        await post("/library/volume", { path: p, intValue: want.volume }); await post("/library/speed", { path: p, doubleValue: want.speed });
+        await post("/library/scene-props", { path: p, name: "bars", value: want.bars });
+        let got; for (let i = 0; i < 30; i++) { got = await now(); if (J(got) === J(want)) break; await sleep(100); }
+        if (J(got) !== J(want)) v.push(`another page saved ${J(want)}, this one shows ${J(got)}`);
+        // an option this page sets, then another resets
+        await page(`m.setValue(${BARS}, ${was.bars + 2}); await m.sleep(900);`);
+        if (await savedProp("bars") !== was.bars + 2) return [...v, "this page's own bars never saved: proved nothing"];
+        await post("/library/scene-props", { path: p, reset: true });
+        for (let i = 0; i < 30 && (await now()).bars !== was.bars; i++) await sleep(100);
+        if ((await now()).bars !== was.bars) v.push(`another page reset the options, the bars show ${(await now()).bars}, want ${was.bars}`);
+        // its own id, from a save of its own
+        await page(`const f = window.fetch; window.__raw = f; window.fetch = (u, o) => { if (String(u).endsWith("/library/volume")) window.__hdr = o.headers; return f(u, o); };
+          m.setValue(${VOL}, 50); await m.sleep(900);`);
+        if (!(await page(`return !!window.__hdr?.["X-Liascape-Client"];`))) return [...v, "no save with the page's id went out: proved nothing"];
+        await page(`await window.__raw("/library/volume", { method: "POST", headers: window.__hdr, body: JSON.stringify({ path: ${J(p)}, intValue: 20 }) }); await m.sleep(600);`);
+        if ((await libItem(p))?.volumeOverride !== 20) return [...v, "the page's own save never landed: proved nothing"];
+        if ((await now()).volume !== 50) v.push(`the word of its own save moved the slider from 50 to ${(await now()).volume}`);
+      } finally {
+        await post("/library/scene-props", { path: p, reset: true }).catch(() => {}); await post("/library/volume", { path: p, intValue: null }); await post("/library/speed", { path: p, doubleValue: null });
+        await loadUi();
+      }
       return v;
     });
 
