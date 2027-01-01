@@ -148,7 +148,12 @@ else bad "the line: $(head -c 300 "$T/ops1")"; fi
 waitlog 'library-ops: clips ended' 1 5 && ok "the line went once done" || bad "the line never ended"
 
 echo "== 3. a restart: nothing made again, x not tried again"
-stopbe; start run2; seen a
+stopbe
+# from here to case 7 the backend's ffmpeg writes its own niceness down and goes on as the real one: a short gif clip is over
+# before a poll of ps sees it. $T/niced = one number per call on a file of this test
+mkdir -p "$T/say"; printf '#!/usr/bin/env bash\ncase "$*" in *"%s"*) nice >> "%s/niced" ;; esac\nexec -a ffmpeg "%s" "$@"\n' "$T" "$T" "$(command -v ffmpeg)" > "$T/say/ffmpeg"; chmod +x "$T/say/ffmpeg"
+NOSAY=$PATH; export PATH=$T/say:$PATH
+start run2; seen a
 sleep 6
 check "nothing made" "$(grep -c 'previews: made' "$LOG")" 0
 check "nothing planned" "$(grep -c 'previews: .* item(s) to make' "$LOG")" 0
@@ -168,7 +173,7 @@ check "8 trimmed gifs" "$(ls "$PC" | grep -c '_trim\.gif$')" 8
 check "nothing missing" "$(missing $ITEMS)" "$NONE"
 
 echo "== 6. \"Not hovered\" reaches the video: every clip, niced; a hold stops it mid-way"
-( for _ in $(seq 1 1200); do ps -eo ni=,args= | grep "[f]fmpeg .*$T" | awk '{print $1}'; sleep 0.05; done > "$T/nice" ) & NP=$!
+: > "$T/niced"
 opswatch ops6
 settings '{"previewNotHovered":["video","gif","image"]}'
 waitlog 'ahead of its card' 2 60 || bad "no clips made"
@@ -183,10 +188,10 @@ if [ "$n" -lt 9 ]; then ok "held before the end ($n of 9)"; else bad "the queue 
 check "the status names it" "$(api "$U/previews/status" | jq -r .held)" game
 rm -f "$T/hold"
 for _ in $(seq 1 600); do [ "$(missing $ITEMS)" = "$NONE" ] && break; sleep 0.3; done
-opsstop; kill $NP 2>/dev/null; wait $NP 2>/dev/null
+opsstop
 check "every clip made" "$(missing $ITEMS)" "$NONE"
 check "9 clips, one each" "$(ls "$CD" | grep -c '_full\.mp4$')" 9
-check "every ffmpeg niced 19" "$(sort -u "$T/nice" | tr '\n' ' ')" "19 "
+check "every ffmpeg niced 19" "$(sort -u "$T/niced" | tr '\n' ' ')" "19 "
 check "the running encode was stopped by the hold (and made after)" "$(grep -c 'previews: stopped the clip of .*(game)' "$LOG")" 1
 check "no unfinished encode left" "$(ls "$CD" | grep -c '\.tmp$')" 0
 stopbe
@@ -194,7 +199,7 @@ stopbe
 echo "== 7. \"Play GIF previews as videos\": each gif's clip instead of its trimmed gif, a card's first, niced, kept, live both ways"
 G() { echo "$LIB/imported/$1/$1.gif"; }
 gifclips() { local c=0 f; for f in "$CD"/*.src; do grep -q '\.gif$' "$f" && c=$((c + 1)); done; echo $c; }
-start run3; seen a
+start run3; seen a; export PATH=$NOSAY
 check "off (steps 5-6): no gif's clip made" "$(gifclips)" 0
 rm -f "$PC"/*_trim.gif
 echo "test hold" > "$T/hold"
@@ -206,14 +211,13 @@ r=$(api "$U/clip?path=$(uri "$(G a)")&w=400&h=240&q=low&info=1")
 check "a card's gif clip, made on its request while the queue is held" "$(jq -c '[.full, (.v != null)]' <<< "$r")" "[true,true]"
 check "a: nothing missing" "$(missing a)" "a:"
 check "the queue made nothing while held" "$(grep -c 'previews: made' "$LOG")" 0
-( for _ in $(seq 1 1200); do ps -eo ni=,args= | grep "[f]fmpeg .*$T" | awk '{print $1}'; sleep 0.05; done > "$T/nice7" ) & NP=$!
+: > "$T/niced"   # a's own, for its card, came before
 rm -f "$T/hold"
 for _ in $(seq 1 300); do [ "$(missing $ITEMS)" = "$NONE" ] && break; sleep 0.2; done
-kill $NP 2>/dev/null; wait $NP 2>/dev/null
 check "every gif's clip made" "$(missing $ITEMS)" "$NONE"
 check "8 gif clips" "$(gifclips)" 8
 check "7 by the queue (a's was the card's)" "$(grep -c 'previews: made gif clip for' "$LOG")" 7
-check "the queue's ffmpeg niced 19" "$(sort -u "$T/nice7" | tr '\n' ' ')" "19 "
+check "the queue's ffmpeg niced 19" "$(sort -u "$T/niced" | tr '\n' ' ')" "19 "
 check "no trimmed gif made while on" "$(ls "$PC" | grep -c '_trim\.gif$')" 0
 # the gif's 0.3 s fade-from-black is cut, as /anim's trim cuts it: the clip starts on a picture and runs ~1.5 s
 ac=$(ls -t "$CD"/*_full.mp4 | while read -r f; do b=$(basename "$f"); src=$(cat "$CD/${b%%_*}.src" 2>/dev/null); [ "$src" = "$(G a)" ] && { echo "$f"; break; }; done)
