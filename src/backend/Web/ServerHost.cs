@@ -656,6 +656,7 @@ public static class ServerHost
             var unknown = ids.Where(id => AppOps.CacheCategoryOf(id) == null).ToList();
             if (unknown.Count > 0) return Results.Json(new { error = $"unknown cache: {string.Join(", ", unknown)}" }, statusCode: 400);
             var done = AppOps.ClearCaches(ids.Distinct().Select(id => AppOps.CacheCategoryOf(id)!));
+            if (ids.Any(id => id is "thumbs" or "clips")) PreviewBackfill.KickAfterSettings("the previews were cleared");
             return Results.Json(new CacheClearedAnswer(done, done.Sum(c => c.FreedBytes), done.Sum(c => c.Count)));
         });
         // PATCH semantics: the body's keys over the saved settings, the rest kept (SettingsService.Patch —

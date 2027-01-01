@@ -1768,6 +1768,7 @@ public static class AppOps
         // Guard: probe-settings bg:removedOutside
         EventBus.Broadcast("library-synced", new Events.LibrarySynced(0));
         foreach (var target in bars) SayBar(target, client); // after the library: a tile's picture is asked for first
+        PreviewBackfill.Kick("restored"); // their clips went with them (ClipStore.ForgetUnder)
     }
 
     // Steam had carried these unsubscribes out: undone too, in the background

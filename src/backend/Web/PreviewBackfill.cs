@@ -26,7 +26,8 @@ namespace Liascape.Web;
 //   - where it runs: ClipStore's background worker, one job at a time, behind the cards' own clips, their stand-ins, every
 //     /still or /anim a card waits for (ServerHost.CardWaits) and the quality sweep. Every ffmpeg under `nice -n 19 ionice -c3`.
 //   - the order: the item open in the sidebar, then the cards on screen (POST /previews/seen), then the Library's own order
-//     (the page's sort), then the rest. A new import or download plans again and joins it.
+//     (the page's sort), then the rest. A new import or download, a restored or changed item and
+//     cleared previews plan again and join it.
 //   - held (HoldReason): never starts while the PC is busy or the user plays — a fullscreen window on an output the player
 //     shows on (the cover Signal; a maximized one doesn't hold: the app's own window often is), the player's low-VRAM hold, a
 //     battery discharging, other programs using 40 % of the CPU (/proc/stat, not counting niced work like ours), the disk
@@ -126,6 +127,19 @@ public static class PreviewBackfill
             var wait = at - DateTime.UtcNow + TimeSpan.FromMilliseconds(100);
             _later = new Timer(_ => { lock (_lock) _laterAt = DateTime.MaxValue; Kick(why); }, null, wait > TimeSpan.Zero ? wait : TimeSpan.Zero, Timeout.InfiniteTimeSpan);
         }
+    }
+    // Once the Settings tab is left (its hold on the quality sweep, ClipStore.HoldSweep): a user who cleared the previews there
+    // to free their space sees it free, not filling up again under the button. Guard: scripts/test-preview-backfill.sh case 11
+    private static int _afterSettings;
+    public static void KickAfterSettings(string why)
+    {
+        if (Interlocked.Exchange(ref _afterSettings, 1) == 1) return;
+        _ = Task.Run(async () =>
+        {
+            while (ClipStore.SweepHeld) await Task.Delay(1000);
+            Volatile.Write(ref _afterSettings, 0);
+            Kick(why);
+        });
     }
     private static void PlanLoop()
     {

@@ -581,9 +581,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 - [ ] Card pictures and preview clips that stay wrong or missing (read in the code, not reproduced):
       2. A Browse card whose picture failed twice (offline for a moment) stays empty until the list is built again
          (`Card.tsx` takes an error as "in"): ask again when the network is back, without a repaint of the cards at rest.
-      6. Wallpapers restored, downloaded again or updated by Steam, and a library whose clips were cleared in
-         Settings, have no previews made ahead until the next start, sync or import (no `PreviewBackfill.Kick`): each
-         card makes its own as it scrolls into view.
 - [ ] The adapter-vs-schema check (`scripts/check-player-api-schema.py`) resolves a field to the shape that produces it:
       a read of `p` from `state.programs[]` is checked against `ProgramStatus` (a rename of `path` there is missed while
       another shape still has a `path`), and a compared string (`Str(p, "phase") is "scheduled"`) against that shape's

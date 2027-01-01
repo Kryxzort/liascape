@@ -25,6 +25,8 @@
 #     all stay, over a restart too, nothing remembered as broken; back again, nothing is made twice. A link whose file is
 #     the same keeps the still it had. Replaced again while its card picture is being made, the newest file's shows in the
 #     end; one that breaks off half-way never takes the old one's place.
+# 11. an item restored by Undo, a Workshop item whose files Steam rewrote, and the library after its previews were cleared in
+#     Settings have theirs made ahead again without a restart; after a clear only once the Settings tab is left.
 # Never touches ~/.config/liascape, ~/.cache or the real library; everything it started is stopped on exit.
 #
 # Usage: scripts/test-preview-backfill.sh [--no-build]   LIASCAPE_BACKEND_DLL=<dll>: another backend build (a RED run).
@@ -444,6 +446,37 @@ check "a card picture that broke off half-way: the old one stays, whole" "$(tail
 rm -f "$T/cut"; tint teal "$T/n.mp4" 3; mv "$T/n.mp4" "$D/lk.mp4"; sync
 check "the next file: its own" "$(waitlook lk teal)" teal
 export PATH=$P10
+stopbe
+
+echo "== 11. restored, rewritten by Steam, cleared in Settings: planned again at once"
+mkdir -p "$LIB/workshop/777000111"
+cp "$T/drive10/lk.mp4" "$LIB/workshop/777000111/w.mp4"; cp "$T/fx/s.jpg" "$LIB/workshop/777000111/preview.jpg"
+echo '{"type":"video","file":"w.mp4","title":"w","preview":"preview.jpg"}' > "$LIB/workshop/777000111/project.json"
+echo '{"777000111":{"title":"w","workshopId":"777000111"}}' > "$LIB/workshop/index.json"
+jq -c '.PreviewNotHovered = ["video","gif","image"]' "$XDG_CONFIG_HOME/liascape/settings.json" > "$T/s.json" && cp "$T/s.json" "$XDG_CONFIG_HOME/liascape/settings.json"
+export LIASCAPE_WATCH_DEBOUNCE_MS=300 LIASCAPE_WATCH_STABLE_MS=600
+start run14; seen a
+W=$LIB/workshop/777000111/w.mp4
+wmissing() { api "$U/previews/status?path=$(uri "$W")" | jq -r '.item.missing | join("+")'; }
+whole() { for _ in $(seq 1 300); do [ "$(missing $ITEMS) $(wmissing)" = "$NONE " ] && return 0; sleep 0.2; done; return 1; }
+whole && ok "every preview made" || bad "before: $(missing $ITEMS) w:$(wmissing)"
+items=$(api "$U/library" | jq -c --arg p "$(P b)" '[.. | objects | select(.videoPath? == $p)][0]')
+api -X POST "$U/library/trash" -d "{\"items\":[$items]}" >/dev/null || bad "POST /library/trash"
+sleep 0.5; n=$(grep -c 'previews: made .*clip.* for b.mp4' "$LOG"); api -X POST "$U/library/undo" -d '{}' >/dev/null || bad "POST /library/undo"
+check "b is back, its clip to make" "$([ -e "$(P b)" ] && echo back)" back
+waitlog 'previews: made .*clip.* for b.mp4' $((n + 1)) 20 && ok "restored: its clip made ahead again" || bad "restored: still missing $(missing b)"
+n=$(grep -c 'previews: made still.* for w.mp4' "$LOG")
+ffmpeg -nostdin -loglevel error -y -f lavfi -i "color=teal:size=640x360" -frames:v 1 "$LIB/workshop/777000111/preview.jpg"
+waitlog 'previews: made still.* for w.mp4' $((n + 1)) 20 && ok "rewritten by Steam: its still made ahead again" || bad "rewritten by Steam: w's still missing: $(wmissing)"
+whole
+api -X POST "$U/clip/sweep-hold" -d '{"hold":true}' >/dev/null || bad "POST /clip/sweep-hold"
+n=$(grep -c 'previews: made' "$LOG")
+api -X POST "$U/cache/clear" -d '{"ids":["thumbs","clips"]}' >/dev/null || bad "POST /cache/clear"
+sleep 3
+check "cleared, the Settings tab still open: nothing made" "$(( $(grep -c 'previews: made' "$LOG") - n )) $(ls "$CD" "$PC" | grep -c '_full\.mp4$\|_still')" "0 0"
+api -X POST "$U/clip/sweep-hold" -d '{"hold":false}' >/dev/null
+waitlog 'item(s) to make (the previews were cleared)' 1 10 && ok "left: the previews are planned again" || bad "left: nothing planned"
+whole && ok "every preview made again" || bad "after the clear: $(missing $ITEMS) w:$(wmissing)"
 stopbe
 
 echo "RESULT pass=$PASS fail=$FAIL"

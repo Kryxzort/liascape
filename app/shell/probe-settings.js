@@ -334,7 +334,8 @@ app.whenReady().then(async () => {
   // The Library cards' stills, GIF previews and clips are made on request into the very folders the cache cells fill and
   // clear (workshop_previews, video_clips): one made for a card the page just reloaded can land after a clear, and the
   // line's "Empty" no longer matches the disk. No cell here looks at a card's picture, so the page never asks for one.
-  session.defaultSession.webRequest.onBeforeRequest({ urls: ["*://127.0.0.1/still*", "*://127.0.0.1/anim*", "*://127.0.0.1/clip*"] }, (d, cb) => cb({ cancel: true }));
+  session.defaultSession.webRequest.onBeforeRequest({ urls: ["*://127.0.0.1/still*", "*://127.0.0.1/anim*", "*://127.0.0.1/clip*"] },
+    (d, cb) => cb({ cancel: !new URL(d.url).pathname.startsWith("/clip/") })); // /clip/sweep-hold goes through: it keeps cleared previews from being made again here
   win = new BrowserWindow({ show: true, width: 1400, height: 900, webPreferences: { backgroundThrottling: false } });
   rec.attach(win);
   win.focus();

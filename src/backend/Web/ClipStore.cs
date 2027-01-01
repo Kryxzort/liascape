@@ -845,6 +845,7 @@ public static class ClipStore
             if (!hold && _settling) _settleTimer?.Change(RELEASE, Timeout.InfiniteTimeSpan);
         }
     }
+    internal static bool SweepHeld { get { lock (_lock) return DateTime.UtcNow < _holdUntil; } }
     // at start-up: whatever a sweep left undone before the restart
     public static void ResumeSweep()
     {
