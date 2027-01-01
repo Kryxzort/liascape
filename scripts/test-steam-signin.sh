@@ -817,6 +817,25 @@ await viaSteam("700000005", "Workshop folder reached through a symlink");
       "…it is still subscribed: no unsubscribe sent even by an explicit drain, its id in neither queue list, while the other's is sent",
       `other: ${(await subCalls(OK)).join(" ")} | sent: ${(await subCalls(RO)).join(" ")} | queue ${JSON.stringify(queue())}`);
     fs.chmodSync(roDir, 0o755);
+    // a Delete from source that fails as a whole: a watched folder's item, and settings.json can't be written (a folder in its
+    // place), so nothing is deleted. Steam must not hear of it, or it would take the files the item plays
+    {
+      const SET = "960000006", cfg = `${process.env.XDG_CONFIG_HOME}/liascape/settings.json`;
+      fs.mkdirSync(`${impDir}/dfs-set`, { recursive: true }); fs.copyFileSync(`${T}/clip.mp4`, `${impDir}/dfs-set/dfs-set.mp4`);
+      const idx3 = JSON.parse(fs.readFileSync(idxFile, "utf8"));
+      idx3["dfs-set"] = { title: "dfs-set", workshopId: SET, sourceUrl: `import:${T}/watched/dfs-set.mp4`, watchedFrom: `${T}/watched` };
+      fs.writeFileSync(`${idxFile}.tmp`, JSON.stringify(idx3)); fs.renameSync(`${idxFile}.tmp`, idxFile);
+      const it = await item(SET);
+      fs.renameSync(cfg, `${cfg}.away`); fs.mkdirSync(cfg);
+      let rS;
+      try { rS = await post("/workshop/delete-from-source", { items: [it] }); } finally { fs.rmdirSync(cfg); fs.renameSync(`${cfg}.away`, cfg); }
+      const queuedS = queue().includes(SET);
+      await fetch(U + "/workshop/drain", { method: "POST" });
+      await sleep(3000);
+      out(!!it && rS.status !== 200 && !!(await item(SET)) && !queuedS && !(await subCalls(SET)).includes("unsubscribe"),
+        "a Delete from source that fails as a whole (settings.json can't be written): the item stays, and no unsubscribe is queued or sent for it",
+        `${rS.status} | there before ${!!it}, after ${!!(await item(SET))} | queued ${queuedS} | sent: ${(await subCalls(SET)).join(" ")}`);
+    }
     // an Undo that can't put the item back (the library folder read-only): an unsubscribe not sent yet stays taken back, one
     // Steam had done stays done until the Undo that brings the item back, which subscribes it again
     const undo = async () => { const r = await post("/library/undo", {}); return JSON.stringify([r.body?.ok, (r.body?.failed ?? []).map((f) => f.title)]); };

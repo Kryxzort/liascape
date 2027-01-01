@@ -51,6 +51,7 @@ public static class WorkshopUnsubQueue
     private static State Known(State? saved)
     {
         var s = saved ?? new State();
+        s.Pending ??= []; s.Blocked ??= []; s.Since ??= []; // a hand edit's null
         // withdrawn here though the file couldn't say so yet (Withdraw): out of both lists for every reader, and out of the
         // file with the next save that works
         if (_withdrawn.Count > 0) { s.Pending.RemoveAll(_withdrawn.Contains); s.Blocked.RemoveAll(_withdrawn.Contains); }

@@ -969,15 +969,22 @@ public static class AppOps
         var all = ids.ToList();
         WorkshopUnsubQueue.AddPending(ids, active: true);
         failed ??= [];
-        try { return Trash(items, failed: failed, client: client); }
+        bool ended = false;
+        try { var batch = Trash(items, failed: failed, client: client); ended = true; return batch; }
         finally
         {
+            // cut short (settings.json can't be written): every item still in the library keeps its subscription, or Steam would
+            // delete the files its link leads to. Guard: scripts/test-steam-signin.sh § 2 "a Delete from source that fails as a whole"
+            if (!ended) failed.AddRange(items.Except(failed).Where(StillHere).ToList());
             var stay = failed.Where(i => i.WorkshopId != null).Select(i => i.WorkshopId!).ToList();
             if (stay.Count > 0) { WorkshopUnsubQueue.Withdraw(stay); ids = ids.Except(stay).ToList(); }
             if (ids.Count > 0) SteamOps.DrainAfterUndoWindow(ids);
             WorkshopUnsubQueue.EndActive(all);
         }
     }
+
+    // (one whose entry can't be read counts as here)
+    private static bool StillHere(LibraryItem i) { try { return LibraryStore.GetMeta(i.VideoPath) != null; } catch { return true; } }
 
     // Soft-delete to trash. The items leave the playlist too (an undo puts them back where they were) —
     // live, so a running rotation never plays a trashed file — and when one was on screen (or about to
@@ -998,9 +1005,19 @@ public static class AppOps
         if (items.Count == 0) return "";
         string batchDir = Path.Combine(LibraryService.TrashPath, Guid.NewGuid().ToString("N")[..8]);
         lock (_filling) _filling.Add(batchDir);
-        var forgotten = sourceGone ? [] : FolderImportOps.Forget(items);
-        try { return TrashInto(batchDir, items, undoable, sourceGone, failed, client); }
-        finally { FolderImportOps.Remember(forgotten); lock (_filling) { _filling.Remove(batchDir); Monitor.PulseAll(_filling); } }
+        try
+        {
+            var forgotten = sourceGone ? [] : FolderImportOps.Forget(items);
+            try { return TrashInto(batchDir, items, undoable, sourceGone, failed, client); }
+            finally
+            {
+                // the delete is done by now: one that stayed is only left out of its watched folder's passes
+                try { FolderImportOps.Remember(forgotten); }
+                catch (Exception e) { Console.Error.WriteLine($"watched folders: what a delete left in the library isn't theirs again ({e.Message})"); }
+            }
+        }
+        // whatever failed, or every restore of this batch would wait for good. Guard: scripts/test-trash-view.sh § meanwhile
+        finally { lock (_filling) { _filling.Remove(batchDir); Monitor.PulseAll(_filling); } }
     }
 
     // The batches a delete is still filling. A restore from the list waits for the delete's end: the wallpaper is off the bars and

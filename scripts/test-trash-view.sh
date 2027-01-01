@@ -441,6 +441,19 @@ meanwhile() { # LABEL URL TOKEN
 }
 meanwhile "a restore during the delete" "$U" "$TOKEN"
 meanwhile "a restore by another process during the delete" "$U2" "$TK2"
+# one of two can't be trashed (its name is too long for its saved entry) and goes back to its watched folder's, which
+# settings.json, a folder by then, can't take: the delete ends all the same, and nobody waits for it for good
+LONG=$(printf 'l%.0s' $(seq 250)); CFG=$XDG_CONFIG_HOME/liascape/settings.json; mkdir -p "$T/wf"
+video imported "$LONG" "{\"title\":\"long\",\"sourceUrl\":\"import:$T/wf/long.mp4\",\"watchedFrom\":\"$T/wf\"}"
+[ -e "$CFG" ] || echo '{}' > "$CFG"; cp "$CFG" "$T/cfg.was"; jq --arg p "$T/wf" '.WatchedFolders = [{Path: $p, Copy: true}]' "$CFG" > "$T/cfg" && cat "$T/cfg" > "$CFG"
+get /library | jq -c '{items: [.[] | select(.title == "long" or .title == "b")] | sort_by(.title) | reverse}' > "$T/slow"
+curl -s -m 20 -o "$T/slowed" -w '%{http_code}' -H "X-Liascape-Token: $TOKEN" -H 'Content-Type: application/json' --data @"$T/slow" "$U/library/trash" > "$T/slowcode" & W=$!
+sleep 1; [ "$(jq -c '.WatchedFolders[0].Skip' "$CFG")" = "[\"$T/wf/long.mp4\"]" ] || bad "the watched folder doesn't leave the file out: proved nothing"
+mv "$CFG" "$T/cfg.away"; mkdir "$CFG"; wait $W; rmdir "$CFG"; mv "$T/cfg.away" "$CFG"
+restore b >/dev/null
+check "a delete whose watched folder can't be told what stayed: it ends, and what it took comes back" \
+  "$(cat "$T/slowcode") $(jq -c '[.failed[].title]' "$T/slowed") $(said) $(inlib imported/b) $(inlib "imported/$LONG")" '200 ["long"] [["b"],[]] yes yes'
+index imported --arg k "$LONG" 'del(.[$k])'; rm -r "${LIB:?}/imported/$LONG"; cat "$T/cfg.was" > "$CFG"
 stop2; stopbe; startbe
 
 echo "== undo"

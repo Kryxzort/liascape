@@ -825,6 +825,12 @@ public static class SteamSelfTest
             WorkshopUnsubQueue.Block("800000078"); // the next write that works
             Check(!File.ReadAllText(unsubFile).Contains(W), "…the next save that works drops it from the file");
             WorkshopUnsubQueue.DropBlock("800000078");
+            // a hand edit's nulls in place of the lists
+            File.WriteAllText(unsubFile, """{"Pending":null,"Blocked":null,"Since":null}""");
+            string threw = "";
+            try { WorkshopUnsubQueue.Block(W); } catch (Exception e) { threw = e.GetType().Name; }
+            Check(threw == "" && Blocked(W), $"a queue file with null for its lists: an id is blocked all the same ({threw})");
+            WorkshopUnsubQueue.DropBlock(W);
         }
 
         await UnsubKeptThroughSignOut(Urls, Pending);
