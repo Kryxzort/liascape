@@ -210,12 +210,19 @@ public static class PendingImports
         public List<string> LandedBefore => want.Paths.Where((_, i) => _landed.Contains(i)).ToList();
         // every path that came in, in this run or before, the presets' bases too
         public List<string> CameIn { get { lock (Gate) return _in.Select(s => s[FolderScanner.ImportPrefix.Length..]).ToList(); } }
-        // it came in and isn't in the library now: the user deleted it, maybe while its card picture was made. The index as it is now
+        // it came in and isn't in the library now: the user deleted it, maybe while its card picture was made. The index as it is
+        // now. An entry alone (LibraryStore.Held) says so too, but for the item the last run was cut off in: importing it again
+        // may have been cut between taking the old files away and placing the new.
         public bool Deleted(string path)
         {
             string source = FolderScanner.ImportPrefix + path;
-            lock (Gate) if (!_in.Contains(source)) return false;
-            return !LibraryStore.LoadIndex(LibraryStore.Imported).Values.Any(m => m.SourceUrl == source);
+            bool cut;
+            lock (Gate)
+            {
+                if (!_in.Contains(source)) return false;
+                cut = _at.TryGetValue(path, out int n) && _cut.Contains(n);
+            }
+            return !(cut ? LibraryStore.LoadIndex(LibraryStore.Imported) : LibraryStore.Held(LibraryStore.Imported)).Any(e => e.Value.SourceUrl == source);
         }
         // the last run stopped in the middle of it
         public bool WasCut(string path) => _cut.Contains(_at[path]);

@@ -78,7 +78,7 @@ public static class FolderScanner
             {
                 if (src is LibraryStore.Local or LibraryStore.Workshop)
                     try { foreach (var d in Directory.GetDirectories(LibraryStore.SourceDir(src))) k.WorkshopIds.Add(System.IO.Path.GetFileName(d)); } catch { }
-                foreach (var m in LibraryStore.LoadIndex(src).Values)
+                foreach (var (_, m) in LibraryStore.Held(src))
                 {
                     if (m.WorkshopId is { Length: > 0 } w) k.WorkshopIds.Add(w);
                     if (SourceOf(m) is { } p) { k.Sources.Add(p); if (m.SourceSig != null) k.Sigs[p] = m.SourceSig; }

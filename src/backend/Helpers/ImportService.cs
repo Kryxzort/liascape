@@ -340,16 +340,17 @@ public static partial class ImportService
     private static string NewStage() => Path.Combine(LibraryService.TrashPath, $"import-{Guid.NewGuid():N}"[..15]);
 
     // The staging folders on disk; at startup, before any import or download, all left by a run that was cut off: an import's,
-    // a download's (DownloadHelper.FetchAsync), a pasted link's (LinkImportOps.DirectAsync) and a Workshop folder's copy
-    // (LibraryService.CopyToTrash). By their whole names, so never one that may hold the only copy of an item: an import's
-    // "-old" one (Replace), a keep-…, relink-…, redl-… or redl-old-… one, a batch that waits for its Undo.
+    // a download's (DownloadHelper.FetchAsync), a pasted link's (LinkImportOps.DirectAsync), a Workshop folder's copy
+    // (LibraryService.CopyToTrash) and an item deleted for good (LibraryService.TakeAway). By their whole names, so never one
+    // that may hold the only copy of an item: an import's "-old" one (Replace), a keep-…, relink-…, redl-… or redl-old-… one,
+    // a batch that waits for its Undo.
     // Guard: scripts/test-item-actions.sh § browse download, § workshop copy
     internal static List<string> LeftStages()
     {
         try { return Directory.GetDirectories(LibraryService.TrashPath).Where(d => StageName().IsMatch(Path.GetFileName(d))).ToList(); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return []; }
     }
-    [System.Text.RegularExpressions.GeneratedRegex(@"^(import-[0-9a-f]{8}|(download|link|copy)-[0-9a-f]{32})\z")]
+    [System.Text.RegularExpressions.GeneratedRegex(@"^(import-[0-9a-f]{8}|(download|link|copy|gone)-[0-9a-f]{32})\z")]
     private static partial System.Text.RegularExpressions.Regex StageName();
 
     // The item an import was cut off in (the app killed, a power cut), at startup before any other import: `key` was that

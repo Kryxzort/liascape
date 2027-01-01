@@ -468,7 +468,7 @@ public static class FolderImportOps
         var scan = FolderScanner.Scan(root, known, pass);
         if (PendingImports.Stopping) return false;
         var mounts = Mounts.Now();
-        var idx = LibraryStore.LoadIndex(LibraryStore.Imported);
+        var idx = LibraryStore.Held(LibraryStore.Imported);
         var bySrc = new Dictionary<string, (string Key, LibMeta Meta)>(StringComparer.Ordinal);
         foreach (var (k, m) in idx) if (FolderScanner.SourceOf(m) is { } src) bySrc.TryAdd(src, (k, m));
         var skip = LeftOut(w);

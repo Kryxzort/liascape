@@ -556,9 +556,9 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       gone. Bringing it back under a free name ("wall (1)") needs every place that names a wallpaper by its path to
       tell the two apart first (saved playlists, hidden, recent, the sessions and bars of each screen, the player's
       resume points: `docs/decisions.md` § Library).
-- [ ] A wallpaper removed for good (a watched folder's link whose file is gone, `POST /library/delete`: `LibraryService.DeleteLink`, `Delete`) with
-      the app killed between its folder's removal and its index entry's leaves that entry behind: the Library doesn't show the
-      wallpaper, yet an import of the same file says "Already in your library". Read in the code, not reproduced.
+- [ ] An import whose wallpaper gets the name of one whose index entry was left alone in the library (a delete for good cut
+      short, its folder taken away by hand) takes over that one's details: its volume, its watched folder
+      (`ImportService.KeyFor` asks only for a free folder name). Read in the code, not reproduced.
 - [ ] A wallpaper unsubscribed in Liascape whose Workshop folder Steam hasn't removed yet can come back when that folder is moved
       to another drive: the copy is newer than the unsubscribe, which the auto-import takes for a new subscription
       (`WorkshopUnsubQueue.SubscribedAgain`, by the folder's birth time). Read in the code, not reproduced.

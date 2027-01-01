@@ -1201,7 +1201,7 @@ public static class LibraryService
             foreach (var d in SafeDirs(LibraryStore.SourceDir(src)))
                 ids.Add(Path.GetFileName(d));
         foreach (var l in LinksIn(LibraryStore.SourceDir(LibraryStore.Local))) ids.Add(l.Name);
-        foreach (var m in LibraryStore.LoadIndex(LibraryStore.Imported).Values)
+        foreach (var (_, m) in LibraryStore.Held(LibraryStore.Imported))
             if (m.WorkshopId is { Length: > 0 } w) ids.Add(w);
         return ids;
     }
@@ -1634,14 +1634,38 @@ public static class LibraryService
 
     public static void Delete(LibraryItem item)
     {
-        var loc = LibraryStore.Locate(item.VideoPath);
-        if (loc == null) return;
+        if (LibraryStore.Locate(item.VideoPath) is not { } loc) return;
         // the item's folder, as in TrashOne. A `local/<id>` or an imported folder may be a link into the user's own folder:
-        // TryDeleteDir unlinks it, never touching what it points to. Guard: scripts/test-item-actions.sh § sub-folder
-        var assetDir = LibraryStore.ItemDir(loc.Value);
-        if (Directory.Exists(assetDir) || IsSymlink(assetDir)) TryDeleteDir(assetDir); // a link whose target is gone too
-        LibraryStore.Remove(item.VideoPath);
+        // it is unlinked, what it points to never touched. Guard: scripts/test-item-actions.sh § sub-folder
+        // Under the index lock, so the entry it drops is this item's, never that of one imported the moment its folder was gone.
+        string? left = null;
+        if (!LibraryStore.UpdateIndex(loc.Source, idx =>
+        {
+            left = TakeAway(LibraryStore.ItemDir(loc));
+            TestPause("LIASCAPE_TEST_ENTRY_LEFT", loc.Key);
+            return LibraryStore.DropEntry(idx, loc.Key);
+        })) throw new IOException($"its library index ({loc.Source}/index.json) can't be read: nothing deleted");
+        if (left != null) TryDeleteDir(left);
         ForgetCrashedKept(item.VideoPath);
+    }
+
+    // An item's folder out of the library for good, in one step: a link is unlinked, a folder becomes staging, which the caller
+    // deletes (→ its path) and the next start clears when the app dies first (ImportService.LeftStages). Deleted in place, a kill
+    // would leave half a folder, which a download or an import of the same item takes for the item. So a cut leaves the item
+    // whole, or its entry alone, which keeps nothing out (LibraryStore.Held). A library folder on another drive than the trash
+    // has its items deleted in place. Guard: scripts/test-folder-import.sh § entry left
+    private static string? TakeAway(string dir)
+    {
+        if (!IsSymlink(dir) && Directory.Exists(dir))
+            try
+            {
+                string aside = Path.Combine(Directory.CreateDirectory(TrashPath).FullName, $"gone-{Guid.NewGuid():N}");
+                Directory.Move(dir, aside);
+                return aside;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        TryDeleteDir(dir);
+        return null;
     }
 
     // The library's link to a file that is gone (a watched folder's), for good → whether it went. Judged where it is removed,
@@ -1652,6 +1676,7 @@ public static class LibraryService
         if (LibraryStore.Locate(item.VideoPath) is not { } loc) return false;
         var dir = LibraryStore.ItemDir(loc);
         bool gone = false;
+        string? left = null;
         TestPause("LIASCAPE_TEST_LINK_GONE", loc.Key);
         if (!LibraryStore.UpdateIndex(loc.Source, idx =>
         {
@@ -1662,12 +1687,14 @@ public static class LibraryService
                     Console.WriteLine($"library: {loc.Source}/{loc.Key} stays: it has files of its own by now");
                     return false;
                 }
-                TryDeleteDir(dir);
+                left = TakeAway(dir);
                 if (LibraryTrash.There(dir)) return false;
             }
             gone = true;
+            TestPause("LIASCAPE_TEST_ENTRY_LEFT", loc.Key);
             return LibraryStore.DropEntry(idx, loc.Key);
         })) throw new IOException($"its library index ({loc.Source}/index.json) can't be read: nothing removed");
+        if (left != null) TryDeleteDir(left);
         if (gone) ForgetCrashedKept(item.VideoPath);
         return gone;
     }
@@ -1698,7 +1725,7 @@ public static class LibraryService
                 if (IsSymlink(d)) File.Delete(d); // the user's own folder, linked: unlinked, its files left alone
                 else
                     foreach (var e in entries.Where(e => !LibraryStore.IsIndexFile(e)))
-                        if (Directory.Exists(e)) TryDeleteDir(e);
+                        if (Directory.Exists(e)) { if (TakeAway(e) is { } left) TryDeleteDir(left); }
                         else try { File.Delete(e); } catch { } // a link whose target is gone too
                 LibraryStore.ClearIndex(source);
                 cleared.Add(source);

@@ -221,6 +221,13 @@ public static class LibraryStore
         catch (Exception e) { NoteUnreadable(source, e.Message); return new(); }
     }
 
+    // The entries whose item is in the library: its folder, or its link, whether what that leads to is there or not. An entry
+    // alone is no item: a removal for good that was cut short left it, or the user took the folder away by hand. Whoever asks
+    // "does the library have this already?" asks here, so the item can come in again; it then finds its settings, for the entry
+    // itself is never dropped: a lost one can't be had back. Guard: scripts/test-folder-import.sh § entry left
+    public static IEnumerable<KeyValuePair<string, LibMeta>> Held(string source) =>
+        LoadIndex(source).Where(e => LibraryTrash.There(ItemDir((source, e.Key))));
+
     // A writer's read (under the index lock and its FileLock): an index that isn't JSON is set aside whole as
     // index.json.bad-<time> before a fresh one starts, never written over (it holds every entry, a hand edit's typo
     // away from readable); null = it couldn't be set aside, and the write is refused. Guard: scripts/test-library-facts.sh § 9

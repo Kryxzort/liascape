@@ -59,6 +59,10 @@
 #          the same when a watched folder's own pass dies, importing a file or only looking into a folder (the rest of the
 #          folder comes in and joins the playlist, a changed file is tried again, a base scene doesn't come back through its
 #          preset), one that died before a card picture was made finishes it, and a pass with nothing new writes nothing.
+#  entry left: a removal for good (POST /library/delete of a copy and of a Workshop download, a watched folder's link whose
+#          file is gone) killed between the item's folder and its index entry: the entry stays, and the same import, download
+#          or file back in its folder brings the item in, once, whole, with its settings; an item whose link leads to a drive
+#          that is away counts as the library's all along; an import running then goes on without what was deleted.
 #  presets: Wallpaper Engine's own preset files (scripts/test-fixtures/presets) in a tree scan as one scene item each,
 #          `preset` with their base's id; a preset imported (copied or linked) is its own preset item over its base from the
 #          same tree, the same way; a base the user unticked never comes (watched or not: "Needs its base scene"), nor one
@@ -1524,6 +1528,69 @@ post /library/watched "$(jq -nc --arg w "$CL" '{path: $w}')" > /dev/null; wait_f
 post /library/clear '{}' > /dev/null; vid "$CL/cl2.mp4"
 if wait_for 10 has cl2; then ok "the library cleared: a watched folder's new file still comes in"; else bad "the library cleared: a watched folder's new file still comes in"; fi
 sleep 1; check "…what was cleared doesn't" "$(item cl1)" null
+stopbe
+
+echo "== entry left: a removal for good cut short keeps nothing out"
+# held between the item's folder leaving the library and its index entry, and killed there
+EL=$T/entry; mkdir -p "$EL/a" "$EL/w" "$EL/b" "$EL/c"; vid "$EL/a/elcopy.mp4"; vid "$EL/w/ellink.mp4"; vid "$EL/w/elstays.mp4"; vid "$EL/b/elb1.mp4"; vid "$EL/b/hold-elb2.mp4"
+wevid "$WE/7777777771" "El Download" 7777777771; wevid "$EL/c/7777777771" "El Download" 7777777771; wevid "$EL/c/7777777772" "El Away" 7777777772
+EL_SUM=$(treesum "$EL") ELWE_SUM=$(treesum "$WE")
+elbe() { startbe LIASCAPE_WATCH_DEBOUNCE_MS=300 LIASCAPE_WATCH_STABLE_MS=300 LIASCAPE_WATCH_RESCAN_MS=60000 "$@"; }
+# the entry of $1 (its source folder $2) is left alone: "<entry?> <folder?> <listed?> <volume>"
+left() {
+  echo "$(jq -r --arg k "$1" 'if has($k) then "entry" else "none" end' "$LIB/${2:-imported}/index.json") $({ [ -e "$LIB/${2:-imported}/$1" ] || [ -L "$LIB/${2:-imported}/$1" ]; } && echo folder) $(lib | jq -r --arg d "$LIB/${2:-imported}/$1/" 'any(.[]; .videoPath | startswith($d))') $(jq -r --arg k "$1" '.[$k].volume // "-"' "$LIB/${2:-imported}/index.json")"
+}
+cutthere() { wait_for 15 grep -q "test: LIASCAPE_TEST_ENTRY_LEFT $1" "$LOG" || bad "$1's removal isn't held (proved nothing)"; killbe; }
+cutdelete() { local it; it=$(item "$1"); post /library/delete "$it" > /dev/null 2>&1 & cutthere "$2"; }
+gonestages() { find "$LIB/.trash" -maxdepth 1 -name 'gone-*' 2>/dev/null | wc -l; }
+nostages() { [ "$(gonestages)" = 0 ]; }
+known() { post /library/scan "$(jq -nc --arg p "$1" '{paths: [$p]}')" | jq -c '[.items[].inLibrary]'; }
+WESRC=$(elbe; api "$U/sources" | jq 'map(.name) | index("Wallpaper Engine (Local)")'; stopbe)
+getdl() { post /download "$(jq -nc --argjson s "$WESRC" --arg p "$WE/7777777771/v.mp4" '{source: $s, apply: false, oneOff: true, result: {title: "El Download", thumbnailUrl: "", pageUrl: $p, workshopId: "7777777771"}}')"; }
+# an imported copy, deleted for good
+elbe LIASCAPE_TEST_ENTRY_LEFT='*=30000'
+post /library/import-found "$(jq -nc --argjson p "$(P "$EL/a/elcopy.mp4")" '{paths: $p, copy: true}')" > /dev/null; wait_for 20 has elcopy; wait_for 10 idle
+getdl > /dev/null
+post /library/volume "$(item elcopy | jq -c '{path: .videoPath, intValue: 37}')" > /dev/null
+cutdelete elcopy elcopy
+check "its folder leaves the library in one step, whole: a kill while its files go leaves no half of it there" "$([ -e "$IMP/elcopy" ] && echo there) $(gonestages) $(cmp "$EL/a/elcopy.mp4" "$LIB"/.trash/gone-*/elcopy.mp4 && echo whole)" " 1 whole"
+elbe LIASCAPE_TEST_ENTRY_LEFT='*=30000'
+check "a copy's delete killed before its entry went: the entry alone is left, not listed (else this proved nothing)" "$(left elcopy)" "entry  false 37"
+if wait_for 10 nostages; then ok "…nothing of its files stays in the trash's staging"; else bad "…nothing of its files stays in the trash's staging"; fi
+check "…a scan says the library doesn't have it" "$(known "$EL/a")" "[false]"
+post /library/import-found "$(jq -nc --argjson p "$(P "$EL/a/elcopy.mp4")" '{paths: $p, copy: true}')" > /dev/null; wait_for 10 has elcopy; wait_for 10 idle
+check "…the import brings it in, once, with the settings its entry kept" "$(from "$EL/a") $(left elcopy) $(cmp "$EL/a/elcopy.mp4" "$IMP/elcopy/elcopy.mp4" && echo same)" "elcopy.mp4 1 copy entry folder true 37 same"
+# a Workshop download's own copy
+check "a Workshop item downloaded, a backup of it counts as in the library" "$(left 7777777771 workshop) $(known "$EL/c/7777777771")" "entry folder true - [true]"
+cutdelete "El Download" 7777777771
+# beside it a link whose target is away: that item is the library's all along
+ln -s "$T/away/7777777772" "$LIB/local/7777777772"
+jq -c '. + {"7777777772": {"title": "El Away", "workshopId": "7777777772", "volume": 41}}' "$LIB/local/index.json" > "$T/lidx" && mv "$T/lidx" "$LIB/local/index.json"
+elbe
+check "a download's delete killed there: the entry alone is left (else this proved nothing)" "$(left 7777777771 workshop)" "entry  false -"
+check "…a scan says the library doesn't have it; one whose link leads to a drive that is away it does" "$(known "$EL/c/7777777771") $(known "$EL/c/7777777772") $(left 7777777772 local)" "[false] [true] entry folder false 41"
+getdl > /dev/null
+check "…the download brings it in whole" "$(left 7777777771 workshop) $(cmp "$WE/7777777771/v.mp4" "$LIB/workshop/7777777771/v.mp4" && echo whole)" "entry folder true - whole"
+# a watched folder's link whose file goes, then is back
+post /library/watched "$(jq -nc --arg w "$EL/w" '{path: $w}')" > /dev/null; wait_for 10 has ellink; wait_for 10 has elstays; wait_for 10 idle
+stopbe; elbe LIASCAPE_TEST_ENTRY_LEFT='ellink=30000'
+mv "$EL/w/ellink.mp4" "$T/ellink.mp4"; cutthere ellink
+PASSES=$(grep -c "watch: $EL/w: gone" "$LOG")
+elbe; vid "$EL/w/elnext.mp4"; wait_for 10 has elnext; wait_for 10 idle
+check "a watched link's removal killed there: a pass leaves the entry alone (else this proved nothing)" \
+  "$(left ellink) $(meta ellink | jq -r .watchedFrom) $(( $(grep -c "watch: $EL/w: gone" "$LOG") - PASSES ))" "entry  false - $EL/w 0"
+mv "$T/ellink.mp4" "$EL/w/ellink.mp4"
+if wait_for 10 has ellink; then ok "…the same file back comes in"; else bad "…the same file back comes in"; fi
+wait_for 10 idle; rm "$EL/w/elnext.mp4"; wait_for 10 hasnt elnext
+check "…once, a link, the folder's again" "$(from "$EL/w") $(meta ellink | jq -r .watchedFrom)" "ellink.mp4 1 link,elstays.mp4 1 link $EL/w"
+# an import still running: what was deleted stays out of it, what it was cut off in comes in though its files are away
+stopbe; elbe LIASCAPE_TEST_ENTRY_LEFT='elb1=30000'; touch "$HOLD"
+post /library/import-found "$(jq -nc --argjson p "$(P "$EL/b/elb1.mp4" "$EL/b/hold-elb2.mp4")" '{paths: $p, copy: true}')" > /dev/null
+wait_for 30 landed hold-elb2 || bad "its card isn't being made (proved nothing)"
+cutdelete elb1 elb1; rm -r "$IMP/hold-elb2"; rm -f "$HOLD"
+elbe; wait_for 30 has hold-elb2; wait_for 10 idle
+check "a running import: one whose delete was killed there stays out, the one it was cut off in comes in" "$(left elb1) $(left hold-elb2) $(queued)" "entry  false - entry folder true - 0"
+check "…no source changed" "$(treesum "$EL") $(treesum "$WE")" "$EL_SUM $ELWE_SUM"
 stopbe
 
 echo "RESULT pass=$PASS fail=$FAIL"
