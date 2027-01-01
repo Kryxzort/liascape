@@ -94,6 +94,9 @@ public static class PlayerHelper
         return there ? null : $"\"{Path.GetFileName(path.TrimEnd('/'))}\" isn't there: it was moved or deleted, or the drive it is on isn't connected.";
     }
 
+    // a watched folder's item whose file isn't there now: a drive that is away (the next pass removes it when it was deleted)
+    internal static bool FileAway(string path) => LibraryStore.GetMeta(path)?.WatchedFrom != null && MissingReason(path) != null;
+
     // A screen's own wallpaper (Web/ScreenOps.ApplyOn saved the screen as own first): the same gates as Apply, then one
     // switch on that screen's outputs. All's rotation or wallpaper plays on on the screens following All. The screen sync
     // is queued before the switch (one ordered queue), so the screen's group is its own when the switch names it.

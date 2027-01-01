@@ -96,9 +96,19 @@ public static class LiascapePlayerProgram
         using var reads = LibraryStore.ReadScope();
         // DesiredItem kicks a loudness measure for an unmeasured video (normalization on): the program measures nothing
         var level = LiascapePlayerMedia.LevelFor(target); // once for the whole list (it reads screens.json)
-        return BuildItems(paths, defaults, path => LiascapePlayerMedia.DesiredItem(path, s, level),
+        var items = BuildItems(paths, defaults, path => LiascapePlayerMedia.DesiredItem(path, s, level),
             path => PlayerHelper.IsScenePath(path) ? PlayerHelper.SkippedForRotation(path, scenesOk.Value) || screenBlocks.Value
                 : LibraryService.IsIncompleteWorkshopItem(path)); // a video Steam left empty is skipped too
+        return PassOver(items, PlayerHelper.FileAway);
+    }
+
+    // A watched folder's item whose file is away is skipped: the player would try it, fail and never try again, its drive back
+    // or not (a failed path stays one until the items change). With nothing else to play none is skipped: the player's own slow
+    // retries start one once the drive is there. Guard: player-selftest FileAwayAssertions
+    internal static List<Item> PassOver(List<Item> items, Func<string, bool> away)
+    {
+        var gone = items.Select(i => !i.Skip && away(i.Path)).ToList();
+        return items.Where((i, n) => !i.Skip && !gone[n]).Any() ? items.Select((i, n) => gone[n] ? i with { Skip = true } : i).ToList() : items;
     }
 
     // The rule alone (self-test): each item = what a new source of it gets, minus what `defaults` already says.

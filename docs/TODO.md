@@ -296,10 +296,9 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        player and fix it.
 69. [ ] A clicked scene option waits for the scene's loudness estimate, seconds for a sound never measured
        (`LiascapePlayerMedia.ApplySceneProps`; one pass on purpose, so no sound plays at the old level: decide).
-70. [ ] A drive mounted on a sub-folder of a watched folder: while it is away its links leave the library, and when it is
-       back they come in as new wallpapers, without their volume, speed, other settings of their own and place on the
-       playlist (the user's files are never touched). Only the watched folder itself missing or empty is taken for an
-       unmounted drive (`Web/FolderImportOps.cs`, the pass's "gone" part). Read in the code, not reproduced.
+70. [ ] A drive under a watched folder that comes back with another mount name (`USB` taken, so `USB1`): its wallpapers come
+       in as new ones beside the old, which wait for the old name without playing. Take them for the same ones, by the
+       drive and the place on it (`LibMeta.DriveId`, `Web/FolderImportOps.cs`). Read in the code, not reproduced.
 
 ## Ready-to-do backlog (owner, 2026-11-16: next after Queued; each gets a short brainstorm before it starts)
 - [ ] **Web wallpapers**: WE `web` items via CEF / LWE's `webhelper`, an optional build module, gated on the NVIDIA

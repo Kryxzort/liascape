@@ -114,6 +114,10 @@ public sealed class LibMeta
     // copy whose source went, and the state it was made from.
     public string? WatchedFrom { get; set; }
     public string? SourceSig { get; set; }
+    // Where the drive of a watched folder's file was mounted and which one it was (Mounts), so that a file whose drive is away
+    // isn't taken for a deleted one; absent = on the system's own file system.
+    public string? DriveAt { get; set; }
+    public string? DriveId { get; set; }
     // A preset's base as its download found it (Steam's details of the base): its kind ("scene", "web", …: one that isn't
     // a scene greys the preset before any base folder exists) and its title (the preset's "Uses:" while the base has no
     // title of its own or isn't here). Absent = not known; the base folder speaks (Helpers/Presets.cs).

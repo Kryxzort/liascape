@@ -287,6 +287,7 @@ public static class FolderImportOps
             // write that names the new file, so no crash keeps it.
             if (m.WatchedFrom != null && m.SourceSig != f.Sig) { m.LoudnessI = m.LoudnessTP = m.LoudnessLRA = m.LoudnessThresh = null; m.LoudnessSkip = null; }
             m.WatchedFrom = watchedFrom; m.SourceSig = f.Sig;
+            if (Mounts.TryOf(f.Path, out var on)) { m.DriveAt = on?.At; m.DriveId = on?.Id; }
         }
         var item = await (f.Lively != null ? ImportService.ImportLivelyAsync(f, link, Mark, told)
             : f.Folder ? ImportService.ImportFolderAsync(f, link, Mark, told) : ImportService.ImportAsync(f.Path, f.Title, link, Mark, told: told));
@@ -418,11 +419,13 @@ public static class FolderImportOps
     //     without an undo, so the playlist and a playing wallpaper follow, like a delete); a copy stays as the user's own and
     //     is no longer the folder's, until the same file is back at its path, whatever its date (another one there is an item of its own).
     //     Nothing is let go while the folder is missing or reads as empty (an unmounted drive's mount point), or when the source sits under a folder the scan couldn't read. The user's files are never touched.
+    //   - away: a missing file whose own drive isn't mounted (Mounts.Deleted: one mounted on a sub-folder, or reached by a link).
+    //     Its item stays as it is until the drive is back and tells; a rotation passes it by meanwhile.
     //   - couldn't come in, new or changed: told once per state of the file, and one that can't as it is isn't tried again until
     //     it changes (ImportFailures). A file taken away while the pass ran is no failure.
     //   - the backend died on it three times, importing it or looking into it: told as failed, left alone until it changes, and
     //     the rest comes in (PendingImports). The app closing ends the pass where it is; the next start's goes on.
-    // Guard: scripts/test-folder-import.sh § watch, § failed, § cut off
+    // Guard: scripts/test-folder-import.sh § watch, § drive, § failed, § cut off
     public static async Task<bool> WatchPassAsync(string root, TimeSpan stable)
     {
         // a file back at a let-go copy's path with only another date is read against the copy to tell whether it is the same
@@ -452,12 +455,19 @@ public static class FolderImportOps
         var s = SettingsService.Load();
         var w = s.WatchedFolders.FirstOrDefault(x => Norm(x.Path) == root);
         if (w == null) return false;
-        if (!Directory.Exists(root)) { Console.WriteLine($"watch: {root}: not there (offline?), nothing changes"); return false; }
+        if (!Directory.Exists(root))
+        {
+            Console.WriteLine($"watch: {root}: not there (offline?), nothing changes");
+            if (NoteAway(root, LibraryStore.LoadIndex(LibraryStore.Imported).Where(e => e.Value.WatchedFrom == root).Select(e => e.Key)))
+                EventBus.Broadcast("library-synced", new Events.LibrarySynced(0));
+            return false;
+        }
         var known = FolderScanner.Known.Load();
         var pass = PendingImports.Pass(root);
         pass.LookedInVain.Clear();
         var scan = FolderScanner.Scan(root, known, pass);
         if (PendingImports.Stopping) return false;
+        var mounts = Mounts.Now();
         var idx = LibraryStore.LoadIndex(LibraryStore.Imported);
         var bySrc = new Dictionary<string, (string Key, LibMeta Meta)>(StringComparer.Ordinal);
         foreach (var (k, m) in idx) if (FolderScanner.SourceOf(m) is { } src) bySrc.TryAdd(src, (k, m));
@@ -515,6 +525,18 @@ public static class FolderImportOps
                 return true;
             });
         }
+        // the drive each file is on, as it is now (the same one may be mounted elsewhere, its files moved to another)
+        var moved = new List<(string Key, Mounts.Mount? On)>();
+        foreach (var f in scan.Items)
+            if (bySrc.TryGetValue(f.Path, out var it) && (it.Meta.WatchedFrom == root || adopt.Any(a => a.Key == it.Key))
+                && mounts.Of(f.Real ?? f.Path) is var on && (on?.At != it.Meta.DriveAt || on?.Id != it.Meta.DriveId)
+                && Mounts.TryOf(f.Path, out on)) moved.Add((it.Key, on));
+        if (moved.Count > 0)
+            LibraryStore.UpdateIndex(LibraryStore.Imported, i =>
+            {
+                foreach (var (k, on) in moved) if (i.TryGetValue(k, out var m) && m.WatchedFrom == root) { m.DriveAt = on?.At; m.DriveId = on?.Id; }
+                return true;
+            });
         // a copy let go keeps no source once another file is at its path: an import finds its item by the source, and would
         // write the new file over the user's copy
         if (apart.Count > 0)
@@ -561,16 +583,24 @@ public static class FolderImportOps
         // gone
         var present = scan.Items.Select(f => f.Path).ToHashSet(StringComparer.Ordinal);
         var mine = bySrc.Where(kv => kv.Value.Meta.WatchedFrom == root && !present.Contains(kv.Key)).ToList();
+        var away = new HashSet<string>(StringComparer.Ordinal);
         if (mine.Count > 0 && scan.Items.Count == 0)
+        {
             Console.WriteLine($"watch: {root}: reads as empty, keeps its {mine.Count} item(s) (an unmounted drive?)");
+            away.UnionWith(mine.Select(kv => kv.Value.Key));
+        }
         else if (mine.Count > 0)
         {
             var links = new List<LibraryItem>();
             var released = new List<string>();
             var bar = PlaylistService.LoadCurrentState()?.VideoPaths ?? [];
-            foreach (var (src, (key, meta)) in mine)
+            // the mounts on both sides of the look at each file: a drive that comes or goes meanwhile deletes nothing
+            mounts = Mounts.Now();
+            var missing = mine.Where(kv => !File.Exists(kv.Key) && !Directory.Exists(kv.Key)).ToList();   // (there, but no longer an item: a Skip, a type)
+            var then = missing.Count > 0 ? Mounts.Now() : mounts;
+            foreach (var (src, (key, meta)) in missing)
             {
-                if (File.Exists(src) || Directory.Exists(src)) continue;   // there, but no longer an item (a Skip, a type)
+                if (!mounts.Deleted(src, meta.DriveAt, meta.DriveId, root) || !then.Deleted(src, meta.DriveAt, meta.DriveId, root)) { away.Add(key); continue; }
                 if (scan.Unreadable.Any(u => src.StartsWith(u + "/", StringComparison.Ordinal))) continue;
                 var itemDir = Path.Combine(LibraryStore.SourceDir(LibraryStore.Imported), key);
                 if (LinkedMedia(itemDir, key, meta, bar) is { } media) links.Add(new LibraryItem { Title = meta.Title ?? key, VideoPath = media, IsScene = meta.IsScene });
@@ -591,8 +621,24 @@ public static class FolderImportOps
                 changed = true;
             }
         }
+        changed |= NoteAway(root, away);
         if (changed) EventBus.Broadcast("library-synced", new Events.LibrarySynced(0));
         return unsettled;
+    }
+
+    // The items of each watched folder whose files were away at its last pass. → whether others are now: the pages read the
+    // library again. A rotation's skip flags follow (LiascapePlayerProgram.BuildItems), at the first pass too: the player may
+    // hold what an earlier run told it.
+    private static readonly Dictionary<string, HashSet<string>> _away = new(StringComparer.Ordinal);
+    private static bool NoteAway(string root, IEnumerable<string> keys)
+    {
+        var now = keys.ToHashSet(StringComparer.Ordinal);
+        bool first = !_away.TryGetValue(root, out var was), other = !now.SetEquals(was ?? []);
+        if (!first && !other) return false;
+        _away[root] = now;
+        if (other) Console.WriteLine($"watch: {root}: {now.Count} item(s) kept while their files are away");
+        Liascape.Player.LiascapePlayerProgram.PushItems();
+        return other;
     }
 
     // The files at this let-go copy's path aren't in the state it was made from (its SourceSig): another wallpaper, or the same

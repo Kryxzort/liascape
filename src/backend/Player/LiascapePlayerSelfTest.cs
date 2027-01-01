@@ -59,6 +59,7 @@ public static class LiascapePlayerSelfTest
             TransitionDurationAssertions(fails);
             FeatureHealthAssertions(fails);
             KeptEntryCrashAssertions(fails);
+            FileAwayAssertions(fails);
             ScenePropertyAssertions(fails, workshop);
             SceneFileAssertions(fails);
             PresetAssertions(fails);
@@ -2177,6 +2178,41 @@ public static class LiascapePlayerSelfTest
         }
         catch (Exception e) { fails.Add($"preset image assertions threw {e.GetType().Name}: {e.Message}"); }
         finally { try { Directory.Delete(root, true); } catch { } }
+    }
+
+    // A rotation passes over a watched folder's item whose file is away (LiascapePlayerProgram.PassOver), and only such a one:
+    // one imported by hand or with its file there is as before. In a private library.
+    private static void FileAwayAssertions(List<string> fails)
+    {
+        string tmp = Directory.CreateTempSubdirectory("liascape-selftest-away-").FullName;
+        string? was = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
+        try
+        {
+            Environment.SetEnvironmentVariable("XDG_DATA_HOME", tmp);
+            if (!LibraryStore.Root.StartsWith(tmp, StringComparison.Ordinal)) { fails.Add("file away: the library is not under the private data dir: not run"); return; }
+            string dir = LibraryStore.SourceDir(LibraryStore.Imported), drive = Path.Combine(tmp, "drive");
+            Directory.CreateDirectory(drive);
+            string Linked(string key)
+            {
+                File.WriteAllText(Path.Combine(drive, key + ".mp4"), "x");
+                Directory.CreateDirectory(Path.Combine(dir, key));
+                var link = Path.Combine(dir, key, key + ".mp4");
+                File.CreateSymbolicLink(link, Path.Combine(drive, key + ".mp4"));
+                return link;
+            }
+            string here = Linked("here"), gone = Linked("gone"), byHand = Linked("hand");
+            File.WriteAllText(Path.Combine(dir, "index.json"), "{\"here\":{\"watchedFrom\":\"/w\"},\"gone\":{\"watchedFrom\":\"/w\"},\"hand\":{}}");
+            File.Delete(Path.Combine(drive, "gone.mp4")); File.Delete(Path.Combine(drive, "hand.mp4"));
+            string Skips(params string[] paths) => string.Join(" ", LiascapePlayerProgram.PassOver(
+                paths.Select(p => new LiascapePlayerProgram.Item(p, [], false)).ToList(), PlayerHelper.FileAway).Select(i => i.Skip));
+            if (Skips(here, gone, byHand) is var got && got != "False True False") fails.Add($"file away: skips {got}, want only the watched folder's missing one");
+            if (Skips(gone) is var alone && alone != "False") fails.Add("file away: with nothing else to play it must not be skipped");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("XDG_DATA_HOME", was);
+            try { Directory.Delete(tmp, recursive: true); } catch { }
+        }
     }
 
     // ---- next/prev/random's scene-skip decision point -----------------------------------------

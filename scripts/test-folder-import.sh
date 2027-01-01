@@ -23,6 +23,11 @@
 #          still the folder's, its source not left out.
 #          The same when the outer folder reaches the inner one through a link.
 #          A Workshop item at a let-go copy's path that the library has already isn't imported once more.
+#  drive:  a drive mounted on a sub-folder of a watched folder (a real mount, in this run's own mount namespace), one whose
+#          mount point goes with it, one reached through a link, one a copying folder has: while it is away its items keep
+#          their entries, settings and places on the playlist (one deleted then stays out), and a file deleted beside them still leaves;
+#          with the drive back (after a restart too, or its files there under an empty or another drive's mount meanwhile)
+#          the same items, once each; a file deleted from the drive, or the link to it, leaves as any other.
 #  meanwhile: the library read while an import is putting its file in place: the half copy is never listed, the read never
 #          deletes the item's folder, the import comes in whole; an import that doesn't come in (its file gone, an index that
 #          can't be written) answers and logs why and leaves nothing behind.
@@ -720,6 +725,100 @@ cp -r "$WE/7100000002" "$WK/.it"; echo more > "$WK/.it/note"; mv "$WK/.it" "$WK/
 check "it is in the library once, the copy as it was" "$(lib | jq -c '[.[] | select(.workshopId == "7100000002" or .workshopId == "7100000001") | .title] | sort') $(idfree && echo "let go")" '["Id One","Id Two"] let go'
 post /library/watched "$(jq -nc --arg w "$WK" '{path: $w, remove: true}')" > /dev/null
 rm "$LIB/local/7100000002"; stopbe
+
+echo "== drive: one mounted on a sub-folder of a watched folder goes away and comes back"
+# a drive = a tmpfs of its own, mounted under the watched folder as the same file system each time (a bind mount of it)
+drive() { mkdir -p "$T/drives/$1"; mount -t tmpfs "$1" "$T/drives/$1" || bad "can't mount a tmpfs (proved nothing)"; }
+plug() { mkdir -p "$2"; mount --bind "$T/drives/$1" "$2"; }
+pull() { umount "$1" || umount -l "$1"; }
+WD=$T/wd; WDC=$T/wdc; mkdir -p "$WD/plain" "$WDC"; vid "$WD/v1.mp4"; vid "$WD/plain/v2.mp4"; vid "$WDC/v8.mp4"
+drive dk; drive dr; drive dl; drive dc; drive other
+vid "$T/drives/dk/v3.mp4"; vid "$T/drives/dk/v4.mp4"; wevid "$T/drives/dk/we" "Drive WE"; vid "$T/drives/dr/v5.mp4"; vid "$T/drives/dl/v6.mp4"; vid "$T/drives/dc/v7.mp4"
+mkdir "$T/drives/dl/pics"; vid "$T/drives/dl/pics/va.mp4"
+vid "$T/drives/other/v9.mp4"
+plug dk "$WD/disk"; plug dr "$WD/USB KEY"; plug dl "$T/elsewhere"; ln -s "$T/elsewhere" "$WD/link"; plug dc "$WDC/disk"
+DRV_SUM() { (cd "$T/drives" && find . -type f -print0 | sort -z | xargs -0 sha1sum | sha1sum); }
+driveup() { startbe LIASCAPE_WATCH_DEBOUNCE_MS=300 LIASCAPE_WATCH_STABLE_MS=500 LIASCAPE_WATCH_RESCAN_MS=1000; }
+driveup
+post /library/watched "$(jq -nc --arg w "$WD" '{path: $w, copy: false}')" > /dev/null
+post /library/watched "$(jq -nc --arg w "$WDC" '{path: $w, copy: true}')" > /dev/null
+for v in v1 v2 v3 v4 v5 v6 v7 v8 va "Drive WE"; do wait_for 15 has "$v" || bad "$v didn't come in (proved nothing)"; done; wait_for 10 idle
+V3=$IMP/v3/v3.mp4; WEV="$IMP/Drive WE/v.mp4"
+post /library/volume "$(jq -nc --arg p "$V3" '{path: $p, intValue: 37}')" > /dev/null
+post /library/speed "$(jq -nc --arg p "$IMP/v5/v5.mp4" '{path: $p, doubleValue: 1.5}')" > /dev/null
+post /library/volume "$(jq -nc --arg p "$WEV" '{path: $p, intValue: 21}')" > /dev/null
+BAR=$(jq -nc --arg i "$IMP" --arg we "$WEV" '[$i + "/v1/v1.mp4", $i + "/v3/v3.mp4", $i + "/v5/v5.mp4", $we, $i + "/v6/v6.mp4", $i + "/v2/v2.mp4"]')
+post /playlist/state "$(jq -nc --argjson b "$BAR" '{videoPaths: $b}')" > /dev/null
+bar() { api "$U/playlist/state" | jq -c .videoPaths; }
+DK() { jq -c '[.v3.volume, .v5.speed, ."Drive WE".volume, (.v6 != null), .v7.watchedFrom != null, .v4 != null]' "$IMP/index.json"; }
+listed() { lib | jq -c '[.[].title | select(test("^(v[1-9]|Drive WE)( |$)"))] | sort'; }
+ALL='["Drive WE","v1","v2","v3","v4","v5","v6","v7","v8"]'
+alllisted() { [ "$(listed)" = "$ALL" ]; }
+check "the drives' wallpapers are in, with settings of their own" "$(DK) $(bar)" "[37,1.5,21,true,true,true] $BAR"
+check "…each remembers its drive, the others none" "$(jq -c '[.v3, .v5, .v6, .v1, .v2 | .driveAt]' "$IMP/index.json")" "[\"$WD/disk\",\"$WD/USB KEY\",\"$T/elsewhere\",$(jq -c '.v1.driveAt' "$IMP/index.json"),$(jq -c '.v1.driveAt' "$IMP/index.json")]"
+SUM=$(DRV_SUM)
+pull "$WD/disk"; pull "$WD/USB KEY"; rmdir "$WD/USB KEY"; pull "$T/elsewhere"; pull "$WDC/disk"
+if [ -z "$(ls -A "$WD/disk")" ] && [ ! -e "$WD/USB KEY" ]; then ok "the drives are away: one's mount point empty, one's gone"; else bad "the drives are away (proved nothing)"; fi
+rm "$WD/plain/v2.mp4"                                     # deleted meanwhile, for real: the pass that proves it ran
+v2gone() { [ "$(meta v2)" = null ]; }
+if wait_for 10 v2gone; then ok "a file deleted while the drives are away leaves the library"; else bad "a file deleted while the drives are away leaves the library"; fi
+sleep 2.5
+BAR=$(jq -c 'del(.[-1])' <<<"$BAR")
+check "the drives' wallpapers keep their entries and settings, the copy its folder" "$(DK)" "[37,1.5,21,true,true,true]"
+check "…and their places on the playlist" "$(bar)" "$BAR"
+check "…a loose file's card stays in the Library, a Wallpaper Engine folder's is back with its drive" "$(listed)" '["v1","v3","v4","v5","v6","v7","v8"]'
+check "…applying one says it isn't there" "$(post /apply "$(jq -nc --arg p "$V3" '{path: $p}')" | grep -o "the drive it is on isn't connected")" "the drive it is on isn't connected"
+# another drive on that folder, and an empty one
+plug other "$WD/disk"; if wait_for 10 has v9; then ok "another drive in that place: its own file comes in"; else bad "another drive in that place: its own file comes in"; fi
+sleep 1.5; check "…the first one's wallpapers stay" "$(DK)" "[37,1.5,21,true,true,true]"
+pull "$WD/disk"; mount -t tmpfs nothing "$WD/disk"; sleep 2.5
+check "an empty drive in that place: they stay, as the other one's" "$(DK) $(meta v9 | jq -c '.watchedFrom != null')" "[37,1.5,21,true,true,true] true"
+pull "$WD/disk"
+post /library/delete "$(item v9)" > /dev/null; plug other "$WD/disk"; sleep 2.5
+check "one deleted while its drive is away stays out when that is back, its file kept" "$(meta v9) $([ -f "$WD/disk/v9.mp4" ] && echo there)" "null there"
+pull "$WD/disk"
+stopbe; driveup; sleep 2.5
+check "after a restart with the drives away: the same" "$(DK) $(bar)" "[37,1.5,21,true,true,true] $BAR"
+plug dk "$WD/disk"; plug dr "$WD/USB KEY"; plug dl "$T/elsewhere"; plug dc "$WDC/disk"
+ALL='["Drive WE","v1","v3","v4","v5","v6","v7","v8"]'
+if wait_for 10 alllisted; then ok "the drives back: every wallpaper is listed again, once"; else bad "the drives back: every wallpaper is listed again, once — $(listed)"; fi
+sleep 2; check "…with the same settings and places on the playlist, none imported again" "$(DK) $(bar) $(listed)" "[37,1.5,21,true,true,true] $BAR $ALL"
+check "nothing on the drives was touched" "$(DRV_SUM)" "$SUM"
+# another one mounted over a folder of the drive a link leads to: outside the watched folder, hiding the file all the same
+mount -t tmpfs over "$T/elsewhere/pics" && : > "$T/elsewhere/pics/note"; sleep 2.5
+check "a drive mounted over a folder of a linked drive: the file it hides stays" "$([ -e "$T/elsewhere/pics/va.mp4" ] || echo hidden) $(meta va | jq -c '.watchedFrom != null')" "hidden true"
+pull "$T/elsewhere/pics"
+# deleted for real, with the drive there
+rm "$WD/disk/v4.mp4"; v4gone() { [ "$(meta v4)" = null ]; }
+if wait_for 10 v4gone; then ok "a file deleted from the drive leaves the library"; else bad "a file deleted from the drive leaves the library"; fi
+rm "$WD/link"; v6gone() { [ "$(meta v6)" = null ]; }
+if wait_for 10 v6gone; then ok "a link to a drive's folder deleted: its wallpapers leave"; else bad "a link to a drive's folder deleted: its wallpapers leave"; fi
+check "…the drive's file stays" "$([ -f "$T/elsewhere/v6.mp4" ] && echo there)" there
+rm "$WDC/disk/v7.mp4"; v7free() { [ "$(meta v7 | jq -c '[. != null, .watchedFrom]')" = '[true,null]' ] && [ -f "$IMP/v7/v7.mp4" ]; }
+touch "$WDC/disk/more"; if wait_for 10 v7free; then ok "a copy's file deleted from the drive: the copy is the user's"; else bad "a copy's file deleted from the drive: the copy is the user's"; fi
+# deleted while the drive is away: known once it is back
+pull "$WD/USB KEY"; rmdir "$WD/USB KEY"; rm "$T/drives/dr/v5.mp4"; touch "$T/drives/dr/rest"; sleep 2; v5gone() { [ "$(meta v5)" = null ]; }
+if v5gone; then bad "a file deleted on a drive that is away leaves only once it is back"; else ok "a file deleted on a drive that is away stays until it is back"; fi
+plug dr "$WD/USB KEY"; if wait_for 10 v5gone; then ok "…and leaves then"; else bad "…and leaves then"; fi
+# a drive mounted over a folder whose files were there before hides them; its files moved off it are the folder's own
+plug other "$WD/plain"; vid "$WD/vx.mp4"; wait_for 10 has vx
+pull "$WD/plain"; vid "$WD/plain/v2.mp4"; wait_for 10 has v2; post /library/volume "$(jq -nc --arg p "$IMP/v2/v2.mp4" '{path: $p, intValue: 44}')" > /dev/null
+plug other "$WD/plain"; sleep 2.5; pull "$WD/plain"; if wait_for 10 has v2; then :; fi
+check "a drive mounted over a folder: the files it hides keep their settings" "$(meta v2 | jq -c .volume)" 44
+mkdir "$T/onto"; cp -a "$WD/disk/v3.mp4" "$T/onto/"; pull "$WD/disk"; cp -a "$T/onto/v3.mp4" "$WD/disk/"
+off() { [ "$(meta v3 | jq -c .driveAt)" = "$(meta v1 | jq -c .driveAt)" ]; }
+if wait_for 10 off; then ok "a file copied off the drive into its place: no longer the drive's"; else bad "a file copied off the drive into its place: no longer the drive's"; fi
+check "…the same item" "$(meta v3 | jq -c .volume)" 37
+rm "$WD/disk/v3.mp4"; v3gone() { [ "$(meta v3)" = null ]; }
+if wait_for 10 v3gone; then ok "…and it leaves once deleted"; else bad "…and it leaves once deleted"; fi
+# an entry from before drives were remembered: the next pass writes it down
+plug dk "$WD/disk"; wait_for 10 has v3
+stopbe; jq 'del(.v3.driveAt, .v3.driveId)' "$IMP/index.json" > "$T/ix" && cat "$T/ix" > "$IMP/index.json"; driveup
+knows() { [ "$(meta v3 | jq -r .driveAt)" = "$WD/disk" ]; }
+if wait_for 10 knows; then ok "an entry with no drive named gets it"; else bad "an entry with no drive named gets it"; fi
+for w in "$WD" "$WDC"; do post /library/watched "$(jq -nc --arg w "$w" '{path: $w, remove: true}')" > /dev/null; done
+stopbe
+for m in "$WD/disk" "$WD/USB KEY" "$T/elsewhere" "$WDC/disk" "$T"/drives/*; do umount "$m" 2>/dev/null; done
 
 echo "== failed: an import that doesn't end in the library is told, by name and reason, until a page has shown it"
 startbe LIASCAPE_WATCH_DEBOUNCE_MS=300 LIASCAPE_WATCH_STABLE_MS=500 LIASCAPE_WATCH_RESCAN_MS=1500

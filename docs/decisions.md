@@ -162,7 +162,7 @@ one closed elsewhere never comes back; not an event alone (lost with no page ope
 `src/backend/Web/ImportFailures.cs`, probe-import `import:failed:later`.
 
 ### Remove only the link when a watched folder's file goes — 2026-11-18
-A copy stays as the user's own; nothing leaves while the folder is missing or empty (an unmounted drive).
+A copy stays as the user's own; nothing leaves while its folder is missing or empty or its drive away.
 
 ### Normalize video loudness with one fixed gain capped by the true peak — 2026-11-11
 `g = min(target − I, −1 − TP)`: a quiet item with big peaks plays under the target, no limiter (the owner checked the worst
