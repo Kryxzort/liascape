@@ -80,9 +80,9 @@ async function backendEvents(pred) {
   return o;
 }
 const getSettings = async () => (await http("GET", "/settings")).json;
-function cli(action) {
+function cli(action) { // one word, or the words of a command
   const t0 = Date.now();
-  return new Promise((res) => cp.execFile(E.LIASCAPE_DOTNET, [E.LIASCAPE_DLL, action], { timeout: 40000 }, (err, out, errOut) =>
+  return new Promise((res) => cp.execFile(E.LIASCAPE_DOTNET, [E.LIASCAPE_DLL, ...[action].flat()], { timeout: 40000 }, (err, out, errOut) =>
     res({ code: err ? err.code ?? (err.killed ? `killed (${err.signal}) after ${Date.now() - t0} ms` : 1) : 0, out: String(out) + String(errOut), ms: Date.now() - t0 })));
 }
 
@@ -5160,7 +5160,7 @@ C["cli:next:backendDown"] = { states: ["playlist"], switch: true, async run(c) {
   } };
 
 // `liascape toggle-loop-current` (a keybind toggle that loops the current wallpaper): a 3 s timed playlist;
-// the keybind → prog:main.keep, no switch for 7 s, the topbar says so, /current.keep; again → the rotation resumes (a switch
+// the keybind → prog:main.keep, no switch for 7 s, the topbar says so, /screens allLooping; again → the rotation resumes (a switch
 // within ~4.5 s); with the backend stopped (the app closed) the CLI toggles it on the player itself and the new backend
 // reports it; a Play of the playlist lifts it.
 C["cli:loopCurrent"] = { states: ["playlist"], switch: true, async run(c) {
@@ -5170,7 +5170,7 @@ C["cli:loopCurrent"] = { states: ["playlist"], switch: true, async run(c) {
     c.on = await cliStep(c, "toggle-loop-current"); c.tOn = Date.now();
     c.keep1 = await pget("prog:main.keep"); c.cur1 = await curPath();
     c.status1 = await ui(`await m.sleep(300); return document.querySelector(".playlist-bar-head .status")?.textContent ?? "";`);
-    c.curKeep = (await http("GET", "/current")).json?.keep;
+    c.curKeep = (await http("GET", "/screens")).json?.allLooping;
     await sleep(7000);
     c.switchesKept = events.filter((e) => e._t >= c.tOn && e.event === "transition.scheduled").length;
     { const st = await ctl.call("state"); const lay = Object.entries(st.graph).find(([id]) => id.startsWith("lay:") && id.endsWith(":main"))?.[1];
@@ -5186,7 +5186,7 @@ C["cli:loopCurrent"] = { states: ["playlist"], switch: true, async run(c) {
     c.closed = await cli("toggle-loop-current");
     c.keep3 = await pget("prog:main.keep");
     c.up = await startBackend(); await loadUi(); await sleep(500);
-    c.curKeep3 = (await http("GET", "/current")).json?.keep;
+    c.curKeep3 = (await http("GET", "/screens")).json?.allLooping;
     // the now-playing line (it comes back after any timed status the page's startup shows)
     await waitFor(async () => /looping this one/.test(c.status3 = await ui(`return document.querySelector(".playlist-bar-head .status")?.textContent ?? "";`)), 9000, 200);
     // a Play lifts it
@@ -5197,7 +5197,7 @@ C["cli:loopCurrent"] = { states: ["playlist"], switch: true, async run(c) {
     const v = [];
     if (c.on?.code !== 0 || !/Looping .*\. The playlist stays on it until you toggle the loop again\./.test(c.on?.out ?? "")) v.push(`toggle-loop-current (on): exit ${c.on?.code}, said ${JSON.stringify(c.on?.out)}`);
     if (c.keep1 !== true) v.push(`prog:main.keep after toggle-loop-current: ${c.keep1}, expected true`);
-    if (c.curKeep !== true) v.push(`/current.keep ${c.curKeep}, expected true`);
+    if (c.curKeep !== true) v.push(`/screens allLooping ${c.curKeep}, expected true`);
     if (!/^Looping /.test(c.status1 ?? "")) v.push(`topbar after toggle-loop-current: ${JSON.stringify(c.status1)}`);
     if (c.switchesKept) v.push(`${c.switchesKept} switch(es) within 7 s under the keep (3 s interval) — it must stay on ${TITLE(c.cur1)}`);
     if (c.loop !== true) v.push(`the kept video's loop ${c.loop}, expected true`);
@@ -5208,9 +5208,46 @@ C["cli:loopCurrent"] = { states: ["playlist"], switch: true, async run(c) {
     if (!c.down) v.push("the backend didn't stop (the fixture failed)");
     if (c.closed?.code !== 0 || c.keep3 !== true) v.push(`toggle-loop-current with the app closed: exit ${c.closed?.code} (${JSON.stringify(c.closed?.out)}), prog:main.keep ${c.keep3}`);
     if (!c.up) v.push("the restarted backend didn't answer /health");
-    if (c.curKeep3 !== true) v.push(`the new backend's /current.keep ${c.curKeep3}, expected true (the player kept it)`);
+    if (c.curKeep3 !== true) v.push(`the new backend's /screens allLooping ${c.curKeep3}, expected true (the player kept it)`);
     if (!/looping this one/.test(c.status3 ?? "")) v.push(`the reopened page's status line doesn't say it loops: ${JSON.stringify(c.status3)}`);
     if (c.keep4 !== false) v.push(`prog:main.keep after a Play: ${c.keep4}, expected false (a Play starts the rotation)`);
+    return v;
+  } };
+
+// The hold ends or changes while the page is open and nobody tells it in the page's own words: a command plays what plays as
+// a single wallpaper; the player crashes and is restored with the hold; the backend goes away, a command ends the hold on the
+// player itself, and the next backend finds it so. After each the now-playing line says what the player has.
+C["cli:loopEnds"] = { states: ["playlist"], switch: true, async run(c) {
+    const ps = (await http("GET", "/playlist/state")).json; c.steps = [];
+    await post("/playlist/state", { videoPaths: ps.videoPaths, settings: { ...ps.settings, intervalSeconds: 600 }, name: ps.name });
+    await post("/playlist/play", { paths: ps.videoPaths }); await waitSettled(8000);
+    const line = () => ui(`return document.querySelector(".playlist-bar-head .status [data-st=playing]:not(.out)")?.textContent ?? "";`);
+    const step = async (when, want) => {
+      const keep = await waitFor(async () => ((await pget("prog:main.keep")) === true) === want, 10000, 100);
+      let l; const ok = await waitFor(async () => { l = await line(); return l && /looping this one/.test(l) === want; }, 12000, 100);
+      c.steps.push({ when, want, keep: !!keep, ok: !!ok, line: l });
+    };
+    const loop = () => cliStep(c, "toggle-loop-current");
+    await loop(); await step("held", true);
+    const pid0 = (await ctl.call("hello")).pid;
+    process.kill(pid0, "SIGKILL");
+    c.up = await waitFor(async () => { const h = await ctl.call("hello", {}, 500).catch(() => null); return h && h.pid !== pid0; }, 10000, 50);
+    await step("the player crashed and was restored", true);
+    await stopBackend(3000); c.down = !procAlive(backendPid);
+    c.closed = await cli("toggle-loop-current");
+    c.upB = await startBackend();
+    await step("let go while the backend was away", false);
+    await loop(); await step("held again", true);
+    c.applied = await cli(["apply", await curPath()]); await sleep(300);
+    await step("liascape apply of what plays", false);
+    await post("/playlist/play", { paths: ps.videoPaths }); await waitSettled(8000);
+    await post("/playlist/state", { videoPaths: ps.videoPaths, settings: ps.settings, name: ps.name });
+  }, check(c) {
+    const v = [];
+    if (!c.up || !c.down || !c.upB) v.push(`the fixture failed: player back ${c.up}, backend down ${c.down}, up ${c.upB}`);
+    if (c.closed?.code !== 0 || c.applied?.code !== 0) v.push(`the commands: ${JSON.stringify([c.closed, c.applied])}`);
+    for (const s of c.steps) if (!s.keep) v.push(`${s.when}: the player's keep isn't ${s.want} — proved nothing`);
+      else if (!s.ok) v.push(`${s.when}: the line ${s.want ? "doesn't say" : "still says"} it loops: ${JSON.stringify(s.line)}`);
     return v;
   } };
 

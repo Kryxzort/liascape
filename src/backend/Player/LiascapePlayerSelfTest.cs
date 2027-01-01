@@ -97,6 +97,8 @@ public static class LiascapePlayerSelfTest
             PlaylistMoveAssertions(fails);
             PauseToggleAssertions(fails);
             AudioMonitorAssertions(fails);
+            HoldReadAssertions(fails);
+            CutWindowAssertions(fails); // (its restart leaves the adapter on a process 2)
             if (fails.Count == 0) QueueDepthAssertions(fails);
             if (fails.Count == 0) VramCapRaceAssertions(fails);
             if (fails.Count == 0) VramLearnAssertions(fails);
@@ -3351,6 +3353,7 @@ public static class LiascapePlayerSelfTest
         {
             lock (_gate) { _exists = true; _key = key; _items = JsonSerializer.Serialize(paths.Select(p => new { path = p, props = new { }, skip = false })); }
         }
+        public void Held(bool on) { lock (_gate) _props["keep"] = on ? "true" : "false"; }
         // the process is gone: nothing answers, its connections end; a crash leaves its socket file behind
         public void Gone(bool crash)
         {
@@ -3656,6 +3659,94 @@ public static class LiascapePlayerSelfTest
             fake.Clear();
             LiascapePlayerScreens.SyncIfNew(client);
             if (fake.Log().Count > 0) fails.Add("screen sync: asked again once everything was taken");
+            // wallpapers that keep switching while the view is read: the caller (the ordered worker, in a sync) is let go, no
+            // view from before a switch goes out, and the change still reaches the pages once it can
+            var sent = new System.Collections.Concurrent.ConcurrentQueue<ScreensView>();
+            bool switching = true;
+            fake.BeforeAnswer = cmd => { if (cmd == "get" && Volatile.Read(ref switching)) PlayerHelper.AnnounceWallpaper("/other.mp4"); };
+            ScreensService.Update(f => f.Screens.First(s => s.Id == id).Name = "Renamed");
+            LiascapePlayerScreens.OnChanged = sent.Enqueue;
+            var announce = Task.Run(LiascapePlayerScreens.Announce);
+            if (!announce.Wait(3000)) fails.Add("screens' view: still read over and over after 3 s of switches, its caller held");
+            Thread.Sleep(500); // its next try, in the switches too
+            if (sent.Any()) fails.Add("screens' view: one read across a switch was sent");
+            Volatile.Write(ref switching, false);
+            announce.Wait(3000);
+            for (var sw = Stopwatch.StartNew(); sent.IsEmpty && sw.ElapsedMilliseconds < 3000;) Thread.Sleep(5);
+            if (!sent.Any(v => v.Screens.Any(s => s.Name == "Renamed"))) fails.Add("screens' view: the change never reached the pages once the switches were over");
+        }
+        finally
+        {
+            LiascapePlayerScreens.OnChanged = null;
+            LiascapePlayerMedia.Drain().Wait(5000);
+            LiascapePlayerClient.ResetShared();
+            try { Directory.Delete(tmp, true); } catch { }
+        }
+    }
+
+    // ---- what a cut that started says it shows (LiascapePlayerMedia._cutting) is over with the next start and with the player --
+    private static void CutWindowAssertions(List<string> fails)
+    {
+        var tmp = Directory.CreateTempSubdirectory("lsp-cut-").FullName;
+        ProgramPlayer? back = null;
+        try
+        {
+            using var fake = new ProgramPlayer(Path.Combine(tmp, "p.sock"));
+            var client = new LiascapePlayerClient(fake.Path) { AutoSpawn = false };
+            LiascapePlayerClient.Shared = client;
+            LiascapePlayerMedia.Hook();
+            client.TryCall("hello", null);
+            void Start(string corr, string effect, string b)
+            {
+                using var e = JsonDocument.Parse($$$"""{"corr":"{{{corr}}}","effect_id":{{{effect}}},"b":{"path":"{{{b}}}"}}""");
+                LiascapePlayerMedia.OnEvent("transition.started", e.RootElement.Clone());
+            }
+            Start("tr-cut1", "null", "/c.mp4");
+            if (LiascapePlayerMedia.CurrentPath() != "/c.mp4") fails.Add("cut: its B isn't what shows — proved nothing");
+            Start("tr-fx", "\"fade\"", "/d.mp4");
+            if (LiascapePlayerMedia.CurrentPath() is string old) fails.Add($"cut: an effect started after it, All still shows {old}, want the player's own answer (nothing)");
+            var sw = Stopwatch.StartNew();
+            Start("tr-cut2", "null", "/c.mp4");
+            fake.Gone(crash: true);
+            back = new ProgramPlayer(fake.Path, before: fake);
+            client.TryCall("hello", null);
+            var shows = LiascapePlayerMedia.CurrentPath();
+            if (client.Generation < 2 || sw.ElapsedMilliseconds > 900) fails.Add($"cut: no restart in time (process {client.Generation}, {sw.ElapsedMilliseconds} ms) — proved nothing");
+            if (shows != null) fails.Add($"cut: the player restarted, All still shows {shows}, want the new player's own answer (nothing)");
+        }
+        finally
+        {
+            LiascapePlayerMedia.Drain().Wait(5000);
+            LiascapePlayerClient.ResetShared();
+            back?.Dispose();
+            try { Directory.Delete(tmp, true); } catch { }
+        }
+    }
+
+    // ---- two reads of the player's `keep`: the one it answered last counts (PlayerProgram._holdRead). The first is a Sync, whose
+    // long list of items (read after its `state`, which has no hold) keeps it busy until the second is through
+    private static void HoldReadAssertions(List<string> fails)
+    {
+        var tmp = Directory.CreateTempSubdirectory("lsp-hold-").FullName;
+        try
+        {
+            using var fake = new ProgramPlayer(Path.Combine(tmp, "p.sock"));
+            fake.Holds("name:A", Enumerable.Range(0, 100_000).Select(i => $"/a/long/enough/folder/{i}.mp4").ToArray());
+            LiascapePlayerClient.Shared = new LiascapePlayerClient(fake.Path) { AutoSpawn = false };
+            PlayerProgram.All.Sync();
+            LiascapePlayerMedia.Drain().Wait(5000);
+            if (PlayerProgram.All.Looping) fails.Add("hold reads: held before anything set it — proved nothing");
+            Task? second = null;
+            fake.BeforeAnswer = cmd =>
+            {
+                if (cmd != "get" || second != null) return;
+                fake.Held(true); // another process, after the Sync's `state`
+                second = Task.Run(PlayerProgram.All.ReadHold);
+                Thread.Sleep(50);
+            };
+            PlayerProgram.All.Sync();
+            if (second?.Wait(5000) != true) fails.Add("hold reads: the second read never ended — proved nothing");
+            if (!PlayerProgram.All.Looping) fails.Add("hold reads: an older read of the hold replaced a newer one");
         }
         finally
         {
@@ -3809,7 +3900,7 @@ public static class LiascapePlayerSelfTest
                 ScreensService.Update(f => f.Screens.First(s => s.Id == id).Follow = group == "all");
                 LiascapePlayerScreens.SyncNow(client, reconcile: false, switchFollows: true);
                 fake.Outputs = Outputs(before.A, before.B, group); fake.Clear();
-                string started = $$"""{"event":"transition.started","corr":"{{corr}}","effect_id":{{fx}}}""";
+                string started = $$"""{"event":"transition.started","corr":"{{corr}}","effect_id":{{fx}},"b":{"path":"/c.mp4"} }""";
                 Task? first = null;
                 if (early)
                 {
@@ -3829,10 +3920,13 @@ public static class LiascapePlayerSelfTest
                 if (effect == null)
                 {
                     Is($"{what}: started, no fit set", FitSets());
+                    // the player's `cur:` has no B before the swap: an answer that said so would take B off every page
+                    if (LiascapePlayerMedia.CurrentPath(target) is var on && on != "/c.mp4") fails.Add($"layout, {what}: started, {target} shows {on ?? "nothing"}, want the B every page was told");
                     fake.Outputs = Outputs(after.A, after.B, group);
                     fake.Transitions = $$"""[{"corr":"{{corr}}","phase":"handoff"}]"""; fake.Clear();
                     Heard($$"""{"event":"transition.handoff","corr":"{{corr}}"}""");
                     Is($"{what}: B shows, nothing set again", Spans());
+                    if (LiascapePlayerMedia.CurrentPath(target) is string still) fails.Add($"layout, {what}: over, {target} still shows {still}, want the player's own answer (nothing)");
                 }
                 Is($"{what}: B shows, the fits", FitSets(), fits);
             }

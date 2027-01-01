@@ -334,9 +334,6 @@ interface State {
   openOnSteam(workshopId: string, watch?: "favorite"): Promise<void>;
   // shared
   themes: Theme[]; theme: Theme | null; settings: SavedSettings | null; playingPath: string | null;
-  // `liascape toggle-loop-current`: the rotation holds what plays, by target: "all", or a screen with its own playlist (the
-  // player's `keep` on prog:main and prog:<id>; /current's keep and keeps, WS toggle-loop-current)
-  kept: Record<string, boolean>; setKept: (target: string, k: boolean) => void;
   // a Play / play-from pressed and its wallpaper not on screen yet: the bar's Play button shows it at once (PlaylistBar)
   playStarting: boolean;
   playStartingOn: string; // …and where: "all" or the screen's id it was pressed for
@@ -618,8 +615,16 @@ let currentAsks = 0;
 // `vram-hold` events seen so far (setVramHold): an answer's vramHold is applied only if none landed since it was asked, so an
 // answer read before the hold took (or let go) never undoes the event that said so
 let holdEvents = 0;
-// `screens-changed` events seen so far: a page's /screens read is applied only if none landed since it was asked
-let screensEvents = 0;
+// `screens-changed` events seen so far: a page's /screens read is applied only if none landed since it was asked, nor an answer
+// asked for after it (a resync's, while this one was still on its way)
+let screensEvents = 0, screensAsks = 0, screensShown = 0;
+function askScreens() {
+  const ev = screensEvents, ask = ++screensAsks;
+  // `take`: whether to apply it now, which makes it the newest shown
+  return { reply: api.screens(), take: () => { const ok = ev === screensEvents && ask > screensShown; if (ok) screensShown = ask; return ok; } };
+}
+// what plays, as the newest pass of reads shows it: done once it is shown, or its reads failed
+let playingRead: Promise<void> = Promise.resolve();
 // `steam-todo` events seen so far: a /steam-todo read is applied only if none landed since it was asked. An older one would end
 // a step that began meanwhile, or bring back one that ended. Guard: probe-steam steam:todoStale
 let todoEvents = 0;
@@ -673,19 +678,20 @@ async function startPlay(get: () => State, set: (p: Partial<State>) => void, tar
     refused(r.message); return;
   }
   covers();
-  set({ kept: unkept(get().kept, target) }); // also when a newer apply is on its way (tookOver waits for that one)
+  set({ screens: unheld(get().screens, target) }); // also when a newer apply is on its way (tookOver waits for that one)
   if (mine === applies) tookOver(get, set, target);
   await markPlayingAfterPlay(get, set, target, seen);
 }
 // Most recent wins, at once here (the backend's screens-changed says the same a moment later): a screen that got something is
 // on its own, something on All brings every screen back to it
 function tookOver(get: () => State, set: (p: Partial<State>) => void, target: string, by = get().playingBy) {
-  const sv = get().screens;
+  const sv = unheld(get().screens, target);
   const screens = sv && { ...sv, screens: sv.screens.map((x) => target === "all" ? { ...x, follows: true } : x.id === target ? { ...x, follows: false } : x) };
-  set({ screens, kept: unkept(get().kept, target), ...playingPatch({ screens, picked: get().picked }, by) });
+  set({ screens, ...playingPatch({ screens, picked: get().picked }, by) });
 }
-// a Play or an apply ends toggle-loop-current's keep where it lands (PlayerProgram.LoadNow); on All, every screen's: they come back
-const unkept = (kept: Record<string, boolean>, target: string) => (target === "all" ? {} : { ...kept, [target]: false });
+// a Play or an apply ends toggle-loop-current's hold where it lands (PlayerProgram.Load, End); on All, every screen's: they come back
+const unheld = (v: ScreensView | null, target: string) => v && { ...v, allLooping: target !== "all" && v.allLooping,
+  screens: v.screens.map((x) => (x.looping && (target === "all" || x.id === target) ? { ...x, looping: false } : x)) };
 // After a Play / play-from: the UI never guesses what plays (under Shuffle it's the player's pick, not item 1; under Resume it
 // may be what already plays). The player's `program.current` → `wallpaper-changed` says, when B starts; if none came yet, ask
 // /current for the Play that switches nothing — unless the event lands meanwhile: it is newer than this answer can be.
@@ -1012,7 +1018,7 @@ export const useStore = create<State>((set, get) => ({
     return get().steamCoolUntil > 0;
   },
   subProgress: {}, wsStateTick: 0,
-  themes: [], theme: null, settings: null, playingPath: null, kept: {}, playStarting: false, playStartingOn: "all", scenesBlocked: null, vramHold: null, wallpaperPaused: false, status: "", statusPlaying: true, notices: {}, downloadFailed: {}, failNoted: {}, screens: null, selected: "all", picked: "all", playingBy: {}, error: null, importAt: null,
+  themes: [], theme: null, settings: null, playingPath: null, playStarting: false, playStartingOn: "all", scenesBlocked: null, vramHold: null, wallpaperPaused: false, status: "", statusPlaying: true, notices: {}, downloadFailed: {}, failNoted: {}, screens: null, selected: "all", picked: "all", playingBy: {}, error: null, importAt: null,
   libFocus: null, libPick: 0, welcomeOpen: false, nav: null, browseFocus: null, previewPref: { library: null, browse: null }, appActive: true,
 
   // The backend may be unreachable right now: restarting (`dotnet watch` on a source change — whose HMR update re-runs
@@ -2000,7 +2006,6 @@ export const useStore = create<State>((set, get) => ({
     const s = { ...(get().settings ?? {}), theme: name };
     set({ settings: s }); api.saveSettings(s).catch(() => {});
   },
-  setKept(target, k) { set({ kept: { ...get().kept, [target]: k } }); get().refreshPlayingStatus(); },
   setScenesBlocked(r) { set({ scenesBlocked: r }); },
   setVramHold(m) {
     holdEvents++;
@@ -2045,9 +2050,6 @@ export const useStore = create<State>((set, get) => ({
     // what each screen with its own wallpaper shows: the view is computed from the player's own state when sent
     const by = { ...get().playingBy };
     const newer = !read || read.playing;
-    // (one back on All has no rotation of its own left to hold)
-    const own = new Set(v.screens.filter((x) => !x.follows).map((x) => x.id));
-    set({ kept: Object.fromEntries(Object.entries(get().kept).filter(([id]) => id === "all" || own.has(id))) });
     for (const x of v.screens) if (x.connected && !x.follows && (newer || !(x.id in by))) by[x.id] = x.playing;
     // All's is null in a page read while no screen followed it: a screen back on All has it again, with no wallpaper-changed
     if (newer) by.all ??= v.allPlaying;
@@ -2248,7 +2250,7 @@ function buildPlayingStatus(get: () => State): string {
 function screensLineOf(st: State, used: ScreenView[]): string {
   const part = (who: string, target: string) => {
     const p = st.playingBy[target];
-    return `${who} · ${p ? titleOf(st, p) : "nothing"}${p && st.kept[target] ? LOOPING : ""}`;
+    return `${who} · ${p ? titleOf(st, p) : "nothing"}${p && loopsOn(st.screens, target) ? LOOPING : ""}`;
   };
   if (used.every((x) => x.follows)) return st.playingBy.all ? part("All", "all") : "";
   const on = used.map((x) => effectiveTarget(st.screens, x.id));
@@ -2348,8 +2350,8 @@ const edits = screenEdits({
   // why; and what holds, back from the backend
   refused: (_, why) => {
     sayOnScreen(why);
-    const n = screensEvents; // an event meanwhile is newer
-    api.screens().then((v) => { if (n === screensEvents) useStore.getState().setScreens(v, { playing: false }); }, () => {});
+    const q = askScreens();
+    q.reply.then((v) => { if (q.take()) useStore.getState().setScreens(v, { playing: false }); }, () => {});
   },
 });
 // The bar goes where the selection does, whatever moved it: a pick, an unplug or a replug, a screen given its own or back on
@@ -2478,11 +2480,11 @@ function playingPatch(st: Pick<State, "screens" | "picked">, by: Record<string, 
   const selected = selectionOf(st.screens, st.picked);
   return { selected, playingBy: by, playingPath: playingBy(st.screens, by, effectiveTarget(st.screens, selected)) };
 }
-// toggle-loop-current's keep, where the selection plays: All's rotation and each screen's own hold on their own.
-// Guard: probe-screens screens:status:loopOwn, screens:status:loopAll
-export const keptShown = (s: Pick<State, "screens" | "selected" | "kept">) => !!s.kept[effectiveTarget(s.screens, s.selected)];
-// API: /current's `keep` (All's) and `keeps` (each screen with its own wallpaper)
-const keptBy = (cur: { keep?: boolean; keeps?: Record<string, boolean> } | null | undefined): Record<string, boolean> => ({ ...(cur?.keeps ?? {}), all: !!cur?.keep });
+// API: whether toggle-loop-current holds what plays on a target: All's rotation and each screen's own hold on their own. Only
+// the screens' view says so (/screens, WS screens-changed: whatever set or ended it); the WS toggle-loop-current is its words.
+// Guard: probe-screens screens:status:loopOwn, screens:status:loopAll, screens:status:loopEnds; matrix cli:loopEnds
+const loopsOn = (v: ScreensView | null, target: string) => !!v && (target === "all" ? v.allLooping : v.screens.some((x) => x.id === target && x.looping));
+export const keptShown = (s: Pick<State, "screens" | "selected">) => loopsOn(s.screens, effectiveTarget(s.screens, s.selected));
 // API: /current's `all` (= `path`) and `screens` (each screen with its own wallpaper)
 const byTarget = (cur: { path: string | null; all?: string | null; screens?: Record<string, string | null> } | null | undefined): Record<string, string | null> =>
   ({ ...(cur?.screens ?? {}), all: cur?.all !== undefined ? cur.all : cur?.path ?? null });
@@ -2506,12 +2508,12 @@ async function readBackend(set: Setter, get: () => State): Promise<boolean> {
     if (gen === passGen && !get().libraryRead && !(e instanceof TypeError)) set({ libraryError: libraryFailedWords(e) });
     throw e;
   });
-  const curQ = askCurrent(), applyHidden = askHidden(), sGen = screensEvents, tGen = todoEvents;
+  const curQ = askCurrent(), applyHidden = askHidden(), screensQ = askScreens(), tGen = todoEvents;
   let hiddenDown = false, hiddenDamaged: string | null = null;
   const hiddenRead = api.hidden().catch((e: unknown) => { hiddenDown = e instanceof TypeError; hiddenDamaged = damagedOf(e); throw e; });
   // the bar of the screen that will be selected (the first read brings the selection kept in screens.json): one read, and no
   // moment of All's list before it
-  const screensRead = api.screens();
+  const screensRead = screensQ.reply;
   const barRead = screensRead.then((v) => effectiveTarget(v, selectionOf(v, pickedIn(v, get().picked))), () => get().barTarget()).then((of) => bars.ask(of));
   // Each answer is applied as it lands, never after a slower one that has nothing to do with it (Steam's status on a slow line
   // kept the whole library back). A pass that a fresh one (Retry) replaced applies nothing, late answers included.
@@ -2557,15 +2559,16 @@ async function readBackend(set: Setter, get: () => State): Promise<boolean> {
   // line names
   const playing = Promise.all([r(curQ.reply), r(screensRead, false), r(barRead), cards]).then(([cur, screens, bar]) => land(() => {
     const by = cur && curQ.fresh() ? byTarget(cur.v) : null;
-    if (cur) set({ kept: keptBy(cur.v), scenesBlocked: cur.v?.scenesBlocked ?? null, ...(by ? { playingBy: by } : {}), ...(curQ.holdFresh() ? { vramHold: cur.v?.vramHold ?? null } : {}) });
+    if (cur) set({ scenesBlocked: cur.v?.scenesBlocked ?? null, ...(by ? { playingBy: by } : {}), ...(curQ.holdFresh() ? { vramHold: cur.v?.vramHold ?? null } : {}) });
     // the screens only when their read succeeded; the ring of every selection from /current.screens, not only from events.
     // Guard: probe-screens screens:ring:reload
-    if (screens && sGen === screensEvents) get().setScreens(screens.v, { playing: curQ.fresh() });
+    if (screens && screensQ.take()) get().setScreens(screens.v, { playing: curQ.fresh() });
     else if (by) set(playingPatch(get(), by));
     // the bar only while it is still the selection's and unedited since; another one picked meanwhile is read by itself
     if (bar) bars.bring(bar.v);
     void bars.follow(); // (the same bar wanted, but an earlier read of it failed)
   }));
+  playingRead = playing;
   const sourcesRead = r(api.sources());
   const sources = Promise.all([sourcesRead, settings]).then(([v, ss]) => land(() => {
     if (!v) return;
@@ -2607,12 +2610,15 @@ async function readBackend(set: Setter, get: () => State): Promise<boolean> {
 // The page's first reads run beside its socket's opening: an apply's announcement sent before the socket was up never reached
 // the page, and its first /current may have come before the player started what was announced (a reload or a second window
 // right after an apply). Once the socket is up, every later change arrives as an event; ask /current once more for the one
-// before it. Guard: matrix load:afterApply:wsLate
+// before it. Guard: matrix load:afterApply:wsLate. The screens the same way, once the first pass's own, older read has shown
+// (it shows with the cards) or failed: then this one is all the page has. Guard: probe-screens screens:status:readFails
 async function rereadPlaying(set: Setter, get: () => State) {
+  const screensQ = askScreens();
+  screensQ.reply.then(async (v) => { await playingRead; if (screensQ.take()) get().setScreens(v, { playing: false }); }, () => {});
   const q = askCurrent();
   const cur = await q.reply.catch(() => null);
   if (!cur || !q.fresh()) return;
   const playingLine = get().status === "" || get().status === buildPlayingStatus(get);
-  set({ ...playingPatch(get(), byTarget(cur)), kept: keptBy(cur), scenesBlocked: cur.scenesBlocked ?? null, ...(q.holdFresh() ? { vramHold: cur.vramHold ?? null } : {}) });
+  set({ ...playingPatch(get(), byTarget(cur)), scenesBlocked: cur.scenesBlocked ?? null, ...(q.holdFresh() ? { vramHold: cur.vramHold ?? null } : {}) });
   if (playingLine) get().refreshPlayingStatus();
 }

@@ -55,6 +55,17 @@ public static class PlayerHelper
         }
     }
 
+    // `send` (never blocking) while no announcement went out after WallpaperAnnouncements read `since`. → whether it ran
+    public static bool IfNoneAnnounced(int since, Action send)
+    {
+        lock (_announceLock)
+        {
+            if (_announced != since) return false;
+            send();
+            return true;
+        }
+    }
+
     public static void LoadUserMuteState()
     {
         try { _userMuted = File.Exists(UserMuteStatePath) && File.ReadAllText(UserMuteStatePath).Trim() != "false"; _isMuted = _userMuted || _autoMuted; }

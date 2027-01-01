@@ -46,6 +46,11 @@
 //   screens:status:loopOwn    toggle-loop-current on a screen's own playlist marks that screen's part of the line and its item's
 //                          sidebar, never All's: after a reload, with one screen left, until it is let go or something else plays there
 //   screens:status:loopAll    the same on All while a screen has its own playlist: All's is marked, never that screen's
+//   screens:status:loopEnds   a hold that ends outside the page (the tray's, switcher's and commands' own requests: an apply of the same
+//                          picture on the screen that holds, a Play there, one that switches nothing, a Play on All) leaves the line
+//                          and the sidebar, that place's alone; a Next or a playlist edit the hold outlives keeps it; an answer from
+//                          before the end that comes after it doesn't bring it back
+//   screens:status:readFails  the page's first read of the screens refused: the one it makes when its socket is open shows them
 //   screens:status:stopFails  Stop with the backend not answering says so on the line; the button stays, the wallpaper plays on
 //   screens:pop:open       the chip opens its screen's settings under it, focus in them, Tab going round inside, no key reaching the
 //                          carousel; Escape closes an open list first, then them (focus back on the chip); a click beside closes them
@@ -783,6 +788,71 @@ app.whenReady().then(async () => {
     };
     await cell("screens:status:loopOwn", loopCell(true));
     await cell("screens:status:loopAll", loopCell(false));
+
+    await cell("screens:status:loopEnds", async () => {
+      const v = [], { s1, s2 } = await bars(), LOOP = ", looping this one (toggle-loop-current)";
+      const ALL = ["k1", "k2", "k3"], OWN = ["k2", "k3"], play = (titles, screen, playlistStart = "start_over") => http("POST", "/playlist/play", { paths: titles.map(pathOf), settings: { ...PS, playlistStart }, ...(screen ? { screen } : {}) });
+      const loop = (screen) => http("POST", "/action", { name: "toggle-loop-current", screen });
+      const keeps = async (of) => (await ctl.call("get", { path: `prog:${of === "all" ? "main" : of}.keep` }).catch(() => ({ value: null }))).value === true;
+      const line = async () => (await bar()).line;
+      // `own` / `all`: what loops on s1, which plays k<a>, and on All, which plays k1. The player says the same, or the step proved nothing
+      const says = async (a, own, all, when) => {
+        const want = `${s1.name} · ${a}${own ? LOOP : ""} · ${s2.name} · k1${all ? LOOP : ""}`;
+        if (!(await waitFor(async () => (await keeps(s1.id)) === own && (await keeps("all")) === all, 9000, 50))) throw new Error(`${when}: the player holds own ${await keeps(s1.id)}, All ${await keeps("all")} (want ${own}, ${all}) — proved nothing`);
+        if (!(await waitFor(async () => (await line()) === want, 7000, 50))) v.push(`${when}: the line says ${J(await line())} (want ${J(want)})`);
+      };
+      // a request made before the hold's end, answered after it
+      const ses = win.webContents.session.webRequest, held = [];
+      try {
+        await play(ALL); await settled(); await play(OWN, s1.id);
+        await says("k2", false, false, "two playlists");
+        await loop(s1.name); await loop("all");
+        await says("k2", true, true, "both held");
+        await pick(s1.id);
+        await js(`const e = ${cardSel("k2")}, r = e.getBoundingClientRect(); e.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2 }));`);
+        const chip = () => js(`return !!document.querySelector(".side-panel:not(.closing) [data-side-looping]")`);
+        if (!(await waitFor(chip, 4000, 50))) v.push("held: k2's sidebar doesn't say it loops");
+        await http("POST", "/apply", { path: pathOf("k2"), screen: s1.id });
+        await says("k2", false, true, `k2 applied on ${s1.name}`);
+        if (!(await waitFor(async () => !(await chip()), 3000, 50))) v.push(`k2 applied on ${s1.name}: its sidebar still says it loops`);
+        await play(OWN, s1.id); await loop(s1.name);
+        await says("k2", true, true, "its playlist again, held");
+        await settled(); const src = (await shown())["VIRTUAL-1"].src;
+        await play(OWN, s1.id, "resume");
+        await says("k2", false, true, "the playlist that plays, played again");
+        if ((await shown())["VIRTUAL-1"].src !== src) v.push("the Play that resumes what plays switched: proved nothing of one that doesn't");
+        await loop(s1.name); await says("k2", true, true, "held again");
+        await http("POST", "/next", { screen: s1.id });
+        await says("k3", true, true, "Next on a held playlist");
+        await saveBar("all", ["k1", "k3", "k4"]);
+        await says("k3", true, true, "All's playlist edited");
+        let n = 0, go; const out = new Promise((r) => (go = r));
+        ses.onHeadersReceived({ urls: [`${U}/screens*`, `${U}/current*`] }, (d, cb) => { if (d.method !== "GET") return cb({}); held.push(d.url); n++; out.then(() => cb({})); });
+        try {
+          const loading = load();
+          if (!(await waitFor(() => held.some((u) => /screens/.test(u)) && held.some((u) => /current/.test(u)), 8000, 20))) v.push("the page's first reads never came: proved nothing");
+          await sleep(600); // its socket is open
+          await http("POST", "/apply", { path: pathOf("k3"), screen: s1.id });
+          if (!(await waitFor(async () => !(await keeps(s1.id)), 5000, 50))) v.push("the apply didn't end the hold: proved nothing");
+          await settled(); go(); await loading;
+        } finally { go(); ses.onHeadersReceived(null); }
+        await says("k3", false, true, `an answer from before ${s1.name}'s hold ended, after it`);
+        await play(ALL);
+        if (!(await waitFor(async () => (await line()) === "All · k1", 7000, 50))) v.push(`played on All: the line says ${J(await line())} (want "All · k1")`);
+      } finally { await http("POST", "/apply", { path: pathOf("k1") }); }
+      return v;
+    });
+
+    await cell("screens:status:readFails", async () => {
+      const v = [], { s1, s2 } = await bars(["k2"]), want = `${s1.name} · k1 · ${s2.name} · k2`;
+      const ses = win.webContents.session.webRequest; let n = 0;
+      ses.onBeforeRequest({ urls: [`${U}/screens*`] }, (d, cb) => cb({ cancel: d.method === "GET" && n++ === 0 }));
+      try { await load(); } finally { ses.onBeforeRequest(null); }
+      if (!(await waitFor(async () => (await bar()).line === want, 7000, 50))) v.push(`the line says ${J((await bar()).line)} (want ${J(want)})`);
+      if (!(await car())) v.push("no screens to turn through");
+      if (n < 2) v.push(`the page read the screens ${n} time(s): proved nothing`);
+      return v;
+    });
 
     await cell("screens:status:stopFails", async () => {
       const v = []; await bars();

@@ -17,6 +17,7 @@ public static class ScreenOps
     public static ScreensView View()
     {
         FocusedOutput.Refresh(); // the compositor may have started, or gone, since it was last asked
+        foreach (var id in LiascapePlayerScreens.OwnTargets().Prepend("all")) PlayerProgram.For(id).ReadHold(); // as the player has it
         return LiascapePlayerScreens.View();
     }
 

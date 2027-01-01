@@ -79,6 +79,15 @@ public sealed class PlayerProgram
     private List<MissedEdits.Before> _barWas = [];
     private long _barWasUntil;
     private int _barWasTaken; // how many of them came before the last edit the player took: the next one is the list it holds
+    // "keep playing this one" as the player has it (its `keep`; no event names a change of it, so each of ours is noted here and
+    // another process's is read: ReadHold). `_keepN`: how often it was noted, so an older answer never replaces a newer one.
+    // `_loading`: Plays still on their way, which end it. `_said`: what the pages were last told
+    // `_holdRead`: one read of it at a time, from the question until it is noted, so the last answer counts (the worker may wait
+    // for another's, QuickMs at most each)
+    private readonly object _holdRead = new();
+    private bool _keep, _said;
+    private int _keepN, _loading;
+    private volatile bool _keepUnsure; // a request of ours for it failed (a stall): the player may have taken it all the same
     private JsonElement? _sentItems, _sentDefaults; // the last items / defaults sent (a push that changes nothing sends nothing)
 
     private LiascapePlayerClient C => LiascapePlayerClient.Shared;
@@ -126,10 +135,18 @@ public sealed class PlayerProgram
         }
         LiascapePlayerMedia.Hook();
         client.StartEvents();
+        lock (_holdRead) if (!Seed(client)) return;
+        SayHold();
+    }
+
+    // (under `_holdRead`) false: no answer
+    private bool Seed(LiascapePlayerClient client)
+    {
         JsonElement st;
+        int keepN; lock (_lock) keepN = _keepN;
         try { st = client.Call("state", null, LiascapePlayerClient.QuickMs); }
-        catch (LiascapePlayerException e) { LiascapePlayerClient.Log($"program sync: state failed — {e}"); return; }
-        bool exists = false; string? path = null; int index = -1;
+        catch (LiascapePlayerException e) { LiascapePlayerClient.Log($"program sync: state failed — {e}"); return false; }
+        bool exists = false, keep = false; string? path = null; int index = -1;
         if (st.TryGetProperty("programs", out var progs) && progs.ValueKind == JsonValueKind.Array)
             foreach (var pr in progs.EnumerateArray())
                 if (Str(pr, "id") == Id)
@@ -137,6 +154,7 @@ public sealed class PlayerProgram
                     exists = true;
                     path = pr.TryGetProperty("path", out var pp) && pp.ValueKind == JsonValueKind.String ? pp.GetString() : null;
                     index = pr.TryGetProperty("index", out var ix) && ix.ValueKind == JsonValueKind.Number ? ix.GetInt32() : -1;
+                    keep = pr.TryGetProperty("keep", out var kp) && kp.ValueKind == JsonValueKind.True;
                 }
         string? key = null; List<string>? paths = null;
         if (exists)
@@ -152,7 +170,9 @@ public sealed class PlayerProgram
             // ours stays ours (the model's paths); else the player's, and an edit it hasn't got waits (`_barWas`)
             if (_model == null) { _paths = paths; _wantKey = null; }
             _sentItems = _sentDefaults = null;   // a new process: compare against what it really holds
+            if (keepN == _keepN) _keep = keep;
         }
+        return true;
     }
 
     // `serve` start: the mirror, seeded from the player's program (an app restart: it never stopped). A legacy
@@ -192,7 +212,8 @@ public sealed class PlayerProgram
                 lock (_lock) _exists = true;
                 break;
             case "program.destroyed":
-                lock (_lock) { _exists = false; _path = null; _index = -1; }
+                lock (_lock) { _exists = false; _path = null; _index = -1; NoteHold(false); }
+                SayHold();
                 break;
             case "program.current":
                 var path = Str(e, "path");
@@ -202,6 +223,7 @@ public sealed class PlayerProgram
                     _ = Task.Run(() =>
                     {
                         try { PlayerHelper.OnProgramSwitched(path, Target); } catch (Exception ex) { LiascapePlayerClient.Log($"OnProgramSwitched threw: {ex.Message}"); }
+                        ReadHold(); // another process's Play ends it too
                         LiascapePlayerMedia.UpgradeAfterCommit(); // a stale player restarts onto the new build between switches
                     });
                 break;
@@ -235,9 +257,11 @@ public sealed class PlayerProgram
             _epoch++;
             _paths = spec.Items.Select(i => i.Path).ToList();
             _wantKey = null; _barWas.Clear();
+            _loading++;
             _exists = true; // /current.timed at once; the events confirm (or LoadNow clears it on failure)
             _key = spec.Key;
         }
+        SayHold(); // a Play ends it: said now, so no view sent before the player has the Play brings it back on a page
         DropMissed(); // the items of a Play are its own, for the next app too
         return LiascapePlayerMedia.QueueEssential<string?>(() =>
         {
@@ -246,6 +270,8 @@ public sealed class PlayerProgram
             catch (Exception e) { LiascapePlayerClient.Log($"program: loading the rotation threw — {e.Message}"); return e.Message; }
             finally
             {
+                lock (_lock) _loading--;
+                SayHold();
                 // A Play that starts no switch (the same playlist resumed where it plays, nothing playable, a load that
                 // failed) gets no `program.current`: every page is told what plays now instead, so a pressed Play's
                 // "Starting" ends (the UI's store startPlay waits for the next wallpaper-changed). Off the queue's worker,
@@ -298,12 +324,14 @@ public sealed class PlayerProgram
                     ["id"] = Id,
                     ["props"] = create,
                 }, LiascapePlayerClient.QuickMs);
+                lock (_lock) NoteHold(false);
             }
             else
             {
                 // a refused key fails the load too: the items after it would take the old playlist's resume point
                 foreach (var (prop, value) in props) SetProp(client, prop, value, throwOnError: prop is "key" or "items");
-                SetProp(client, "keep", false); // a Play starts the rotation: "keep playing this one" ends
+                // a Play starts the rotation: "keep playing this one" ends
+                if (SetProp(client, "keep", false)) lock (_lock) NoteHold(false); else _keepUnsure = true;
             }
             lock (_lock) { _sentItems = J(props.First(x => x.prop == "items").value); _sentDefaults = J(spec.Defaults); _known = true; _gen = client.Generation; _genOf = client; }
             if (unpause)
@@ -334,6 +362,7 @@ public sealed class PlayerProgram
         }
         finally
         {
+            SayHold();
             LiascapePlayerMedia.InvalidateSources();
             // no switch to bring it: the sync ahead of the load left the layout to it
             if (!switching && LiascapePlayerScreens.LayoutFor(Target, LiascapePlayerMedia.Fit(s)) != null) _ = LiascapePlayerScreens.Sync();
@@ -365,7 +394,9 @@ public sealed class PlayerProgram
         {
             had = _exists || _model != null || !SeededFor(C);
             _model = null; _paths = null; _exists = false; _path = null; _index = -1; _wantKey = null; _barWas.Clear(); _epoch++;
+            NoteHold(false);
         }
+        SayHold();
         DropMissed();
         if (!had) return;
         LiascapePlayerMedia.QueueEssential(DestroyNow);
@@ -434,7 +465,9 @@ public sealed class PlayerProgram
         {
             if (_model != null) return null; // played since
             _paths = null; _exists = false; _path = null; _index = -1; _wantKey = null; _barWas.Clear(); _epoch++;
+            NoteHold(false);
         }
+        SayHold();
         DropMissed(); // the bar edited before the pick or after it: the next Play's alone
         DestroyNow();
         return by;
@@ -443,7 +476,8 @@ public sealed class PlayerProgram
     // `stop` (the player destroys every program itself): forget it.
     public void Forget()
     {
-        lock (_lock) { _model = null; _paths = null; _exists = false; _path = null; _index = -1; _wantKey = null; _barWas.Clear(); _sentItems = _sentDefaults = null; _epoch++; }
+        lock (_lock) { _model = null; _paths = null; _exists = false; _path = null; _index = -1; _wantKey = null; _barWas.Clear(); _sentItems = _sentDefaults = null; _epoch++; NoteHold(false); }
+        SayHold();
         DropMissed();
     }
 
@@ -479,18 +513,47 @@ public sealed class PlayerProgram
             if (!client.SocketExists) return null;
             if (Get(client, "keep") is not { } have) return null; // no_such_node (no rotation) or no answer
             bool want = have.ValueKind != JsonValueKind.True;
-            if (!SetProp(client, "keep", want)) return null;
+            if (!SetProp(client, "keep", want)) { _keepUnsure = true; return null; }
+            lock (_lock) NoteHold(want);
+            SayHold();
             LiascapePlayerClient.Log($"program: keep {(want ? "on — the rotation holds" : "off — the rotation resumes")} ({Path.GetFileName(CurrentPath ?? "")})");
             return want;
         });
         return t.Wait(5000) ? t.Result : null;
     }
 
-    // `prog:main.keep` now (false: off, or no rotation). A quick read for /current.
-    public bool Kept()
+    // Whether it holds what plays: the screens' view has it for each place (ScreensView.AllLooping, ScreenView.Looping), the one
+    // place a page reads it. Guards: probe-screens screens:status:loop*, matrix cli:loopEnds
+    // No I/O: a view made while a Play loads must not seed the mirror from before it.
+    public bool Looping { get { lock (_lock) return Holds; } }
+
+    // (under `_lock`)
+    private bool Holds => _exists && _keep && _loading == 0;
+    private void NoteHold(bool keep) { _keep = keep; _keepN++; }
+
+    // Every page is told when it changed (WS `screens-changed`), whatever set or ended it. Off this thread: callers hold locks
+    private void SayHold()
     {
-        if (!C.SocketExists || !IsActive) return false;
-        return Get(C, "keep") is { ValueKind: JsonValueKind.True };
+        lock (_lock)
+        {
+            if (_said == Holds) return;
+            _said = Holds;
+        }
+        if (LiascapePlayerScreens.OnChanged != null) _ = Task.Run(LiascapePlayerScreens.Announce);
+    }
+
+    // The player's own word: what another process did to it, or a request of ours whose answer never came
+    internal void ReadHold()
+    {
+        if (!IsActive) return;
+        lock (_holdRead) // Guard: player-selftest HoldReadAssertions
+        {
+            int n; lock (_lock) n = _keepN;
+            if (Get(C, "keep") is not { } keep) return;
+            _keepUnsure = false;
+            lock (_lock) if (n == _keepN && _loading == 0) _keep = keep.ValueKind == JsonValueKind.True;
+        }
+        SayHold();
     }
 
     // ---- user switches (thin verbs; essential — a keybind's intent) -------------------------------------------
@@ -965,7 +1028,7 @@ public sealed class PlayerProgram
     // that differs from the model (with its settings, items + defaults recomputed now) is set. No model (this backend
     // didn't load the program) → the player's own program stands, on what is saved now (Reconcile): a save made while it
     // restarted reached nobody.
-    public void Reapply() => LiascapePlayerMedia.QueueSet($"{Id}:reapply", ReapplyNow);
+    public void Reapply() => LiascapePlayerMedia.QueueSet($"{Id}:reapply", () => { ReapplyNow(); EnsureSynced(); if (_keepUnsure) ReadHold(); });
 
     // the self-test's hook between ReapplyNow's read of the model and its rebuild (an End landing in that gap)
     internal static Action<PlayerProgram>? AfterReapplyRead;

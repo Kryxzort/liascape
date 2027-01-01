@@ -509,12 +509,15 @@ public static class LiascapePlayerMedia
             {
                 var target = TargetOfCorr(corr);
                 if (target == "all") _lastCur = bPath;
+                if (Str(e, "effect_id").Length == 0) _cutting[target] = (corr, bPath, Environment.TickCount64);
+                else _cutting.TryRemove(target, out _); // `cur:` names an effect's B from its start
                 RecentWallpapers.NoteSoon(bPath);
                 PlayerHelper.AnnounceWallpaper(bPath, target);
                 _ = Task.Run(MeasureShown);
             }
             return;
         }
+        foreach (var c0 in _cutting) if (c0.Value.Corr == corr) _cutting.TryRemove(c0);
         Interlocked.Increment(ref _eventOutcomes);
         Record(corr, outcome);
         // our latest switch FAILED (a file mpv can't play): A stays on screen, but every client was told B when it was
@@ -693,6 +696,7 @@ public static class LiascapePlayerMedia
         _recent.Clear();
         _startedAt.Clear();
         _onStarted.Clear();
+        _cutting.Clear();
         _lastCorr = null;
         _lastCorrOf.Clear();
         if (_intent is { } it) _intent = it with { Corr = null }; // corr ids start over in the new process
@@ -2377,10 +2381,18 @@ public static class LiascapePlayerMedia
     // "nothing shows". All's answer is remembered for CurrentPathOrLast.
     private static string? CurrentPath(string target, out bool answered)
     {
+        if (_cutting.TryGetValue(target, out var cut) && Environment.TickCount64 - cut.At < CutMs) { answered = true; return cut.B; }
         var path = CurOf(target, "path", out answered) is JsonElement { ValueKind: JsonValueKind.String } v && v.GetString() is { Length: > 0 } s ? s : null;
         if (answered && target == "all") _lastCur = path;
         return path;
     }
+
+    // A cut that started, by target: the player swaps the picture once A's sound has faded out (30 ms), and `cur:` names A until
+    // then. Every page was told B at the start; an answer or a screens-changed that still said A would put it back, with no
+    // event to correct it. Over at the cut's outcome (CutMs: an outcome lost in a reconnect).
+    // Guards: player-selftest ScreenLayoutAssertions, CutWindowAssertions, probe-screens screens:status:loopEnds
+    private const int CutMs = 1000;
+    private static readonly ConcurrentDictionary<string, (string Corr, string B, long At)> _cutting = new();
 
     // `cur:<output>.<prop>` of a target's first output that shows something; All's while no screen has its own = `cur:*` (GetCur)
     private static JsonElement? CurOf(string target, string prop, out bool answered)

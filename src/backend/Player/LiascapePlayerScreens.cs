@@ -11,14 +11,15 @@ namespace Liascape.Player;
 
 // One screen as the API shows it (`GET /screens`, WS `screens-changed`). `Part`: which part of one picture across the
 // screens it draws (ScreenSpan.Parts), null while it shows a whole one. `Heard`: "Sound from" lets it be heard.
+// `Looping`: its own playlist holds what plays (`toggle-loop-current`); never true while it follows All (`AllLooping`).
 [Liascape.Web.ApiShape] public sealed record ScreenView(string Id, string Name, string Connector, bool Connected, bool Use, bool Follows,
     string Make, string Model, string Serial, int X, int Y, int Width, int Height, int LogicalWidth, int LogicalHeight,
-    string? Fit, int? FpsCap, int? SceneFps, int? Volume, bool Muted, double? Speed, bool AllowScenes, string? Playing, int[]? Part, bool Heard);
+    string? Fit, int? FpsCap, int? SceneFps, int? Volume, bool Muted, double? Speed, bool AllowScenes, string? Playing, int[]? Part, bool Heard, bool Looping);
 
 // Every screen in the carousel's order (connected or not) and the rules on All. `SoundBy`: the entry of `SoundFrom` that
 // says who is heard now, null while the screens show one thing (or nothing has sound).
 [Liascape.Web.ApiShape] public sealed record ScreensView(List<ScreenView> Screens, string Keybinds, List<string> SoundFrom, string? SoundBy, string Picked, string? AllPlaying,
-    string? ScenesBlockedOnAll, bool KnowsFocus, bool Span, string? SpanFit);
+    string? ScenesBlockedOnAll, bool KnowsFocus, bool Span, string? SpanFit, bool AllLooping);
 
 // The screens on liascape-player: every output the player has is matched to its setup in `screens.json`
 // (`ScreenIdentity.Match`; a new one is added following All), and each output's `group` (`all`, or the screen's id while
@@ -400,26 +401,49 @@ public static class LiascapePlayerScreens
             string? playing = !connected ? null : seen.GroupOf.TryGetValue(c!, out var g) && shown.TryGetValue(g, out var p) ? p : null;
             return new ScreenView(s.Id, s.Name, connected ? c! : s.Connector, connected, s.Use, s.Follow, s.Make, s.Model, s.Serial,
                 s.X, s.Y, s.Width, s.Height, s.LogicalWidth, s.LogicalHeight, s.Fit, s.FpsCap, s.SceneFps, s.Volume, s.Muted, s.Speed, s.AllowScenes, playing,
-                connected ? parts.GetValueOrDefault(c!) : null, !connected || heard == null || heard.Contains(c!));
+                connected ? parts.GetValueOrDefault(c!) : null, !connected || heard == null || heard.Contains(c!),
+                !s.Follow && PlayerProgram.For(s.Id).Looping);
         }).ToList();
         string? soundBy = by.Length == 0 ? null : by is ScreenRules.AllSound or ScreenRules.Loudest ? by : seen.ConnectorOf.FirstOrDefault(kv => kv.Value == by).Key;
         return new ScreensView(list, f.Keybinds, f.SoundFrom, soundBy, f.Picked, allPlaying,
             ScreenRules.ScenesBlockedOnAll(ScreenIdentity.InOrder(f.Screens), seen.ConnectorOf.Keys.ToList()),
-            FocusedOutput.Known, f.Span, f.SpanFit);
+            FocusedOutput.Known, f.Span, f.SpanFit, PlayerProgram.All.Looping);
     }
 
     // WS `screens-changed` with the whole view, when it differs from the one last sent
+    private const int AnnounceTries = 3, AnnounceLaterMs = 200;
+    private static int _announceLater; // 1: a later try waits
     public static void Announce()
     {
         lock (_announceLock) // read and sent as one, so an older view never goes out after a newer one
+            for (int i = 0; i < AnnounceTries; i++)
+                if (Announced()) return;
+        // wallpapers keep switching while it is read: again a little later and off this thread, which may be the ordered
+        // worker's (SyncNow): every switch, setting and stop waits behind it. Guard: player-selftest ScreenSyncAssertions
+        if (System.Threading.Interlocked.Exchange(ref _announceLater, 1) == 0)
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(AnnounceLaterMs);
+                Volatile.Write(ref _announceLater, 0);
+                Announce();
+            });
+    }
+
+    // (under `_announceLock`) What plays is in the view too: one read before a switch and sent after that switch's
+    // `wallpaper-changed` would put the old wallpaper back on every page, so it isn't sent: false. Guard: probe-screens
+    // screens:status:loopEnds
+    private static bool Announced()
+    {
+        int since = PlayerHelper.WallpaperAnnouncements;
+        var v = View();
+        var json = JsonSerializer.Serialize(v);
+        return PlayerHelper.IfNoneAnnounced(since, () =>
         {
-            var v = View();
-            var json = JsonSerializer.Serialize(v);
             if (json == _announced) return;
             _announced = json;
             try { OnChanged?.Invoke(v); }
             catch (Exception e) { LiascapePlayerClient.Log($"screens-changed threw: {e.Message}"); }
-        }
+        });
     }
 
     // ---- serials the compositor reports outside wl_output (hyprctl / swaymsg / wlr-randr) ----------------------------

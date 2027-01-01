@@ -79,6 +79,10 @@ paths:
 - `library-item-changed` and `settings-changed` carry only the changed fields; the UI merges them (every UI save posts its whole copy, so a missed merge reverts a backend change).
 - `wallpaper-changed {path, screen}` is the only source of "what plays" for the UI (sent at B's effect start; `screen` = `"all"` or the screen with its own wallpaper it plays on).
 - `screens-changed` carries the whole `GET /screens` view, sent only when it differs from the last one sent (`LiascapePlayerScreens.Announce`).
+- "Keep playing this one" reaches the pages in that view alone (`allLooping`, each screen's `looping`), from
+  `PlayerProgram`'s mirror: the player sends no event for its `keep`, so whatever changes it here goes through `NoteHold`
+  and `SayHold`, and what another process did is read back (`ReadHold`). Guard: probe-screens `screens:status:loop*`, matrix
+  `cli:loopEnds`.
 - A page re-reads everything on WS reopen (`store.resync()`); never rely on `library-synced` reaching an open page.
 
 ## Feature health (`GET /health/features`, `Helpers/FeatureHealth.cs`)

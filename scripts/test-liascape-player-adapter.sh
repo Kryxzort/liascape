@@ -3706,7 +3706,16 @@ step_moves "keybinds act on every screen: bare liascape next → prog:main and $
 # with the app closed the command runs here, and agrees
 backend_down
 step_moves "no backend: liascape next --screen $S2 → only $P2 moved" 0 1 scli next --screen "$S2"
+# the loop it holds is the player's: one set with the app closed is in the next backend's view, on its own place alone, and
+# one a command ends there is gone from it
+scli toggle-loop-current --screen "$S2"
+[ "$(oget "$P2.keep")" = true ] || bad "no backend: toggle-loop-current --screen $S2 → $P2.keep $(oget "$P2.keep") — proved nothing"
 backend_up backend-screens3.log
+loops() { scr | jq -c --arg id "$S2" '[.allLooping, (.screens[] | select(.id == $id) | .looping)]'; }
+waitfor 5000 eval '[ "$(loops)" = "[false,true]" ]' && ok "a loop set on $S2 with the app closed → the new backend's /screens says so, All's not" \
+  || bad "a loop set with the app closed: [allLooping, $S2's looping] $(loops) (want [false,true])"
+scli toggle-loop-current --screen "$S2"
+waitfor 5000 eval '[ "$(loops)" = "[false,false]" ]' && ok "…let go by a command → gone from it" || bad "let go: $(loops) (want [false,false])"
 echo "== screens: the focused screen"
 # "Keybinds act on: The focused screen" and `--screen focused`: the compositor says which one it is (Helpers/FocusedOutput.cs).
 # Stand-ins for Hyprland's socket in this test's own runtime dir ($T/rt), $T/focus.<signature> naming the output each one

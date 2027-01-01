@@ -650,6 +650,7 @@ export interface ScreenView {
   playing?: string | null;
   part?: number[] | null;
   heard?: boolean;
+  looping?: boolean;
 }
 export interface ScreensFile {
   screens?: ScreenSetup[];
@@ -671,6 +672,7 @@ export interface ScreensView {
   knowsFocus?: boolean;
   span?: boolean;
   spanFit?: string | null;
+  allLooping?: boolean;
 }
 export interface ServerHostActionReq {
   name?: string;
@@ -737,8 +739,6 @@ export interface ServerHostCurrentAnswer {
   playing?: boolean;
   timed?: boolean;
   position?: number | null;
-  keep?: boolean;
-  keeps?: Record<string, boolean>;
   paused?: boolean;
   scenesBlocked?: string | null;
   vramHold?: string | null;

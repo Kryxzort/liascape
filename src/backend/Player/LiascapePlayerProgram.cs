@@ -226,7 +226,6 @@ public static class LiascapePlayerProgram
     public static bool PrevIsNoOp() => A.PrevIsNoOp();
     public static bool? ToggleKeep() => A.ToggleKeep();
     internal static bool SwitchedOn(int generation) => A.SwitchedOn(generation);
-    public static bool Kept() => A.Kept();
     public static void Next() => A.Next();
     public static void Prev() => A.Prev();
     public static void Random() => A.Random();

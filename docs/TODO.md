@@ -569,10 +569,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 - [ ] The web API's plain `{error}` refusals under the UI's compile-time check (`scripts/test-backend-api-shapes.sh`): they
       are still anonymous objects (`ErrorAnswer`, `src/backend/Web/ErrorAnswer.cs`, covers only the ones that say more), so a
       renamed `error` in one would show the path and status instead of the words.
-- [ ] "Looping this one" outlives the loop when it ends outside the window: a Play or an apply from the tray, the switcher, a
-      command or another window lifts the hold in the player, but sends the open page nothing about it, so the now-playing
-      line and the item sidebar say it still loops until a reload (`kept` in `app/ui/src/store/index.ts`; the page clears it
-      only for its own Plays). Found reading the code, not reproduced.
 - [ ] The adapter-vs-schema check (`scripts/check-player-api-schema.py`) resolves a field to the shape that produces it:
       a read of `p` from `state.programs[]` is checked against `ProgramStatus` (a rename of `path` there is missed while
       another shape still has a `path`), and a compared string (`Str(p, "phase") is "scheduled"`) against that shape's

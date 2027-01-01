@@ -142,7 +142,7 @@ mutant events.ts "usedMib: number;" "usedMiB: number;" 'scene-vram-stopped.usedM
 mutant backend.gen.ts $'export interface EventsPauseChanged {\n  paused?: boolean;' \
   $'export interface EventsPauseChanged {\n  isPaused?: boolean;' 'pause-changed.paused'
 mutant backend.gen.ts $'export interface ClipStoreQualitiesAnswer {\n  qualities?:' $'export interface ClipStoreQualitiesAnswer {\n  levels?:' '"qualities"'
-mutant backend.gen.ts "  keeps?: Record<string, boolean>;" "  held?: Record<string, boolean>;" '"keeps"'
+mutant backend.gen.ts "  screens?: Record<string, string>;" "  shows?: Record<string, string>;" '"screens"'
 mkdir -p "$T/cs"
 echo 'EventBus.Broadcast("pause-changed", new { paused = true });' > "$T/cs/a.cs"
 echo 'EventBus.Broadcast("pause-changed", new Events.MuteChanged(true));' > "$T/cs/b.cs"
