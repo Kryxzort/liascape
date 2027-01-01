@@ -588,10 +588,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       3. A picture cut off by a full disk is kept as the card's still or trimmed GIF for good: `ExtractStill` and
          `CacheGifTrimmed` (`ServerHost.cs`) take any file that isn't empty, whatever ffmpeg's exit code. An error page
          answered with 200 is kept as the preview too (`DownloadPreview` checks no first bytes).
-      4. A video whose size ffprobe couldn't read in 20 s (a busy or sleeping disk) has no preview clip until a restart, and is
-         remembered as broken (`ClipStore.Probe` keeps the failure); a clip that failed isn't tried again for an hour though
-         its file was replaced (`ClipStore._failed` has no file stamp); and a card told once that there is no clip never asks
-         again (`useClipSrc`).
       5. Liascape opened again while its worker still makes previews can delete the clip being written (`ClipStore.Sweep` takes
          every temporary file, before the worker has stopped); one that ends in those seconds is remembered as broken and
          no longer made ahead of its card. Leave the ones written to in the last minutes.

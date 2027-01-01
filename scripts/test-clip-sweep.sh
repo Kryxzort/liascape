@@ -36,6 +36,8 @@
 #     ones) shrinks their clips at the quality they have now, never back to the old one.
 # 14. a start while the drive of linked items isn't mounted (a Steam item's folder link, an import's file link) keeps their
 #     clips, played again as they were once it is back; the clip of an item whose own file is gone goes.
+# 15. a size ffprobe couldn't read in its time (a sleeping disk) is asked again, for the card and for the previews made ahead;
+#     a file that is broken is probed once; a clip that failed is tried again once its file is replaced, not before.
 # Never touches ~/.config/liascape, ~/.cache or the real library; everything it started is stopped on exit.
 #
 # Usage: scripts/test-clip-sweep.sh [--no-build]   LIASCAPE_BACKEND_DLL=<dll>: another backend build (a RED run).
@@ -504,6 +506,59 @@ check "the clips of what is on the drive stay" "$(clipsof "$STEAM")$(clipsof "$(
 mv "$T/unplugged" "$T/drive"
 check "the drive back: the same clips play" "$(vof "$STEAM") / $(vof "$(P lnk)")" "$steam0 / $lnk0"
 rm -f "$T/no-hold"
+stopbe
+
+echo "== 15. what couldn't be read is asked again, what is broken isn't"
+# the backend's ffprobe hangs on a file under a folder $T/hang names (one, or more with | between), its ffmpeg fails a full clip of one $T/failenc names;
+# each call on a file of the library is written down
+mkdir -p "$T/ff15"
+for t in ffprobe ffmpeg; do printf '#!/usr/bin/env bash\necho "$*" >> "%s/%s.calls"\n' "$T" $t > "$T/ff15/$t"; chmod +x "$T/ff15/$t"; done
+printf 'h=$(cat "%s/hang" 2>/dev/null); re="/($h)/"; [ -n "$h" ] && [[ "$*" =~ $re ]] && { echo $$ > "%s/hung"; exec sleep 60; }\nexec "%s" "$@"\n' "$T" "$T" "$(command -v ffprobe)" >> "$T/ff15/ffprobe"
+printf 'h=$(cat "%s/failenc" 2>/dev/null); [ -n "$h" ] && [[ "$*" == *"-t 300 "*"/$h/"* ]] && exit 1\nexec "%s" "$@"\n' "$T" "$(command -v ffmpeg)" >> "$T/ff15/ffmpeg"
+calls() { grep -c -- "$2" "$T/$1.calls" 2>/dev/null; }
+vid() { ffmpeg -nostdin -loglevel error -y -f lavfi -i "testsrc2=size=640x360:rate=30" -t "$2" -c:v libx264 -preset ultrafast -pix_fmt yuv420p "$1" || bad "ffmpeg can't make $1"; }
+for n in s1 s2 br en; do mkdir -p "$LIB/imported/$n"; done
+vid "$(P s1)" 5; cp "$(P s1)" "$(P s2)"; vid "$(P en)" 12; head -c 20000 /dev/urandom > "$(P br)"
+jq -c '. + {s1: {title: "s1"}, s2: {title: "s2"}, br: {title: "br"}, en: {title: "en"}}' "$LIB/imported/index.json" > "$T/idx" && cp "$T/idx" "$LIB/imported/index.json"
+echo "held by the test" > "$T/no-hold"; echo s1 > "$T/hang"
+P14=$PATH; export PATH=$T/ff15:$PATH LIASCAPE_CLIP_PROBE_RETRY_MS=2000
+start run11
+vp() { api "$U/clip?path=$(jq -rn --arg p "$(P "$1")" '$p|@uri')&info=1&w=300&h=180&q=high" | jq -r '[.v != null, .full, .pending] | join(" ")'; }
+check "a size not read in time: no clip yet, ask again" "$(vp s1)" "false false true"
+rm -f "$T/hang"
+for _ in $(seq 1 100); do [ "$(vp s1)" = "true true false" ] && break; sleep 0.3; done
+check "the disk awake again: the card has its clip" "$(vp s1)" "true true false"
+for _ in $(seq 1 8); do br=$(vp br); sleep 0.5; done
+check "a broken file: no clip, nothing to wait for" "$br" "false false false"
+check "a broken file is probed once" "$(calls ffprobe /br/)" 1
+echo en > "$T/failenc"
+for _ in $(seq 1 100); do vp en >/dev/null; [ "$(calls ffmpeg '-t 300 .*/en/')" -ge 1 ] && break; sleep 0.3; done
+for _ in $(seq 1 8); do en=$(vp en); sleep 0.5; done
+check "a clip that failed isn't tried again for the same file" "$(calls ffmpeg '-t 300 .*/en/') $en" "1 true false false"
+# after a restart, neither size read in time: en has only its stand-in, s1 its full High clip
+stopbe; echo 'en|s1' > "$T/hang"
+start run11b
+vq() { api "$U/clip?path=$(jq -rn --arg p "$(P "$1")" '$p|@uri')&info=1&w=300&h=180&q=$2" | jq -r '[.v != null, .full, .pending, .q] | map(tostring) | join(" ")'; }
+vq en high > "$T/en.was" & a1=$!; vq s1 high > "$T/s1.was" & a2=$!; vq s1 "low&exact=1" > "$T/s1x.was" & a3=$!
+wait $a1 $a2 $a3; rm -f "$T/hang"
+check "its size not read: a card with only a stand-in asks again" "$(cat "$T/en.was")" "true false true high"
+check "its size not read: a card with its full clip doesn't" "$(cat "$T/s1.was")" "true true false high"
+check "its size not read: Settings' preview gets no clip of another quality" "$(cat "$T/s1x.was")" "false false true null"
+for _ in $(seq 1 60); do s1x=$(vq s1 "low&exact=1" | cut -d' ' -f1,4); [ "$s1x" = "true low" ] && break; sleep 0.5; done
+check "the disk awake again: Settings' preview has its own" "$s1x" "true low"
+rm -f "$T/failenc"; vid "$(P en)" 13
+for _ in $(seq 1 60); do en=$(vp en); [ "$en" = "true true false" ] && break; sleep 0.5; done
+check "its file replaced: its clip is made" "$en" "true true false"
+# the previews made ahead: s2 first (on screen), its size unreadable at first
+rm -f "$T/hung"; echo s2 > "$T/hang"; rm -f "$T/no-hold"
+box s2 400 240
+for _ in $(seq 1 100); do [ -s "$T/hung" ] && break; sleep 0.3; done
+[ -s "$T/hung" ] || bad "s2 was never looked at (proved nothing)"
+for _ in $(seq 1 100); do kill -0 "$(cat "$T/hung")" 2>/dev/null || break; sleep 0.3; done   # until it is out of its time
+rm -f "$T/hang"
+waitlog 'previews: made .*clip.* for s2' 1 60 && ok "made ahead of its card once the disk is awake" || bad "s2 has no clip made ahead: $(grep "s2" "$LOG" | tail -2)"
+check "not remembered as broken" "$(grep -c "can't make the clip of .*/s2/" "$LOG")" 0
+export PATH=$P14
 stopbe
 
 echo "RESULT pass=$PASS fail=$FAIL"

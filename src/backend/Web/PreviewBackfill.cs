@@ -113,6 +113,20 @@ public static class PreviewBackfill
         Interlocked.Exchange(ref _again, 1);
         _ = Task.Run(PlanLoop);
     }
+    // a plan once `at` has come: one wait at a time, the earliest (each plan that meets an unread file again sets the next)
+    private static Timer? _later;
+    private static DateTime _laterAt = DateTime.MaxValue;
+    private static void KickAt(DateTime at, string why)
+    {
+        lock (_lock)
+        {
+            if (at >= _laterAt) return;
+            _laterAt = at;
+            _later?.Dispose();
+            var wait = at - DateTime.UtcNow + TimeSpan.FromMilliseconds(100);
+            _later = new Timer(_ => { lock (_lock) _laterAt = DateTime.MaxValue; Kick(why); }, null, wait > TimeSpan.Zero ? wait : TimeSpan.Zero, Timeout.InfiniteTimeSpan);
+        }
+    }
     private static void PlanLoop()
     {
         while (true)
@@ -326,12 +340,14 @@ public static class PreviewBackfill
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         using var watch = new Timer(_ => { if (RefreshHold() != null) try { stop.Cancel(); } catch (ObjectDisposedException) { } },
             null, HOLD_POLL, HOLD_POLL);
-        var r = ClipStore.MakeBackfillClip(file, b.W, b.H, q < 0 ? 1 : q, stop.Token);
+        var r = ClipStore.MakeBackfillClip(file, b.W, b.H, q < 0 ? 1 : q, stop.Token, out var again);
         if (r == ClipStore.BackfillClip.Stopped)
         {
             Console.WriteLine($"previews: stopped the clip of {Path.GetFileName(file)} ({(ct.IsCancellationRequested ? ClipStore.StopReason ?? "the quality changed" : _held ?? "stopped")})");
             return Result.Stopped;
         }
+        // its size couldn't be read now: neither made nor broken, planned again once it is worth another try
+        if (r == ClipStore.BackfillClip.Later) { KickAt(again, "a file that couldn't be read"); return Result.Done; }
         // Had: a card's own request made it meanwhile, nothing made here
         if (r == ClipStore.BackfillClip.Failed) return Fail(kind, file) ? Result.Done : Result.Stopped;
         if (r == ClipStore.BackfillClip.Made) made.Add(kind == Kind.GifClip ? "gif clip" : "clip");

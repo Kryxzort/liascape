@@ -111,25 +111,44 @@ public static class ClipStore
     private static void Delete(string name) { try { File.Delete(Path.Combine(Dir, name)); } catch { } }
 
     // ---- the source: its size and length, probed once per version of the file -----------------------------------------
-    private static readonly ConcurrentDictionary<string, Src?> _probed = new();
-    private static Src? Probe(string path, string stamp) => _probed.GetOrAdd(path + "|" + stamp, _ =>
+    // A size that couldn't be read just now (ffprobe out of its time on a busy or sleeping disk, a read error, a file that isn't
+    // there this moment) is no verdict on the file: it is asked again, after PROBE_RETRY, then twice as long each time (an hour
+    // at most), so a file that hangs every read costs one probe an hour. What ffprobe itself can't make sense of stays so until
+    // the file changes (the key holds its stamp). Guard: scripts/test-clip-sweep.sh case 15
+    private static readonly TimeSpan PROBE_RETRY = EnvMs("LIASCAPE_CLIP_PROBE_RETRY_MS", 60_000);
+    private sealed record Probed(Src? Src, int Tries = 0, DateTime? Again = null);
+    private static readonly ConcurrentDictionary<string, Lazy<Probed>> _probed = new();
+    private static Src? Probe(string path, string stamp) => ProbeOf(path, stamp).Src;
+    private static Probed ProbeOf(string path, string stamp)
     {
+        var key = path + "|" + stamp;
+        var known = _probed.GetOrAdd(key, _ => new(() => ReadSize(path, 1)));
+        if (known.Value.Again is not { } at || DateTime.UtcNow < at) return known.Value;
+        int tries = known.Value.Tries + 1;
+        _probed.TryUpdate(key, new(() => ReadSize(path, tries)), known);
+        return _probed[key].Value;
+    }
+    private static readonly string[] UNREAD = ["Input/output error", "No such file or directory", "Stale file handle", "No such device", "Transport endpoint is not connected"];
+    private static Probed ReadSize(string path, int tries)
+    {
+        Probed Later() => new(null, tries, DateTime.UtcNow + TimeSpan.FromMilliseconds(Math.Min(PROBE_RETRY.TotalMilliseconds * Math.Pow(2, Math.Min(tries, 20) - 1), 3_600_000)));
         try
         {
             var probe = ChildProcess.RunAsync("ffprobe",
                 ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height:format=duration", "-of", "json", path],
                 TimeSpan.FromSeconds(20)).GetAwaiter().GetResult();
-            if (probe.Exit == null) return null;
+            if (probe.Exit == null || (!probe.Ok && UNREAD.Any(e => probe.Err.Contains(e, StringComparison.Ordinal)))) return Later();
             using var j = JsonDocument.Parse(probe.Out);
             var s = j.RootElement.GetProperty("streams")[0];
             double dur = 0;
             if (j.RootElement.TryGetProperty("format", out var f) && f.TryGetProperty("duration", out var d))
                 double.TryParse(d.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out dur);
             int w = s.GetProperty("width").GetInt32(), h = s.GetProperty("height").GetInt32();
-            return w > 0 && h > 0 ? new Src(w, h, dur) : null;
+            return new(w > 0 && h > 0 ? new Src(w, h, dur) : null);
         }
-        catch { return null; }
-    });
+        catch (OperationCanceledException) { return Later(); } // the stop ended it
+        catch { return new(null); }
+    }
 
     // A gif preview played as a video ("Play GIF previews as videos", AppSettings.GifPreviewsAsVideo) is a clip like any other,
     // made from the .gif: it starts where the gif's leading fade-from-black ends, as /anim's trimmed gif does
@@ -211,8 +230,15 @@ public static class ClipStore
         Directory.CreateDirectory(Dir);
         var fi = new FileInfo(path);
         string item = ItemId(path), stamp = StampOf(fi);
-        var src = await Task.Run(() => Probe(path, stamp));
-        if (src == null) return new(null, false, false);
+        var probed = await Task.Run(() => ProbeOf(path, stamp));
+        if (probed.Src is not { } src)
+        {
+            // what was made of it before plays on (`exact`: only one of that quality); a size not read yet is "ask again" (the
+            // card asks only while `pending`) until there is a full clip
+            var own = ClipsOf(item).Where(c => c.Stamp == stamp && (!exact || c.Q == q)).ToList();
+            var had = Best(own.Where(c => c.Full)) ?? Best(own);
+            return new(had == null ? null : Stem(had), had is { Full: true }, had is not { Full: true } && probed.Again != null, had?.Q ?? 0);
+        }
         WriteSrc(item, path);
         int want = TargetWidth(src, boxW, boxH);
         var mine = ClipsOf(item).Where(c => c.Stamp == stamp).ToList();
@@ -424,7 +450,10 @@ public static class ClipStore
     }
     private static readonly object _lock = new();
     private static readonly Dictionary<string, Job> _jobs = new();
-    private static readonly Dictionary<string, DateTime> _failed = new(); // item|stamp|w|q → when: not retried for an hour
+    private static readonly Dictionary<string, (DateTime At, string Stamp)> _failed = new(); // item|w|q → when, and the file's stamp then
+    // not retried for an hour, while the file is the one that failed. Guard: scripts/test-clip-sweep.sh case 15
+    private static bool FailedLately(string key, string path) =>
+        _failed.TryGetValue(key, out var f) && DateTime.UtcNow - f.At < TimeSpan.FromHours(1) && f.Stamp == StampOf(new FileInfo(path));
     private static Job? _running;
     private static CancellationTokenSource? _runningCts;
     private static bool _idle;
@@ -438,7 +467,7 @@ public static class ClipStore
         lock (_lock)
         {
             if (_running is { Shrink: false } r && r.Item == item && r.W >= w && r.Q >= q) { r.Asked = DateTime.UtcNow; return; }
-            if (_failed.TryGetValue($"{item}|{w}|{q}", out var at) && DateTime.UtcNow - at < TimeSpan.FromHours(1)) return;
+            if (FailedLately($"{item}|{w}|{q}", path)) return;
             if (_jobs.TryGetValue(item, out var j) && !j.Shrink) { j.W = Math.Max(j.W, w); j.Q = Math.Max(j.Q, q); j.Asked = DateTime.UtcNow; }
             else _jobs[item] = new Job { Path = path, Item = item, W = w, Q = q, Asked = DateTime.UtcNow };
             _worker ??= Task.Run(Work);
@@ -600,7 +629,7 @@ public static class ClipStore
         else
         {
             try { File.Delete(tmp); } catch { }
-            if (!ct.IsCancellationRequested) lock (_lock) _failed[j.Sweep ? $"{j.Item}|sweep|{j.Q}" : $"{j.Item}|{j.W}|{j.Q}"] = DateTime.UtcNow;
+            if (!ct.IsCancellationRequested) lock (_lock) _failed[j.Sweep ? $"{j.Item}|sweep|{j.Q}" : $"{j.Item}|{j.W}|{j.Q}"] = (DateTime.UtcNow, stamp);
             else if (j.Sweep) Console.WriteLine($"clips: stopped re-making {Path.GetFileName(j.Path)} at {QUALITY[j.Q].Name}");
         }
     }
@@ -691,16 +720,24 @@ public static class ClipStore
     // The backfill's clip for a card of w × h device pixels (before the quality's factor) at quality q, when the item has no
     // full clip yet or a narrower one of q: the same clip a card on screen would get (Info), made on this worker at once (no
     // stand-in first).
-    internal enum BackfillClip { Made, Had, Failed, Stopped }
-    internal static BackfillClip MakeBackfillClip(string path, int boxW, int boxH, int q, CancellationToken ct)
+    // Later: its size couldn't be read now (`again`: when it is next worth a try)
+    internal enum BackfillClip { Made, Had, Failed, Stopped, Later }
+    internal static BackfillClip MakeBackfillClip(string path, int boxW, int boxH, int q, CancellationToken ct, out DateTime again)
     {
+        again = default;
         var fi = new FileInfo(path);
         if (!fi.Exists) return BackfillClip.Had; // gone meanwhile: nothing to make
         Directory.CreateDirectory(Dir);
         string item = ItemId(path), stamp = StampOf(fi);
         var had = Best(ClipsOf(item).Where(c => c.Full && c.Stamp == stamp));
-        var src = Probe(path, stamp);
-        if (src == null) return had != null ? BackfillClip.Had : BackfillClip.Failed;
+        var probed = ProbeOf(path, stamp);
+        if (probed.Src is not { } src)
+        {
+            if (had != null) return BackfillClip.Had;
+            if (probed.Again is not { } at) return BackfillClip.Failed;
+            again = at;
+            return BackfillClip.Later;
+        }
         int w = CardWidth(src, boxW, boxH, q);
         // a card's own job made it meanwhile, or it is another quality's (the sweep re-makes it, at the cards' width)
         if (had != null && (had.Q != q || had.W >= w)) return BackfillClip.Had;
@@ -841,7 +878,7 @@ public static class ClipStore
             // an item the list doesn't hold (its clip made at another quality since, an item outside the library on screen)
             if (!_settling && !_todo.Any(t => t.Item == item) && !(_running is { Sweep: true } r && r.Item == item))
             {
-                if (_failed.TryGetValue($"{item}|sweep|{q}", out var at) && now - at < TimeSpan.FromHours(1)) return false;
+                if (FailedLately($"{item}|sweep|{q}", path)) return false;
                 _todo.Add((item, path)); _swTotal++;
                 ReportLocked();
                 _worker ??= Task.Run(Work);
