@@ -101,6 +101,8 @@ export function ItemSide({ tab, w, lib, libTargets, hide, clearSel, onRemoved, o
   const globalSpeed = useStore((s) => (s.settings?.speed as number) ?? 1);
   const playing = useStore((s) => !!lib && s.playingPath === lib.videoPath);
   const looping = useStore(keptShown);
+  // a preset's properties are its base's: they change with the base's files too. Guard: probe-sidebar lib:propsUpdated
+  const baseFv = useStore((s) => (lib?.basePath ? s.libraryItems.find((i) => i.videoPath === lib.basePath)?.filesVersion : null));
   const applyItem = useStore((s) => s.applyItem);
   const openExternal = useStore((s) => s.openExternal);
   const patchItem = useStore((s) => s.patchLibraryItem);
@@ -703,7 +705,7 @@ export function ItemSide({ tab, w, lib, libTargets, hide, clearSel, onRemoved, o
           : "These are this wallpaper's own. Settings has the ones for all of them."}</Tip>}
         {/* a WE scene's own options (per item — not for a multi-selection: each scene has its own set) */}
         {lib && sceneProps && <ScenePropsEditor key={p} ref={sceneRef} path={p} place={place} onOwn={sceneOwn} preset={!!lib.isPreset}
-          fv={lib.isPreset ? [lib.filesVersion, lib.presetReason, lib.basePath].join("\u001f") : lib.filesVersion ?? null} onReady={() => setReady(true)} />}
+          fv={[lib.filesVersion, lib.presetReason, lib.basePath, baseFv].join("\u001f")} onReady={() => setReady(true)} />}
         {/* a Workshop item's comments, last: read once they scroll into view (the sidebar's open asks Steam for nothing more).
             Guard: probe-steam lib:ws:*, ws:comments */}
         {social && <CommentsSection workshopId={social} authorId={w?.authorId ?? null} />}

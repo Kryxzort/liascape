@@ -688,6 +688,11 @@ api -o "$T/still1.jpg" -w '%{http_code}' "$U/still?u=$WQ&w=64&fv=$WV1" > "$T/cod
 api -o "$T/still2.jpg" "$U/still?u=$WQ&w=64"
 check "/still with fv: answered as without it, the new picture" \
   "$(cat "$T/code") $(cmp -s "$T/still1.jpg" "$T/still2.jpg" && echo same) $(cmp -s "$T/still0.jpg" "$T/still1.jpg" || echo changed)" "200 same changed"
+# a Workshop update that changes only the scene's options: an open sidebar reads them again with the files version
+printf '{"type":"scene","file":"scene.json","title":"whole scene","general":{"properties":{"spin":{"order":1,"text":"Spin","type":"slider","value":2,"min":0,"max":10}}}}' > "$WE/940000006/project.json"
+WV2=$WV1; for _ in $(seq 1 50); do WV2=$(evt "$WS" | jq -r '.filesVersion // empty'); [ "$WV2" != "$WV1" ] && break; sleep 0.1; done
+check "a scene's options alone rewritten: a new files version, every page told" \
+  "$([ -n "$WV2" ] && [ "$WV2" != "$WV1" ] && echo new) $([ "$WV2" = "$(item "whole scene" | jq -r .filesVersion)" ] && echo same)" "new same"
 
 echo "== moved out: a wallpaper's folder leaves workshop/, and the next change there still shows at once (not at the 60 s look)"
 check "the backend runs on a .NET whose folder watcher goes on (10.0.15 or newer)" "$(v=$(grep -o 'listening on .*, \.NET [0-9.]*' "$LOG" | tail -1 | sed 's/.* //'); [ -n "$v" ] && printf '%s\n' 10.0.15 "$v" | sort -V -C && echo yes) $(grep -c 'its folder watcher can go silent' "$LOG")" "yes 0"

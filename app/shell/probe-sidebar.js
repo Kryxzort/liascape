@@ -107,6 +107,7 @@
 //                        until the second's has landed: the checkbox keeps the second's value, the count and the saved file agree)
 //   lib:propsTwice       a checkbox clicked twice: the first click's answer never shows while the second's save is out
 //   lib:propsClose       the sidebar closed on a change, its save still out: opened again it shows the new value from its first frame
+//   lib:propsUpdated     a scene's options changed on disk while its sidebar, then its preset's, is open: the new row comes
 //   lib:propsColor       s1's colour picker keeps the colour being dragged while its save is under way (never white)
 //   lib:propsHead        once a property is changed ("Reset all" shows) at the usual sidebar width (1400 px window, ~364 px), the
 //                        head keeps "Scene properties" and its count each on one line, in the box, the button an icon with its
@@ -4352,6 +4353,23 @@ app.whenReady().then(async () => {
     const visibleGlow2 = (bs) => !!bs && bs !== "none" && !/^(rgba\(0, 0, 0, 0\)[^,]*)(, rgba\(0, 0, 0, 0\)[^,]*)*$/.test(bs);
     // an element's opacity per frame passes through in-between values (a fade, not a jump)
     const fades = (fr) => fr.filter((f) => f[1] != null && f[1] > 0.05 && f[1] < 0.95).length;
+
+    // lib:propsUpdated — a Workshop update that changes only a scene's options (pb's project.json rewritten with one more) while
+    // its sidebar is open, then while its preset's is: the new row comes, with no reopen
+    await cell("lib:propsUpdated", async () => withPresets(async () => {
+      const v = [], pj = path.join(preDir(PRE.base), "project.json");
+      for (const [t, name] of [["pb", "extraA"], ["pp1", "extraB"]]) {
+        await page(`await m.closeAll(); await m.openSide("${t}");`); await waitProps(t);
+        await sleep(1500); // the watcher's look at the last write is behind us
+        const has = () => page(`return m.sideTitle() === "${t}" && !!m.side().querySelector('[data-scene-prop="${name}"]');`);
+        if (await has()) return [`${t} has ${name} already: proved nothing`];
+        const j = JSON.parse(fs.readFileSync(pj, "utf8")); j.general.properties[name] = { order: 9, text: name, type: "slider", value: 2, min: 0, max: 10 };
+        fs.writeFileSync(pj + ".new", JSON.stringify(j)); fs.renameSync(pj + ".new", pj);
+        let got = false; for (let i = 0; i < 100 && !got; i++) { await sleep(100); got = await has(); }
+        if (!got) v.push(`${t}'s open sidebar has no ${name} 10 s after pb's options changed`);
+      }
+      return v;
+    }));
 
     // lib:preset:props — a preset's sidebar lists its base's properties with the preset's values as their defaults (pp1:
     // color blue, clock off, so bars hides; pb, the base, shows its own: red, clock on, bars), nothing marked changed; a

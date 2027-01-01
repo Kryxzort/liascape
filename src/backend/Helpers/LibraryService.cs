@@ -900,7 +900,8 @@ public static class LibraryService
             AnimatedThumbnailPath = animPath,
             // a preset's own picture slots (files/) too: replaced at the same path, they change its stamp, which tells an open
             // sidebar to read its properties again. Guard: probe-sidebar lib:sceneFile:updated
-            FilesVersion = FilesVersionOf(new[] { thumbPath, animPath, media }.Concat(preset != null ? SafeFiles(Path.Combine(folder, "files"), "*").Order(StringComparer.Ordinal) : []).ToArray()),
+            // So does a scene's project.json, which holds its properties. Guard: probe-sidebar lib:propsUpdated
+            FilesVersion = FilesVersionOf(new[] { thumbPath, animPath, media }.Concat(isScene || m.IsScene || preset != null ? [Path.Combine(folder, "project.json")] : []).Concat(preset != null ? SafeFiles(Path.Combine(folder, "files"), "*").Order(StringComparer.Ordinal) : []).ToArray()),
             SourceId = m.SourceUrl ?? m.WorkshopId ?? workshopId,
             IsScene = isScene || m.IsScene,
             WorkshopId = m.WorkshopId ?? workshopId,
@@ -973,8 +974,8 @@ public static class LibraryService
         return FindThumb(sceneDir, key) ?? FindAnimated(sceneDir, key);
     }
 
-    // The stamp of the files an item's card and sidebar load (its pictures and its own file: size + write time, a scene's folder
-    // skipped), which the UI puts in their media URLs (`fv`): a file rewritten at the same path (Steam re-downloading it, a
+    // The stamp of the files an item's card and sidebar load (its pictures and its own file, a scene's project.json: size + write
+    // time, a scene's folder skipped), which the UI puts in their media URLs (`fv`): a file rewritten at the same path (Steam re-downloading it, a
     // Redownload) gets a new URL, so the window's image cache never keeps showing the old picture. The backend's own caches
     // key on the file's write time already (ServerHost.LocalHash, ClipStore); it ignores `fv`.
     // Guard: --probe probe-sidebar.js lib:thumbFollows, scripts/test-item-actions.sh § files changed
