@@ -336,13 +336,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       AI assistance disclosed. Drafts only: opening them publishes under the owner's name, so the owner approves each.
 
 ## UI
-- [ ] Opening the item sidebar sometimes forces a layout outside a frame: `keepCardInView`'s 200 ms timer
-      (`app/ui/src/hooks/gridKeys.ts`, `KEEP_MS`) ends by reading the card's place (`topIn` through `showWhole`), and when
-      the page's layout is dirty just then the read lays it out on the spot (0.4-1 ms on the 160-card test library; the
-      trace: TimerFire after 200 ms, then a Layout asked for by that function). `probe-layout.js perf:sidebar` fails on it,
-      rightly ("open: 1 layouts forced from script", 2 of 37 runs, none of the 24 run four at once): look for that
-      function before taking such a failure for a load flake. Read it where the layout is already clean (an observer's
-      callback, as the keep's own steps do).
 - [ ] The Library's scroll still misses frames on a slower PC: `libscroll --profile typical` (a Library of ~350 cards and a
       ~320-item playlist, ~45 previews playing) shows a frame every ~17–21 ms at the median and ~130 ms at p95 against
       16.7 ms. A fast wheel glide holds the cards still (`app/ui/src/components/fastScroll.ts`) and a card's hover-only

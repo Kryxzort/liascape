@@ -97,18 +97,24 @@ export function keepCardInView(sc: HTMLElement | null, morphId: string, o: { top
   const stop = () => { stopped = true; ro.disconnect(); clearTimeout(timer); sc.removeEventListener("wheel", stop); sc.removeEventListener("pointerdown", stop);
     if (keeping.get(sc) === stop) keeping.delete(sc); };
   keeping.set(sc, stop);
-  function step() {
+  const root = document.documentElement;
+  function step(es: ResizeObserverEntry[]) {
     if (stopped) return;
     const c = find();
     if (!c) { stop(); return; }
-    const d = topIn(sc!, c) - top0;
+    const d = es.some((e) => e.target !== root) ? topIn(sc!, c) - top0 : 0;
     if (Math.abs(d) > 0.5) sc!.scrollTop += d;
+    if (es.some((e) => e.target === root)) { stop(); showWhole(sc!, c); } // the end (below)
   }
+  // PERF: the end's look at the card comes in this observer's next callback, after that frame's layout and before its paint:
+  // read in the timer, it laid a dirty page out on the spot. The root always has a box, so the callback always comes. A hidden
+  // window draws no frame: it looks at once. Guard: probe-layout perf:sidebarKeep
   timer = window.setTimeout(() => {
-    if (stopped) return;
+    if (o.whole === false) { stop(); return; }
+    if (!document.hidden) { ro.observe(root); return; }
     const c = find();
     stop();
-    if (c && o.whole !== false) showWhole(sc!, c);
+    if (c) showWhole(sc, c);
   }, KEEP_MS);
   sc.addEventListener("wheel", stop, { passive: true });
   sc.addEventListener("pointerdown", stop);

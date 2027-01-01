@@ -85,6 +85,10 @@
 //                         playlist bar (React's commit hook counts the components that ran), and force no layout
 //                         but the grid's own scroll listener's, in the frame that scrolls it
 //                         (LIASCAPE_PERF_DUMP=1: every step's trace → <LIASCAPE_OUT>/perf-trace-<n>.json)
+//   perf:sidebarKeep      the opening's last look at the clicked card, 200 ms on (hooks/gridKeys.ts keepCardInView), on a page
+//                         whose layout is dirty right then: forces no layout, a card the view cut ends whole in it (motion on and
+//                         off, and with the grid re-fitting in that very frame), a wheel right after the timer keeps the scroll
+//                         where it is, a grid hidden right then leaves no observer behind
 //   perf:listChange       on the PERF_N-item library with motion on, a search that drops most cards and its clearing (cards
 //                         leave, glide and join: app/ui/src/hooks/usePresence.ts), and the search cleared while its cards
 //                         still leave (they turn back), force at most PERF_LIST_FORCED_MAX layouts and style recalcs from
@@ -2003,7 +2007,7 @@ app.whenReady().then(async () => {
     await reducedMotion(false);
 
     // ---- perf: tab switches and the item sidebar on a full library ----
-    if (!ONLY || ["perf:tabs", "tabs:keep", "perf:sidebar", "perf:listChange", "perf:plFold", "perf:dockRepaint"].some((c) => ONLY.test(c))) await perfSetup();
+    if (!ONLY || ["perf:tabs", "tabs:keep", "perf:sidebar", "perf:sidebarKeep", "perf:listChange", "perf:plFold", "perf:dockRepaint"].some((c) => ONLY.test(c))) await perfSetup();
     // A tab switch: Browse → Library → Settings → Library → Browse, each one a real click (sendInputEvent) under a trace.
     // Per switch: the longest main-thread task, the layouts forced from script (a Layout inside a JS call: the effect that
     // reads a size before the frame would lay out anyway), and the React components that rendered / mounted.
@@ -2121,6 +2125,57 @@ app.whenReady().then(async () => {
         if (r.rendered > PERF_SIDE_RENDERS_MAX) v.push(`${what}: ${r.rendered} components re-rendered (≤ ${PERF_SIDE_RENDERS_MAX}: the grid's cards and the playlist bar must not) — most: ${r.who}`);
         if (r.forced > PERF_FORCED_MAX) v.push(`${what}: ${r.forced} layouts forced from script (≤ ${PERF_FORCED_MAX}): ${r.forcedBy}`);
       }
+      win.webContents.sendInputEvent({ type: "mouseMove", x: 2, y: 2 });
+      return v;
+    });
+    // The opening holds the clicked card's row for KEEP_MS (hooks/gridKeys.ts keepCardInView), then shows the card whole. That
+    // timer is the one of 200 ms set while the right-click is handled: the page's layout is made dirty right before it runs,
+    // every time, so a read of a place in it forces a layout. The card is one the view's bottom cuts, so the look must scroll.
+    await cell("perf:sidebarKeep", async () => {
+      const v = [], KEEP_MS = 200;
+      await tab("Library"); await sleep(500);
+      await js(`(() => { if (window.__keep) return; const K = window.__keep = { what: null, n: 0, arming: false, roots: new Set() };
+        const d = document.createElement("div"); d.style.cssText = "position:absolute;left:0;top:0;width:1px;height:1px;visibility:hidden"; document.body.append(d);
+        const sc = () => document.querySelector(".lib-scroll"), st = window.setTimeout.bind(window), P = ResizeObserver.prototype, { observe, disconnect } = P;
+        P.observe = function (e, ...a) { if (e === document.documentElement) K.roots.add(this); return observe.call(this, e, ...a); };
+        P.disconnect = function () { K.roots.delete(this); return disconnect.call(this); };
+        addEventListener("contextmenu", () => { K.arming = true; }, true); addEventListener("contextmenu", () => { K.arming = false; });
+        sc().addEventListener("scroll", () => { if (K.at && K.moved == null) K.moved = performance.now() - K.at; });
+        window.setTimeout = (f, ms, ...a) => st(!(K.what && K.arming && ms === ${KEEP_MS}) ? f : () => {
+          const s = sc(); K.n++; K.cols = s.style.getPropertyValue("--cols"); K.at = performance.now(); K.moved = null;
+          d.style.width = (K.w = (K.w ?? 1) % 2 + 1) + "px";
+          if (K.what === "refit") s.style.marginLeft = "220px"; // as a docked filter column takes it
+          f(...a);
+          if (K.what === "wheel") s.dispatchEvent(new WheelEvent("wheel", { deltaY: 0 }));
+          if (K.what === "hidden") { s.style.display = "none"; st(() => { s.style.display = ""; }, 300); }
+        }, ms, ...a); })()`);
+      const esc = async () => { win.webContents.sendInputEvent({ type: "keyDown", keyCode: "Escape" }); win.webContents.sendInputEvent({ type: "keyUp", keyCode: "Escape" }); await sleep(900); };
+      for (const [what, motion] of [["dirty", true], ["refit", true], ["wheel", true], ["hidden", true], ["dirty", false]]) {
+        const name = motion ? what : `${what}, motion off`;
+        await setMotion(motion); await tab("Library"); await sleep(500);
+        // the first card that starts below the list's first view, scrolled until the view's bottom cuts its last 40 px or so
+        const at = await page(`const sc = document.querySelector(".lib-scroll"), past = (x) => x.getBoundingClientRect().bottom - sc.getBoundingClientRect().top - sc.clientTop - sc.clientHeight;
+          sc.scrollTop = 0; const c = [...sc.querySelectorAll(".card.lib")].find((x) => past(x) > x.offsetHeight), low = () => past(c);
+          sc.scrollTop = low() - 40; await m.sleep(400);
+          const b = c.querySelector(".thumb-wrap").getBoundingClientRect(); return { key: c.dataset.key, cut: low(), x: Math.round(b.x + b.width / 2), y: Math.round(b.y + 20) };`);
+        if (!(at.cut > 20 && at.cut < 60)) { v.push(`${name}: the view cuts ${at.cut.toFixed(1)} px of the card, not about 40 — proved nothing`); continue; }
+        win.webContents.sendInputEvent({ type: "mouseMove", x: at.x, y: at.y }); await sleep(400);
+        await js(`Object.assign(window.__keep, { what: ${JSON.stringify(what)}, n: 0, at: 0 })`);
+        const r = await perfStep(async () => { await clickAt(at, "right"); await sleep(900); }, { gridScroll: true });
+        const s = await page(`const sc = document.querySelector(".lib-scroll"), k = window.__keep, c = document.querySelector(".card.lib.focused"); k.what = null;
+          const b = c?.getBoundingClientRect(), t = sc.getBoundingClientRect().top + sc.clientTop;
+          const out = { n: k.n, key: c?.dataset.key, over: b && t - b.top, under: b && b.bottom - t - sc.clientHeight, moved: k.moved, cols0: k.cols, cols: sc.style.getPropertyValue("--cols"), roots: k.roots.size };
+          sc.style.marginLeft = ""; return out;`);
+        console.log(`        ${name}: ${r.forced} forced layouts (${r.scrollForced} more in the grid's own scroll step), the card ${s.over > 0.5 ? s.over.toFixed(1) + " px over the top" : s.under > 0.5 ? s.under.toFixed(1) + " px under the bottom" : "whole in view"}, scrolled ${s.moved == null ? "never" : s.moved.toFixed(0) + " ms"} after the timer, columns ${s.cols0} → ${s.cols}`);
+        if (s.n !== 1 || s.key !== at.key) v.push(`${name}: ${s.n} timers of ${KEEP_MS} ms set by the right-click (want the keep's one), the sidebar on ${s.key === at.key ? "the card" : "another card"} — proved nothing`);
+        if (r.forced > PERF_FORCED_MAX) v.push(`${name}: ${r.forced} layouts forced from script (≤ ${PERF_FORCED_MAX}): ${r.forcedBy}`);
+        if (what === "refit" && s.cols === s.cols0) v.push(`refit: the grid kept its ${s.cols} columns — proved nothing`);
+        if (["dirty", "refit"].includes(what) && (s.over > 0.5 || s.under > 0.5)) v.push(`${name}: the card isn't whole in view (${s.over.toFixed(1)} px over the top, ${s.under.toFixed(1)} px under the bottom)`);
+        if (what === "wheel" && (s.moved != null || !(s.under > 0.5))) v.push(s.moved != null ? `wheel: the list scrolled ${s.moved.toFixed(0)} ms after the user's wheel took it over` : "wheel: the card was whole already — proved nothing");
+        if (s.roots) v.push(`${name}: ${s.roots} observers of the page left behind`);
+        await esc();
+      }
+      await setMotion(true);
       win.webContents.sendInputEvent({ type: "mouseMove", x: 2, y: 2 });
       return v;
     });
