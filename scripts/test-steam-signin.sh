@@ -41,7 +41,8 @@
 #  2b. (scripts/test-fixtures/drive-unsub.mjs, its own backend) An unsubscribe or a subscribe Steam refuses with a number
 #     starting with 1 (success 15) isn't taken for done: the unsubscribe stays queued, the user is told, the next drain sends
 #     it again. An item unsubscribed here and subscribed again on Steam itself comes back by the auto-import and keeps
-#     that subscription through a one-off, while a folder Steam hasn't removed yet, or a one-off's, stays out; an Undo after
+#     that subscription through a one-off, while a folder Steam hasn't removed yet (moved to another
+#     drive meanwhile too), or a one-off's, stays out; an Undo after
 #     Steam removed the folder still subscribes.
 #  3. "Use the Steam app" (Helpers/SteamClientUgc.cs) against a FAKE steamclient.so
 #     (scripts/test-fixtures/fake_steamclient.c, built here; driver drive-steam-client.mjs): a real percent between 0 and 1,

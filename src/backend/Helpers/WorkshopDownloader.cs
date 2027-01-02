@@ -846,19 +846,30 @@ public static class WorkshopDownloader
     public static void UnblockSubscribedAgain(AppSettings settings)
     {
         System.Collections.Generic.List<string>? roots = null; // libraryfolders.vdf read once, and only with an id to ask about
-        foreach (var id in WorkshopUnsubQueue.SubscribedAgain(id => FolderBorn(roots ??= WorkshopContentRoots(settings.WorkshopFolder), id)))
-            Console.WriteLine($"workshop: {id}: subscribed again on Steam (its folder is new)");
+        foreach (var id in WorkshopUnsubQueue.SubscribedAgain((id, since) => DownloadedSince(roots ??= WorkshopContentRoots(settings.WorkshopFolder), id, since)))
+            Console.WriteLine($"workshop: {id}: subscribed again on Steam (its folder and files are new)");
     }
 
-    private static DateTime? FolderBorn(System.Collections.Generic.List<string> roots, string id)
+    // Has Steam downloaded the item anew since then? Its folder and every file in it are newer. A folder moved to another drive is
+    // made anew too, but its files keep their write times when the move keeps them (a file manager, `mv`, `cp -a`), while a
+    // download writes its own (seen in a real Workshop folder; whether Steam's own move keeps them isn't known). Files copied
+    // without their times can't be told from a download and count as one: a wallpaper that comes back is seen and unsubscribed
+    // once more, while a subscription taken for a leftover would stay out with no word, and a "Download without subscribing"
+    // would end it. Not before its project.json is there: a copy under way sets a file's time only once it is whole. Guard: test-steam-signin.sh § 2b "…its folder moved to another drive"
+    private static bool DownloadedSince(System.Collections.Generic.List<string> roots, string id, DateTime since)
     {
-        DateTime? born = null;
         foreach (var root in roots)
         {
-            var dir = Path.Combine(root, id);
-            if (Directory.Exists(dir) && Directory.GetCreationTimeUtc(dir) is var t && !(born >= t)) born = t;
+            var dir = new DirectoryInfo(Path.Combine(root, id));
+            try
+            {
+                if (dir.Exists && dir.CreationTimeUtc > since && File.Exists(Path.Combine(dir.FullName, "project.json"))
+                    && dir.EnumerateFiles("*", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = false, AttributesToSkip = FileAttributes.ReparsePoint })
+                        .All(f => f.LastWriteTimeUtc > since)) return true;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } // being moved or removed: asked again with the next read
         }
-        return born;
+        return false;
     }
 
     public static async Task<string?> ResolveVideoFileAsync(string workshopDir)

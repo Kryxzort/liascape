@@ -15,7 +15,7 @@ namespace Liascape.Helpers;
 /// - `blocked` — ids already unsubscribed. We do NOT delete the workshop folder ourselves — Steam
 ///   removes it (folder + its appworkshop acf entry) on its next sync, which avoids leaving a stale
 ///   acf/folder mismatch. While the folder still lingers, `blocked` stops AutoImport from
-///   re-importing it, and `since` says from when: a folder made after that is a new subscription, made on
+///   re-importing it, and `since` says from when: one downloaded after that is a new subscription, made on
 ///   Steam itself (SubscribedAgain).
 ///
 /// AutoImport (SyncWallpaperEngine) skips ids in `pending ∪ blocked`. Re-subscribe (Browse) or
@@ -30,7 +30,7 @@ public static class WorkshopUnsubQueue
     {
         public List<string> Pending { get; set; } = [];
         public List<string> Blocked { get; set; } = [];
-        // when each blocked id was last blocked (UTC). The folder Steam still has of it is older; one born later is a new download
+        // when each blocked id was last blocked (UTC). The folder Steam still has of it is older; one whose files are newer too is a new download
         public Dictionary<string, DateTime> Since { get; set; } = [];
     }
 
@@ -337,12 +337,13 @@ public static class WorkshopUnsubQueue
         }
     }
 
-    // The blocked ids subscribed again on Steam itself leave `blocked`: Steam's folder for one was made after it was blocked.
-    // Without this one unsubscribe here would keep an item out of the library for good. `folderBorn` = when Steam's folder of an
-    // id was made, null for none. An id whose folder is gone stays blocked: an Undo has to know Steam unsubscribed it (Withdraw).
+    // The blocked ids subscribed again on Steam itself leave `blocked`: Steam downloaded it after it was blocked.
+    // Without this one unsubscribe here would keep an item out of the library for good. `downloadedSince` = is Steam's folder of an
+    // id a download made after that time, not an older one moved (WorkshopDownloader.DownloadedSince). An id whose folder is gone stays
+    // blocked: an Undo has to know Steam unsubscribed it (Withdraw).
     // Subscribed again before Steam removed the old folder can't be told from here, that folder being the old one.
     // Guard: test-steam-signin.sh § 2b "subscribed again on Steam"
-    public static List<string> SubscribedAgain(Func<string, DateTime?> folderBorn)
+    public static List<string> SubscribedAgain(Func<string, DateTime, bool> downloadedSince)
     {
         lock (_gate)
         {
@@ -353,7 +354,7 @@ public static class WorkshopUnsubQueue
             foreach (var id in s.Blocked.Except(s.Pending).Where(id => !_fetching.ContainsKey(id)).ToList())
             {
                 if (!s.Since.TryGetValue(id, out var since)) { s.Since[id] = DateTime.UtcNow; changed = true; continue; }
-                if (folderBorn(id) is not { } born || born <= since) continue;
+                if (!downloadedSince(id, since)) continue;
                 s.Blocked.Remove(id);
                 back.Add(id);
                 changed = true;
