@@ -123,7 +123,7 @@ const PlItem = memo(function PlItem({ path, item: inLibrary, index, playing, hv 
       <div className="pl-title">{item?.title ?? ""}</div>
       <button className="pl-remove" aria-label="Remove from playlist"
         // the hover goes with it: no glow or remove button rides its exit (hooks/usePresence.ts)
-        onClick={(e) => { e.stopPropagation(); hv.set(null); removeFromPlaylist(path); }}><X size={21} /></button>
+        onClick={(e) => { e.stopPropagation(); hv.set(null); removeFromPlaylist(path); }}><X size={20} /></button>
       {hover && glows && !playing && !isDragging && createPortal(<div className="pl-hover-glow" ref={glowRef} />, document.body)}
     </div>
   );

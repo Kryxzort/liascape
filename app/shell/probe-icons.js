@@ -701,8 +701,10 @@ app.whenReady().then(async () => {
         const cls = (typeof e.className === "string" ? e.className : e.className.baseVal).trim().split(/\\s+/).filter(Boolean).slice(0, 3).join(".");
         const label = e.getAttribute("aria-label") || e.getAttribute("title") || "";
         out.push({ id: n, name: e.tagName.toLowerCase() + (cls ? "." + cls : "") + (label ? "[" + label + "]" : ""), x: r.x + r.width / 2, y: r.y + r.height / 2,
-          // the layout at rest: the glyph's margins inside the chip's border box
-          lay: { cw: r.width, ch: r.height, gw: g.width, gh: g.height, l: g.x - r.x, r: r.right - g.right, t: g.y - r.y, b: r.bottom - g.bottom },
+          // the layout at rest: the glyph's margins inside the chip's border box, in the chip's own px (a hovered playlist item
+          // is drawn enlarged, its remove button with it)
+          lay: (() => { const k = e.offsetWidth && Math.abs(r.width / e.offsetWidth - 1) > .01 ? r.width / e.offsetWidth : 1;
+            return Object.fromEntries(Object.entries({ cw: r.width, ch: r.height, gw: g.width, gh: g.height, l: g.x - r.x, r: r.right - g.right, t: g.y - r.y, b: r.bottom - g.bottom }).map(([n, x]) => [n, x / k])); })(),
           // a chip drawn by the button's ::before (a stepper's hover circle): the same margins against that box
           pse: (() => { const p = getComputedStyle(e, "::before"); if (p.content === "none" || p.position !== "absolute") return null;
             const x = e.clientLeft + parseFloat(p.left) + parseFloat(p.marginLeft), y = e.clientTop + parseFloat(p.top) + parseFloat(p.marginTop);
@@ -726,7 +728,11 @@ app.whenReady().then(async () => {
     // what moves under a chip while it's measured (a playing preview, the volume pill sliding out of the mute chip): a hovered
     // card's animated gif too — under a card's own chips (the playlist toggle) its frames change between the first and the
     // last capture, and pixel-centre.js reads that as the chip moving
-    const HUSH = "video, .thumb.anim, .side-vol-slide { visibility: hidden !important; }";
+    // The trash can's lid is held shut: lifted on hover (the icon's own motion) it moves the ink's box, not the can. A card button's
+    // drop shadow goes too: it would be read as the chip's edge.
+    const HUSH = `video, .thumb.anim, .side-vol-slide { visibility: hidden !important; }
+      svg.lucide-trash-2 > * { transform: none !important; transition: none !important; }
+      .del, .pl-remove { filter: none !important; transition: none !important; }`;
     // icon:centre:<scene>: every icon chip on screen, at rest and hovered, at two window sizes (the narrow one folds the top
     // bar's Import / Stop to their icons and the search to its magnifier). A chip is judged twice:
     //  - its layout at rest: whole-pixel glyph, and the glyph's margins in the chip whole pixels and equal on opposite sides.
@@ -769,14 +775,16 @@ app.whenReady().then(async () => {
                   console.log(`        ${tag} ${c.name} ${st}: ${r.error ?? (bare ? "a bare glyph (no chip drawn behind it): nothing to centre on"
                     : `(${r.dx.toFixed(2)}, ${r.dy.toFixed(2)}) css px (±${tol.toFixed(2)}${resampled ? ", resampled" : ""}), glyph ${J(r.glyph)} in ${J(r.box)}`)}`);
                   if (bare) { if (!hov) { restBare = true; restWhy = PXC.why(r); } continue; }
-                  // the layout once per chip: at rest, or — a chip that only shows when hovered — its ::before box
-                  const lay = !hov ? L : restBare ? c.pse : null;
+                  // the layout once per chip: at rest, or — a chip that only shows when hovered — its ::before box, or its own
+                  // where the hover fills the button itself (a card's trash can)
+                  const filled = hov && restBare && !c.pse && await js(`getComputedStyle(document.querySelector(${J(sel)})).backgroundColor !== "rgba(0, 0, 0, 0)"`);
+                  const lay = !hov ? L : restBare ? c.pse ?? (filled ? L : null) : null;
                   if (lay) {
-                    const f = (x) => +x.toFixed(2), what = hov ? "hover chip (::before)" : "chip";
+                    const f = (x) => +x.toFixed(2), what = !hov ? "chip" : c.pse ? "hover chip (::before)" : "hover chip";
                     console.log(`          layout: ${what} ${f(lay.cw)}×${f(lay.ch)}, glyph ${f(lay.gw)}×${f(lay.gh)}, margins ${f(lay.l)} | ${f(lay.r)}, ${f(lay.t)} / ${f(lay.b)}`);
                     if (!whole(lay.gw, dpr) || !whole(lay.gh, dpr) || !whole(lay.l, dpr) || !whole(lay.t, dpr) || Math.abs(lay.l - lay.r) > 0.01 || Math.abs(lay.t - lay.b) > 0.01)
                       v.push(`${tag} ${c.name}: glyph ${f(lay.gw)}×${f(lay.gh)} with margins ${f(lay.l)} | ${f(lay.r)}, ${f(lay.t)} / ${f(lay.b)} in its ${f(lay.cw)}×${f(lay.ch)} ${what} — want a whole-pixel glyph with equal whole-pixel margins`);
-                  } else if (hov && restBare) v.push(`${tag} ${c.name}: a chip shows only when hovered and it isn't its ::before — its layout can't be judged (at rest: ${restWhy})`);
+                  } else if (hov && restBare) v.push(`${tag} ${c.name}: a chip shows only when hovered and neither its ::before nor its own fill draws it — its layout can't be judged (at rest: ${restWhy})`);
                   v.push(...PXC.judge(`${tag} ${c.name} ${st}`, r, tol));
                   judged.add(c.name);
                 }
@@ -792,9 +800,11 @@ app.whenReady().then(async () => {
       });
     }
     const thumbPark = (sel) => async () => { const t = await centre(`document.querySelector(${J(sel)})`); return { x: t.x - t.w / 2 + 14, y: t.y - t.h / 2 + 14 }; };
-    await sweep("library", async () => { await http("POST", "/apply", { path: K[0] }); await lib(); await sleep(400); },
-      { parks: [null, thumbPark(".card.lib .thumb-wrap")], done: () => http("POST", "/stop"),
-        must: [/pl-fold/, /\[Playlist settings\]/, /\[Save playlist\]/, /\[Load playlist\]/, /\[Import\]/, /\[Stop( all)?\]/, /ss-filter/] });
+    await sweep("library", async () => { await http("POST", "/apply", { path: K[0] });
+        await http("POST", "/playlist/state", { videoPaths: K.slice(0, 3), settings: null, name: null }); await lib();
+        await page(`document.querySelector(".pl-fold.folded")?.click(); for (let i = 0; i < 50 && !document.querySelector(".pl-item"); i++) await m.sleep(100); await m.sleep(600);`); await sleep(400); },
+      { parks: [null, thumbPark(".card.lib .thumb-wrap"), thumbPark(".pl-item")], done: () => http("POST", "/stop"),
+        must: [/button\.del/, /pl-remove/, /pl-fold/, /\[Playlist settings\]/, /\[Save playlist\]/, /\[Load playlist\]/, /\[Import\]/, /\[Stop( all)?\]/, /ss-filter/] });
     // the Library sidebar: a picture preview (its open chip), then the video one (its mute chip)
     await sweep("libSide", async () => {
       await lib();

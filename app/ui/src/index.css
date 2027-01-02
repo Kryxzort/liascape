@@ -678,10 +678,9 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 .card.lib .thumb-wrap { cursor: pointer; container-type: inline-size; }
 /* small cards: shrink + reposition the trash, toggle, title bar and chips so they're not oversized */
 @container (max-width: 150px) {
-  .del { width: 24px; height: 24px; bottom: 30px; right: 4px; }
   .dl-btn { width: 28px; height: 28px; bottom: 50px; right: 5px; }
   .dl-btn .dl-glyph { width: 18px; height: 18px; }
-  .del svg { width: 15px; height: 15px; }
+  .del svg { width: 16px; height: 16px; } /* even, in an even button: centred to the pixel */
   .pl-toggle { width: 16px; height: 16px; top: 4px; right: 4px; }
   .warn { bottom: 30px; left: 4px; }
   .card.lib .card-incomplete { top: calc(50% - 13px); font-size: 8px; padding: 2px 5px 2px 4px; gap: 3px; }
