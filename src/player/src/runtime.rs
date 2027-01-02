@@ -2717,13 +2717,7 @@ impl Runtime {
             .programs
             .aliases()
             .into_iter()
-            .filter(|a| {
-                !self
-                    .graph
-                    .resolve(a)
-                    .iter()
-                    .any(|o| self.bool_prop(o, "enabled"))
-            })
+            .filter(|a| !self.any_in_use(a))
             .collect();
         // the parked wallpaper's program goes on under `while_parked`; every other one holds.
         // A parked wallpaper no program shows (a commit not seen yet) counts as All's, unless it is
@@ -2801,6 +2795,7 @@ impl Runtime {
                     let parked = (req.outputs.starts_with("out:")
                         || req.outputs.starts_with("outs:"))
                         && self.graph.ids_of(NodeKind::Output).is_empty();
+                    let (on, position) = (req.outputs.clone(), req.to.get("position").and_then(Value::as_f64));
                     // on every output, only its start is a choice made for the gone ones too. Guard:
                     // `tests/supervise.rs::a_playlist_moving_on_leaves_a_gone_screens_wallpaper_alone`
                     let chosen = (reason == Reason::Play || req.outputs != "out:*").then(|| req.outputs.clone());
@@ -2835,6 +2830,7 @@ impl Runtime {
                             );
                             last = Some((corr, path));
                         }
+                        Err(_) if !self.any_in_use(&on) => self.programs.on_no_output(&id, reason, position),
                         Err(e) => self.programs.on_request_failed(&id, step, &e, now),
                     }
                 }
@@ -4486,6 +4482,11 @@ impl Runtime {
     /// Output `conn` is in use (`out:<c>.enabled`).
     pub(crate) fn in_use(&self, conn: &str) -> bool {
         self.bool_prop(&format!("out:{conn}"), "enabled")
+    }
+
+    /// Alias `outputs` names an output in use.
+    fn any_in_use(&self, outputs: &str) -> bool {
+        self.graph.resolve(outputs).iter().any(|o| self.bool_prop(o, "enabled"))
     }
 
     /// The outputs `conn` shows the same picture as: every other output in use of its group.

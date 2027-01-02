@@ -2407,6 +2407,27 @@ impl Programs {
         }
     }
 
+    /// The switch asked for found none of its outputs there in use: nothing failed, it waits for one
+    /// ([`SetState::Empty`]). A start's order stands on its item already: [`Programs::rejoin`] brings that one,
+    /// at `position` and with the clocks the start would have given it. Guards: `tests/program.rs`
+    /// `session_start_start_over_waits_for_its_missing_screen`, `a_play_on_a_missing_screen_waits_for_it`.
+    pub fn on_no_output(&mut self, id: &str, reason: Reason, position: Option<f64>) {
+        let Some(p) = self.progs.get_mut(id) else { return };
+        let Some(x) = p.pending.take() else { return };
+        if reason == Reason::Play {
+            (p.played_ms, p.remaining_ms) = x.clocks(p.cfg.interval_ms);
+            p.start_position = position;
+            p.cur_src = None;
+        }
+        log::event(
+            "program",
+            Level::Info,
+            "program.waits_for_output",
+            None,
+            json!({ "id": id, "reason": reason.as_str(), "path": x.step.path }),
+        );
+    }
+
     /// The restored source `src` got no picture in the time a switch's B has and is gone: a program
     /// playing it moves on like after a failed switch, on the ladder (`now` stands in a pause or a
     /// hold, so it does too). One that reported an error is step 2's. Guard:

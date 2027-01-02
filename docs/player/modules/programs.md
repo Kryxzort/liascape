@@ -50,7 +50,8 @@ and output removal stash the outbox instead of dropping it.
   next playable item. A failed armed switch (`align: end`) leaves the video it waited on alone: after the backoff the
   next playable item is armed for the same end (`Prog::armed_failed`; at once only if that end is reached). Nothing
   playable → `program.empty` once. When every playable item has failed the marks are
-  cleared and retried at the ladder's pace (≤ 6 requests a minute). A restored item with no picture in the time a
+  cleared and retried at the ladder's pace (≤ 6 requests a minute). A request with no output of its set in use is no
+  failure: the program waits for one (`Programs::on_no_output`). A restored item with no picture in the time a
   switch's B gets is given up the same way (`Programs::on_source_given_up`). The ladder stands in a pause or a hold, and
   while another client's switch to the program's outputs is on its way.
 - **User verbs** (`program.next|prev|random|play`) are always `align: now` with the program's effect pick (made in
@@ -150,5 +151,6 @@ The backend's side (`LiascapePlayerProgram.MovePoint`, `src/backend/Helpers/Play
 stall's end. A delete moves the points to `trash:<its trash folder>`, where only its Undo finds them.
 
 `serve --restore --session-start` (boot, `liascape restore`; first supervised child only) removes a `start_over`
-program's saved item from the snapshot before the restore and starts it per `plan_start(start)` with a cut; a
+program's saved item from the snapshot before the restore and starts it per `plan_start(start)` with a cut (with its screen still missing: once that is there, with that first
+item for a full interval); a
 `resume` program restores exactly. A crash restart or upgrade restores exactly whatever the mode.

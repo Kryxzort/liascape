@@ -519,9 +519,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
         in use is back, which takes over what it shows, and saved as out of use.
       - Another monitor on a connector at a restart shows the wallpaper and the fit of the one before it
         (`Runtime::restore_snapshot` checks the monitor only for the output's own properties), not what All shows.
-      - A playlist set to start over whose screen is still missing at login (a screen of its own, others there) begins with
-        its second item once the screen is back: its first switch is refused with no output to show on, and that counts
-        as a failed item (`Programs::on_request_failed`). It should wait for its screen like any other playlist without one.
       - A screen unplugged while a switch that changes the fit or the arrangement still loads its new wallpaper: it comes
         back with the new wallpaper in the old one's fit until the app opens (`screen_memory::of` takes the wallpaper from the
         snapshot, the layout from the graph). Back while that switch still runs it needs the old layout

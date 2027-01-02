@@ -3241,6 +3241,75 @@ fn session_start_start_over_never_shows_a_gone_screens_old_item() {
     }
 }
 
+/// A session start whose screen isn't there yet, others are: its playlist waits for it, however long, and then starts
+/// with its first item for a full interval. Waiting is no failed item; a first item that can't play still is one.
+#[test]
+fn session_start_start_over_waits_for_its_missing_screen() {
+    for (mode, first_plays) in [("timer", true), ("on_end", true), ("timer", false)] {
+        let Some(mut srv) = Serve::start() else { return };
+        let mut c = srv.client();
+        let items = [clip("ssw_a", 10.0), clip("ssw_b", 10.0), clip("ssw_c", 10.0)];
+        let first = if first_plays { items[0].as_str() } else { "/nonexistent/liascape-a.mp4" };
+        let list = [first, &items[1], &items[2]];
+        add_output(&mut c, "VIRTUAL-3");
+        group(&mut c, "VIRTUAL-3", "s3");
+        keyed(&mut c, "name:A", "start_over", &list, json!({"mode": mode, "interval_ms": 60_000, "outputs": "outs:s3"}));
+        verb(&mut c, "play", json!({"index": 2}));
+        step_until(&mut c, 16, 2000, "the play", n_currents(1));
+        step_for(&mut c, 50, 500);
+        c.ok("quit", json!({}));
+        drop(c);
+        srv.respawn(&["--restore", "--session-start"]);
+        let mut c = srv.client();
+        let failed = |c: &mut Client| {
+            let evs = c.ok("logs", json!({"kind_prefix": "program.failed"}))["events"].clone();
+            evs.as_array().unwrap().len()
+        };
+        step_for(&mut c, 50, 5000);
+        let waited = (failed(&mut c), prog(&mut c)["phase"].clone());
+        c.ok("subscribe", json!({"topics": ["program.", "transition."]}));
+        add_output(&mut c, "VIRTUAL-3");
+        let want = if first_plays { first } else { &items[1] };
+        for _ in 0..200 {
+            c.step(16);
+            if prog(&mut c)["phase"] != "parked" && prog(&mut c)["path"] == want && !currents(&c).is_empty() {
+                break;
+            }
+        }
+        step_for(&mut c, 50, 2000);
+        let came: Vec<Value> = currents(&c).iter().map(|e| e["path"].clone()).collect();
+        assert_eq!(came, [json!(want)], "{mode}, the first one plays: {first_plays}");
+        assert_eq!(waited, (0, json!("parked")), "{mode}: while it waited");
+        assert_eq!(failed(&mut c), usize::from(!first_plays), "{mode}");
+        let p = prog(&mut c);
+        if mode == "timer" {
+            let left = p["remaining_ms"].as_f64().unwrap();
+            assert!((50_000.0..60_000.0).contains(&left), "a full interval from there: {p}");
+        }
+    }
+}
+
+/// A Play on a screen that isn't there: its item, once the screen is.
+#[test]
+fn a_play_on_a_missing_screen_waits_for_it() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    let items = [clip("ssw_a", 10.0), clip("ssw_b", 10.0), clip("ssw_c", 10.0)];
+    let items: Vec<&str> = items.iter().map(String::as_str).collect();
+    add_output(&mut c, "VIRTUAL-3");
+    group(&mut c, "VIRTUAL-3", "s3");
+    c.ok("headless.remove_output", json!({"name": "VIRTUAL-3"}));
+    program(&mut c, &items, json!({"mode": "timer", "interval_ms": 60_000, "outputs": "outs:s3"}));
+    verb(&mut c, "play", json!({"index": 1}));
+    step_for(&mut c, 50, 3000);
+    add_output(&mut c, "VIRTUAL-3");
+    step_until(&mut c, 16, 3000, "the item", n_currents(1));
+    step_for(&mut c, 50, 2000);
+    let came: Vec<Value> = currents(&c).iter().map(|e| e["path"].clone()).collect();
+    assert_eq!(came, [json!(items[1])]);
+    assert_eq!(c.named("program.failed"), Vec::<Value>::new());
+}
+
 /// A start over's fresh shuffle is new each boot — the program's random sequence goes on
 /// from the snapshot instead of replaying from its `seed` in every new process.
 #[test]
