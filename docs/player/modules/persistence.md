@@ -33,7 +33,10 @@ What the player shows, so a restarted player comes back with the same wallpaper 
   connector keeps its props and layer settings, and its content is parked for that connector (`Parked::connector`, shown first when
   it appears; only one is parked, every missing connector's is kept as data in `output_props`, `shown`), or shown on an output in use of
   the same group that nothing else gives a picture (only monitors out of use are connected, or the one monitor is on
-  another connector); a present connector the file didn't know shows the current wallpaper. A value the schema rejects is skipped (`snapshot.prop_rejected`,
+  another connector); a present connector the file didn't know shows the current wallpaper. First
+  each monitor's entries are put under the connector it is on now (`screen_memory::seat`, by make and model): one whose
+  connector has another monitor waits under `<connector> <make> <model>`, and that other one, if the file doesn't know it,
+  shows what All shows, in the fit All's screens have. A value the schema rejects is skipped (`snapshot.prop_rejected`,
   `snapshot.source_failed`).
 - **A restored layer waits for a picture.** Restored content goes on its layer once the source has a texture — its
   first frame, as a switch's B does, or the preview a scene shows while its worker restarts — never before (a layer

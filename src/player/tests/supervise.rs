@@ -1486,7 +1486,7 @@ fn a_wallpaper_kept_for_a_screen_needs_the_same_monitor() {
     t.shows("VIRTUAL-2", &t.own("VIRTUAL-1"));
     unplug(&mut t.c, "VIRTUAL-2");
     plug(&mut t.c, "VIRTUAL-2", "X1");
-    t.shows("VIRTUAL-2", &t.own("VIRTUAL-1"));
+    t.shows("VIRTUAL-2", &t.own("VIRTUAL-2"));
     // one whose file was deleted meanwhile leaves no blank screen either
     let gone = t.sup.root.join("deleted.mp4");
     std::fs::copy(&t.clip, &gone).unwrap();
@@ -1499,6 +1499,70 @@ fn a_wallpaper_kept_for_a_screen_needs_the_same_monitor() {
     std::fs::remove_file(&gone).unwrap();
     plug(&mut t.c, "VIRTUAL-1", "X1");
     t.shows("VIRTUAL-1", &t.own("VIRTUAL-2"));
+}
+
+/// Another monitor on a connector at a restart (Y2 where X1 was), a quit or a crash before it: it shows what All shows
+/// in All's fit, never the wallpaper, group or fit of the one before it. That one has its own back once it is there, on
+/// its connector or another, a scene or a video, after another restart too.
+#[test]
+fn another_monitor_at_a_restart_is_a_screen_of_its_own() {
+    const X: &str = "320x180@60:Acme:X1";
+    const Y: &str = "320x180@60:Acme:Y2";
+    const Z: &str = "320x180@60:Acme:Z3";
+    let fit = |t: &mut Two, conn: &str| t.c.get(&format!("lay:{conn}:main.fit"));
+    let group = |t: &mut Two, conn: &str| t.c.get(&format!("out:{conn}.group"));
+    for back_on in ["VIRTUAL-2", "VIRTUAL-3"] {
+        let Some(mut t) = Two::start() else { return };
+        unplug(&mut t.c, "VIRTUAL-1");
+        plug(&mut t.c, "VIRTUAL-1", "Z3");
+        t.each_own();
+        t.c.ok("set", json!({"path": "lay:VIRTUAL-1:main.fit", "value": "fit"}));
+        t.c.ok("set", json!({"path": "lay:VIRTUAL-2:main.fit", "value": "stretch"}));
+        // the own screen's monitor is another one
+        t.start_again(&["--outputs", &format!("{Z},{Y}")], |_| {});
+        let st = t.shows("VIRTUAL-2", &t.own("VIRTUAL-1"));
+        assert_eq!(content(&st, "VIRTUAL-1"), content(&st, "VIRTUAL-2"), "one picture, one source: {st}");
+        assert_eq!((fit(&mut t, "VIRTUAL-2"), group(&mut t, "VIRTUAL-2")), (json!("fit"), json!("all")));
+        // …through another restart, which keeps what the first one left
+        t.start_again(&["--outputs", &format!("{Z},{Y}")], |_| {});
+        t.shows("VIRTUAL-2", &t.own("VIRTUAL-1"));
+        if back_on == "VIRTUAL-2" {
+            unplug(&mut t.c, "VIRTUAL-2");
+        }
+        plug(&mut t.c, back_on, "X1");
+        t.shows(back_on, &t.own("VIRTUAL-2"));
+        assert_eq!((fit(&mut t, back_on), group(&mut t, back_on)), (json!("stretch"), json!("s1")));
+        // …or there at a restart, on a connector it never was on
+        t.start_again(&["--outputs", &format!("{Y},{Z},{X}")], |_| {});
+        t.shows("VIRTUAL-3", &t.own("VIRTUAL-2"));
+        t.shows("VIRTUAL-2", &t.own("VIRTUAL-1"));
+        t.shows("VIRTUAL-1", &t.own("VIRTUAL-1"));
+    }
+    // the only monitor, All's or with its own wallpaper: another one in its place isn't blank, and a pause holds
+    for group in ["all", "s9"] {
+        let Some(mut t) = Two::start() else { return };
+        unplug(&mut t.c, "VIRTUAL-2");
+        t.c.ok("set", json!({"path": "out:VIRTUAL-1.group", "value": group}));
+        switch_to(&mut t.c, &format!("outs:{group}"), json!({"kind": "scene", "path": t.scene}));
+        t.shows("VIRTUAL-1", &t.own("VIRTUAL-2"));
+        t.c.ok("set", json!({"path": "player.paused", "value": true}));
+        t.start_again(&["--outputs", Y], |_| {});
+        let scene = t.scene.clone();
+        wait_state(&mut t.c, Duration::from_secs(10), |st| {
+            path_on(st, "VIRTUAL-1") == scene && st["graph"][content(st, "VIRTUAL-1")]["ready"] == json!(true)
+        });
+        assert_eq!((t.c.get("out:VIRTUAL-1.group"), t.c.get("player.paused")), (json!("all"), json!(true)), "{group}");
+    }
+}
+
+/// A monitor that doesn't name itself on a connector at a restart goes on with what was there.
+#[test]
+fn a_monitor_without_a_name_at_a_restart_goes_on() {
+    let Some(mut t) = Two::start() else { return };
+    t.start_again(&["--outputs", "320x180@60,320x180@60:Acme:X1"], |_| {});
+    for conn in ["VIRTUAL-1", "VIRTUAL-2"] {
+        t.shows(conn, &t.own(conn));
+    }
 }
 
 /// A stop, or a new wallpaper for the screen or for every screen, while both are gone: the one kept from

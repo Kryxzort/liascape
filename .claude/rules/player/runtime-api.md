@@ -84,6 +84,11 @@ programs in [recipes.md](recipes.md); snapshot and supervisor in [persistence.md
   without them, they apply as they are), so a snapshot names it beside a layer's setting alone too. Guards:
   `tests/api.rs::remembered_output_props_need_the_same_monitor`, `tests/supervise.rs::output_props_survive_replug`,
   `a_fit_kept_over_a_restart_needs_the_same_monitor`, units `a_monitor_back_has_its_fit`, `a_saved_fit_names_its_monitor`.
+- Another monitor on a connector is a screen of its own, plugged in or there at a restart: move what the one before it
+  kept aside, never drop or show it, and give it back on whichever connector that one returns to
+  (`screen_memory::makes_way` / `moved`, `seat` for a snapshot). One that names no make and model goes on with the
+  connector's. Guards: `tests/supervise.rs::another_monitor_at_a_restart_is_a_screen_of_its_own`,
+  `a_monitor_without_a_name_at_a_restart_goes_on`, the unit `a_saved_monitor_is_found_on_its_new_connector`.
 - Keep a gone screen's wallpaper as data in that record too (`screen_memory::Shown`), never as a source: no decoder, no
   worker. Show it last on the way back (`Runtime::show_kept`: after its peers, its group's parked one, its program), and
   drop it wherever something newer is chosen (`forget_shown`: `stop`, a switch for its connector, its group or `out:*`;

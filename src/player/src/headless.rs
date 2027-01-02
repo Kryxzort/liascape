@@ -44,7 +44,7 @@ pub struct OutputInfo {
 }
 
 impl OutputInfo {
-    /// A monitor with no identity at the origin (headless `--outputs`, tests).
+    /// A monitor with no identity at the origin (headless).
     pub fn plain(name: String, width: u32, height: u32, hz: u32) -> OutputInfo {
         OutputInfo {
             name,
@@ -218,12 +218,15 @@ fn bad(msg: String) -> ApiError {
     }
 }
 
-/// Parse `--outputs` (`1920x1080@60,640x360@144`) into `(width, height, hz)` triples.
-pub fn parse_outputs(s: &str) -> Result<Vec<(u32, u32, u32)>, String> {
+/// Parse `--outputs` (`1920x1080@60,640x360@144:Acme:X1`: size, refresh and the monitor's make and model, none
+/// unless given) into `VIRTUAL-1`, `VIRTUAL-2`, ….
+pub fn parse_outputs(s: &str) -> Result<Vec<OutputInfo>, String> {
     let mut out = Vec::new();
     for part in s.split(',').map(str::trim).filter(|p| !p.is_empty()) {
-        let err = || format!("bad output {part:?}: expected <W>x<H>@<Hz>, e.g. 1920x1080@60");
-        let (size, hz) = part.split_once('@').ok_or_else(err)?;
+        let err = || format!("bad output {part:?}: expected <W>x<H>@<Hz>[:<make>:<model>], e.g. 1920x1080@60");
+        let (mode, monitor) = part.split_once(':').unwrap_or((part, ":"));
+        let (make, model) = monitor.split_once(':').ok_or_else(err)?;
+        let (size, hz) = mode.split_once('@').ok_or_else(err)?;
         let (w, h) = size.split_once('x').ok_or_else(err)?;
         let (w, h, hz): (u32, u32, u32) = (
             w.parse().map_err(|_| err())?,
@@ -231,7 +234,9 @@ pub fn parse_outputs(s: &str) -> Result<Vec<(u32, u32, u32)>, String> {
             hz.parse().map_err(|_| err())?,
         );
         check_dims(w, h, hz).map_err(|e| e.message)?;
-        out.push((w, h, hz));
+        let mut info = OutputInfo::plain(format!("VIRTUAL-{}", out.len() + 1), w, h, hz);
+        (info.make, info.model) = (make.into(), model.into());
+        out.push(info);
     }
     if out.is_empty() {
         return Err("--outputs needs at least one <W>x<H>@<Hz>".into());
@@ -247,8 +252,8 @@ fn check_dims(w: u32, h: u32, hz: u32) -> Result<(), ApiError> {
 }
 
 impl Headless {
-    /// `VIRTUAL-1`… one per spec, each queued as an [`OutputChange::Added`].
-    pub fn new(gfx: &Gfx, specs: &[(u32, u32, u32)]) -> Headless {
+    /// `specs` ([`parse_outputs`]), each queued as an [`OutputChange::Added`].
+    pub fn new(gfx: &Gfx, specs: &[OutputInfo]) -> Headless {
         let mut h = Headless {
             outs: Vec::new(),
             changes: Vec::new(),
@@ -257,9 +262,8 @@ impl Headless {
             cover: CoverMap::new(),
             cover_dirty: false,
         };
-        for (i, &(w, ht, hz)) in specs.iter().enumerate() {
-            let info = OutputInfo::plain(format!("VIRTUAL-{}", i + 1), w, ht, hz);
-            h.add(gfx, info).expect("validated by parse_outputs");
+        for info in specs {
+            h.add(gfx, info.clone()).expect("validated by parse_outputs");
         }
         h
     }
@@ -506,10 +510,11 @@ mod tests {
 
     #[test]
     fn parse_outputs_forms() {
-        assert_eq!(
-            parse_outputs("640x360@60,320x180@144").unwrap(),
-            vec![(640, 360, 60), (320, 180, 144)]
-        );
+        let mut two = [("VIRTUAL-1", 640, 360, 60), ("VIRTUAL-2", 320, 180, 144)]
+            .map(|(n, w, h, hz)| OutputInfo::plain(n.into(), w, h, hz));
+        (two[1].make, two[1].model) = ("Acme".into(), "X1".into());
+        assert_eq!(parse_outputs("640x360@60,320x180@144:Acme:X1").unwrap(), two);
+        assert!(parse_outputs("640x360@60:Acme").is_err());
         assert!(parse_outputs("").is_err());
         assert!(parse_outputs("640x360").is_err());
         assert!(parse_outputs("0x360@60").is_err());

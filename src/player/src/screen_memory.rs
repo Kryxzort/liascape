@@ -28,6 +28,97 @@ pub(crate) struct Shown {
     pub at_ms: u64,
 }
 
+/// A monitor as it names itself, its make and model; `None` = it doesn't.
+pub(crate) type Monitor = Option<[String; 2]>;
+
+pub(crate) fn monitor(make: &str, model: &str) -> Monitor {
+    (!make.is_empty() || !model.is_empty()).then(|| [make.to_string(), model.to_string()])
+}
+
+/// The monitor `props` were kept for.
+pub(crate) fn monitor_of(props: &Map<String, Value>) -> Monitor {
+    let [make, model] = IDENTITY.map(|k| props.get(k).and_then(Value::as_str).unwrap_or(""));
+    monitor(make, model)
+}
+
+/// What a connector's kept props go under while another monitor is on it (no connector has a space in its name).
+fn moved_key(conn: &str, [make, model]: &[String; 2]) -> String {
+    format!("{conn} {make} {model}")
+}
+
+/// The key under which monitor `here`, now on `conn`, has kept something since another one took its connector:
+/// taken from this one first.
+pub(crate) fn moved<'a>(
+    kept: impl Iterator<Item = (&'a String, &'a Map<String, Value>)>,
+    conn: &str,
+    here: &Monitor,
+) -> Option<String> {
+    here.as_ref()?;
+    let mut its: Vec<&String> =
+        kept.filter(|(k, m)| k.contains(' ') && monitor_of(m) == *here).map(|(k, _)| k).collect();
+    its.sort_by_key(|k| !k.starts_with(&format!("{conn} ")));
+    its.first().map(|k| k.to_string())
+}
+
+/// Where what `conn` kept (`props`) goes when `here` is plugged into it: another monitor is a screen of its own,
+/// and the one that was there finds its own again on any connector ([`moved`]). `None` = it stays: the same
+/// monitor, or one of the two doesn't name itself.
+pub(crate) fn makes_way(conn: &str, props: &Map<String, Value>, here: &Monitor) -> Option<String> {
+    let (was, here) = (monitor_of(props)?, here.as_ref()?);
+    (was != *here).then(|| moved_key(conn, &was))
+}
+
+/// Each monitor's entries in `snap` under the connector it is on now (`present`): see [`makes_way`] and [`moved`].
+/// → the connectors with a monitor `snap` knows nothing of where it had another one.
+pub(crate) fn seat(snap: &mut Snapshot, present: &BTreeMap<String, Monitor>) -> Vec<String> {
+    fn rename(snap: &mut Snapshot, from: &str, to: &str) {
+        snap.outputs.remove(to);
+        snap.output_props.remove(to);
+        if let Some(o) = snap.outputs.remove(from) {
+            snap.outputs.insert(to.to_string(), o);
+        }
+        if let Some(m) = snap.output_props.remove(from) {
+            snap.output_props.insert(to.to_string(), m);
+        }
+        if let Some(c) = snap.parked.as_mut().and_then(|pk| pk.connector.as_mut()).filter(|c| c.as_str() == from) {
+            *c = to.to_string();
+        }
+    }
+    let mut strangers = Vec::new();
+    for (conn, here) in present {
+        let props = snap.outputs.get(conn).map(|o| &o.props).or(snap.output_props.get(conn));
+        if let Some(to) = props.and_then(|m| makes_way(conn, m, here)) {
+            rename(snap, conn, &to);
+            strangers.push(conn.clone());
+        }
+    }
+    for (conn, here) in present {
+        if snap.outputs.contains_key(conn) || snap.output_props.contains_key(conn) {
+            continue;
+        }
+        let all = snap.outputs.iter().map(|(k, o)| (k, &o.props)).chain(&snap.output_props);
+        if let Some(from) = moved(all, conn, here) {
+            rename(snap, &from, conn);
+            strangers.retain(|c| c != conn);
+        }
+    }
+    strangers
+}
+
+/// What All shows in `snap` and the fit it has there, for a screen it doesn't know: off one that is `present`
+/// first. A part of a picture across the screens has a fit of its own, never this one's.
+pub(crate) fn alls(snap: &Snapshot, present: &BTreeMap<String, Monitor>) -> (Option<String>, Option<Value>) {
+    let mut on: Vec<(&String, &OutputSnap)> = snap
+        .outputs
+        .iter()
+        .filter(|(_, o)| o.props.get("group").and_then(Value::as_str).unwrap_or("all") == "all")
+        .filter(|(_, o)| o.content.is_some())
+        .collect();
+    on.sort_by_key(|(c, _)| !present.contains_key(*c));
+    let fit = on.iter().find(|(_, o)| !o.props.contains_key("span")).and_then(|(_, o)| o.layer.get("fit"));
+    (on.first().and_then(|(_, o)| o.content.clone()), fit.cloned())
+}
+
 /// What `snap` has on output `conn`.
 fn shown_in(snap: &Snapshot, conn: &str) -> Option<Value> {
     let source = snap.sources.get(snap.outputs.get(conn)?.content.as_ref()?)?.clone();
@@ -227,6 +318,35 @@ mod tests {
         assert_eq!(all["DP-1"]["main"]["fit"], "stretch", "another part of a picture across them");
         remember_span(&mut all, "DP-1", &PropValue::Null);
         assert!(!all.contains_key("DP-1"), "{all:?}");
+    }
+
+    /// Two monitors swapped while nothing ran: each finds its own on its new connector, the parked one's too. A third
+    /// one's stays under no connector, and a monitor that names none, then or now, changes nothing.
+    #[test]
+    fn a_saved_monitor_is_found_on_its_new_connector() {
+        let on = |model: &str| json!({"content": null, "props": {"make": "Acme", "model": model, "group": model}});
+        let saved = |parked: &str| {
+            let snap = json!({"version": 1, "outputs": {"DP-1": on("A"), "DP-2": on("B"), "DP-3": on("C")},
+                "sources": {"src1": {"kind": "color"}},
+                "output_props": {"DP-4": {"make": "Acme", "model": "D", "group": "D"}},
+                "parked": {"id": "src1", "resume_paused": false, "connector": parked}});
+            Snapshot::parse(snap.to_string().as_bytes()).unwrap()
+        };
+        let now = |ms: &[(&str, &str)]| -> BTreeMap<String, Monitor> {
+            ms.iter().map(|(c, m)| (c.to_string(), monitor(if m.is_empty() { "" } else { "Acme" }, m))).collect()
+        };
+        let model = |s: &Snapshot, c: &str| s.outputs.get(c).map(|o| o.props["model"].clone());
+        let mut s = saved("DP-4");
+        let strangers = seat(&mut s, &now(&[("DP-1", "B"), ("DP-2", "A"), ("DP-3", "E"), ("DP-4", "F"), ("DP-5", "D")]));
+        assert_eq!(strangers, ["DP-3", "DP-4"]);
+        assert_eq!([model(&s, "DP-1"), model(&s, "DP-2"), model(&s, "DP-3")], [Some(json!("B")), Some(json!("A")), None]);
+        assert_eq!(s.output_props["DP-5"]["model"], "D");
+        assert_eq!(s.parked.as_ref().unwrap().connector.as_deref(), Some("DP-5"));
+        assert_eq!(moved(s.outputs.iter().map(|(k, o)| (k, &o.props)), "DP-9", &monitor("Acme", "C")).as_deref(), Some("DP-3 Acme C"));
+        let mut s = saved("DP-1");
+        let was = s.clone();
+        assert!(seat(&mut s, &now(&[("DP-1", ""), ("DP-2", "B"), ("DP-3", "C")])).is_empty());
+        assert_eq!(s, was);
     }
 
     /// The wallpaper kept for a gone output goes with a stop and with a newer one for it, its group or every

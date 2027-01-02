@@ -517,8 +517,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
         (`Runtime::keep_one_in_use`, and the first one back in `output_added`), and stays in use once the other is back,
         after a restart too, until the app opens. The player has to know it only stands in: out of use again when a screen
         in use is back, which takes over what it shows, and saved as out of use.
-      - Another monitor on a connector at a restart shows the wallpaper and the fit of the one before it
-        (`Runtime::restore_snapshot` checks the monitor only for the output's own properties), not what All shows.
       - A screen unplugged while a switch that changes the fit or the arrangement still loads its new wallpaper: it comes
         back with the new wallpaper in the old one's fit until the app opens (`screen_memory::of` takes the wallpaper from the
         snapshot, the layout from the graph). Back while that switch still runs it needs the old layout
@@ -527,6 +525,9 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       - A volume or speed changed while a screen is unplugged and the app closed (the command line, the tray): the screen's
         wallpaper comes back with the old one until the app opens (`Runtime::show_kept` has what it left with; a mute is
         read from the backend's file).
+      - Two monitors of the same make and model are one to the player (`screen_memory::IDENTITY`): another of them on a
+        connector shows what the first one had until the app opens, which tells them apart by their serial number. The
+        player has the serial in the description only, as the backend reads it (`ScreenIdentity.SerialFrom`).
 
 ## Backend structure
 - [ ] The library's own copy of a Workshop wallpaper stays when its item is subscribed (again), so it is on disk twice, and

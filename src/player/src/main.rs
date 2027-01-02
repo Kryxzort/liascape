@@ -36,7 +36,7 @@ use liascape_player::log::Level;
 use liascape_player::runtime::{ClockMode, ServeOpts, Supervised, serve};
 use liascape_player::supervise::{self, RestartInfo};
 
-const SERVE_USAGE: &str = "usage: liascape-player serve [--headless [--outputs WxH@HZ[,…]] \
+const SERVE_USAGE: &str = "usage: liascape-player serve [--headless [--outputs WxH@HZ[:MAKE:MODEL][,…]] \
                            [--redraw-policy content|every_tick]] [--clock real|stepped] \
                            [--ao <mpv ao>] [--socket <path>] \
                            [--log-level error|warn|info|debug|trace] [--restore [--session-start] \

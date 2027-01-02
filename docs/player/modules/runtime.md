@@ -6,7 +6,7 @@ Covers `src/player/src/runtime.rs`, `headless.rs`, `paths.rs`, `mem.rs` and `ser
 
 ## `serve` and its exit codes
 
-`liascape-player serve [--headless [--outputs 1920x1080@60,…] [--redraw-policy content|every_tick]] [--clock
+`liascape-player serve [--headless [--outputs 1920x1080@60[:<make>:<model>],…] [--redraw-policy content|every_tick]] [--clock
 real|stepped] [--ao <ao>] [--socket <path>] [--log-level <l>] [--render-worker on|off] [--restore
 [--session-start] [--switch-follows <outputs>]] [--no-supervise] [--debug]`. Without `--headless` it draws on the Wayland outputs and refuses
 `--outputs`. Unless `--no-supervise` the process you start is the supervisor and the compositor is its child
@@ -121,7 +121,7 @@ fresh timeout for its seek. Audio is silent (mpv stays paused).
   `switch_follows` (the backend's sync ahead of a switch of All) it keeps its picture for that switch to start from, and
   joins only once the switch failed or none came within `switch_wait` (`Runtime::settle_awaiting`).
 - **Kept for a gone screen:** its wallpaper as a `SourceSnap` (`screen_memory::Shown`) beside its fit, for the same monitor
-  only and holding no decoder or worker; the last screen's is parked too, so it goes on without a reload. It is the last
+  only (kept aside while another one has its connector) and holding no decoder or worker; the last screen's is parked too, so it goes on without a reload. It is the last
   choice on the way back, so a newer wallpaper of its group always wins, and `screen_memory::forget_shown` drops it at a
   `stop` and at a switch for its connector, its group or `out:*`. `out:*` takes the group too: it is what the app sends
   for All when every connected screen follows All, and a gone screen can't be told. A playlist on `out:*` does that when it

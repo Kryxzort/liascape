@@ -155,8 +155,8 @@ pub enum ClockMode {
 /// What `liascape-player serve` was asked to run.
 #[derive(Debug, Clone)]
 pub struct ServeOpts {
-    /// `(width, height, hz)` per virtual output (`--outputs`), headless only.
-    pub outputs: Vec<(u32, u32, u32)>,
+    /// The virtual outputs (`--outputs`), headless only.
+    pub outputs: Vec<OutputInfo>,
     pub clock: ClockMode,
     /// mpv `ao` for every source (`--ao null` in tests); `None` = mpv's default
     /// for liascape-player (`pipewire`).
@@ -4368,6 +4368,7 @@ impl Runtime {
             );
             return;
         }
+        self.seat_monitor(&info.name, &screen_memory::monitor(&info.make, &info.model));
         let mut kept = None;
         if let Some(props) = self.out_props.remove(&info.name) {
             kept = self.apply_remembered(&id, &props);
@@ -4447,6 +4448,32 @@ impl Runtime {
                 enabled: None,
             }),
         );
+    }
+
+    /// Monitor `here` was plugged into `conn`: what another one kept there makes way (`screen_memory::makes_way`),
+    /// and what this one kept when another took its connector comes to `conn`. Guards: `tests/supervise.rs`
+    /// `another_monitor_at_a_restart_is_a_screen_of_its_own`, `a_wallpaper_kept_for_a_screen_needs_the_same_monitor`.
+    fn seat_monitor(&mut self, conn: &str, here: &screen_memory::Monitor) {
+        let way = self.out_props.get(conn).and_then(|m| screen_memory::makes_way(conn, m, here));
+        if let Some(to) = way {
+            self.rekey_kept(conn, &to);
+        }
+        if !self.out_props.contains_key(conn)
+            && let Some(from) = screen_memory::moved(self.out_props.iter(), conn, here)
+        {
+            self.rekey_kept(&from, conn);
+        }
+    }
+
+    /// What `out_props` has under `from`, and the wallpaper parked for it, are `to`'s.
+    fn rekey_kept(&mut self, from: &str, to: &str) {
+        if let Some(props) = self.out_props.remove(from) {
+            self.out_props.insert(to.to_string(), props);
+        }
+        if let Some(c) = self.parked.as_mut().and_then(|pk| pk.connector.as_mut()).filter(|c| c.as_str() == from) {
+            *c = to.to_string();
+        }
+        log::event("output", Level::Info, "output.kept_moved", None, json!({ "from": from, "to": to }));
     }
 
     /// Output `conn` shows the wallpaper it kept while it was gone (`apply_remembered`), if it kept one. Guards:
@@ -4923,6 +4950,11 @@ impl Runtime {
                 y: info.y,
             }),
         );
+    }
+
+    /// The monitor output `id` is.
+    fn monitor_on(&self, id: &str) -> screen_memory::Monitor {
+        screen_memory::monitor(&self.str_prop(id, "make"), &self.str_prop(id, "model"))
     }
 
     /// What says that `props` were saved for another monitor than output `id`'s now, if any.
@@ -6618,7 +6650,8 @@ impl Runtime {
     /// Recreate a snapshot (`docs/player/modules/persistence.md`): player props; each saved connector that is
     /// present gets its output props, main-layer settings and content (fresh source ids,
     /// at the saved positions); a saved connector that is missing keeps its props and its
-    /// content for when it appears (`screen_memory`), and the first such content — unless a
+    /// content for when it appears (`screen_memory`; so does one with another monitor on it, which shows what
+    /// All does), and the first such content — unless a
     /// present output shows it or one is parked already — is parked for it; the saved parked
     /// wallpaper is shown on the outputs that show nothing and kept nothing of their own, else
     /// parked again; a present connector the snapshot
@@ -6655,13 +6688,16 @@ impl Runtime {
             }
         }
         self.apply_props("player", &snap.player);
-        let present: BTreeSet<String> = self
+        let monitors: BTreeMap<String, screen_memory::Monitor> = self
             .graph
             .ids_of(NodeKind::Output)
             .iter()
-            .filter_map(|o| o.strip_prefix("out:"))
-            .map(str::to_string)
+            .filter_map(|o| Some((o.strip_prefix("out:")?.to_string(), self.monitor_on(o))))
             .collect();
+        let present: BTreeSet<String> = monitors.keys().cloned().collect();
+        // another monitor where one was is a screen of its own. Guard: `tests/supervise.rs`
+        // `another_monitor_at_a_restart_is_a_screen_of_its_own`
+        let strangers = screen_memory::seat(&mut snap, &monitors);
         let empty = |rt: &Runtime, c: &str| {
             rt.str_prop(&format!("lay:{c}:main"), "content").is_empty()
                 && !rt.pending_show.values().any(|cs| cs.contains(c))
@@ -6724,6 +6760,15 @@ impl Runtime {
                 places.insert(conn.clone(), self.standby_places(conn, &o.standby_layout));
             }
             outputs.push(conn.clone());
+        }
+        // what All shows, in the fit it has there (the app's own for that screen comes with its first sync)
+        let (content, fit) = screen_memory::alls(&snap, &monitors);
+        let fit: Map<String, Value> = fit.into_iter().map(|f| ("fit".to_string(), f)).collect();
+        for conn in &strangers {
+            self.apply_props(&format!("lay:{conn}:main"), &fit);
+            if let Some(id) = content.as_deref().and_then(|c| self.restored_source(&snap, c, &mut made)) {
+                self.show_when_ready(conn, &id);
+            }
         }
         // The player went while a switch was still bringing its B: B comes back in its place, and
         // what it was to replace stands by again. Guard: `tests/supervise.rs`
@@ -6792,8 +6837,13 @@ impl Runtime {
             {
                 // the outputs that showed its group's wallpaper are gone: this one shows it now
                 self.show_when_ready(conn, &pk);
-            } else {
-                self.show_kept(conn, kept.remove(conn));
+            } else if !self.show_kept(conn, kept.remove(conn))
+                && strangers.contains(conn)
+                && present.iter().filter(|c| self.in_use(c)).count() == 1
+                && let Some(pk) = self.unpark()
+            {
+                // the only one in use: another group's rather than nothing, as when it is plugged in
+                self.show_when_ready(conn, &pk);
             }
         }
         log::event(
