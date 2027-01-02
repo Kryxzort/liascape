@@ -253,23 +253,28 @@ public static class AppOps
             : r.Value is not { } v || v.ValueKind == System.Text.Json.JsonValueKind.Undefined ? "value required (or reset: true)"
             : SceneProperties.Find(r.Path, r.Name) is { Type: "scenetexture" } tex ? SetSceneFile(r.Path, tex, v, r.Place)
             : LibraryService.SaveSceneProp(r.Path, r.Name, v, r.Place);
-        string? err;
+        string? err = "not saved";
         List<string> taken = [];
-        // a picture slot picked again or reset, or a reset of every property: the copies it takes out of the entry go too. The
-        // entry is read again for that: a save that wasn't written, or a library that is away by then, took none out
-        if (r.Name == null || SceneProperties.Find(r.Path, r.Name) is { Type: "scenetexture" })
-            lock (SceneFiles.Gate)
-            {
-                var had = SceneFiles.Named(LibraryStore.GetMeta(r.Path), r.Name, r.Place);
-                err = Save();
-                if (err == null && LibraryStore.GetMeta(r.Path) is { } now) taken = had.Except(SceneFiles.Named(now)).ToList();
-            }
-        else err = Save();
+        LiascapePlayerMedia.HoldSceneSound(r.Path); // no pass plays a sound the change turns on or up before its loudness is known
+        try
+        {
+            // a picture slot picked again or reset, or a reset of every property: the copies it takes out of the entry go too. The
+            // entry is read again for that: a save that wasn't written, or a library that is away by then, took none out
+            if (r.Name == null || SceneProperties.Find(r.Path, r.Name) is { Type: "scenetexture" })
+                lock (SceneFiles.Gate)
+                {
+                    var had = SceneFiles.Named(LibraryStore.GetMeta(r.Path), r.Name, r.Place);
+                    err = Save();
+                    if (err == null && LibraryStore.GetMeta(r.Path) is { } now) taken = had.Except(SceneFiles.Named(now)).ToList();
+                }
+            else err = Save();
+        }
+        finally { if (err != null) LiascapePlayerMedia.DropSceneSound(r.Path); }
         if (err == null)
         {
+            // live: its picture at once, its sound once its loudness is re-planned
+            PlayerHelper.ApplyScenePropsLive(r.Path, place: r.Place, held: true);
             BroadcastValues(r.Path, client);
-            // re-planned (its loudness configuration), then live
-            PlayerHelper.ApplyScenePropsLive(r.Path, place: r.Place);
             SceneFiles.Release(taken);
         }
         return err;

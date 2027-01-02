@@ -83,15 +83,14 @@ Semantics: the rule; the player's `recipes/program/` runs them (`docs/player/mod
 ## Targeting (`ResolveNow`)
 
 Per live source: `gain.user` = VolumeDb(transient item ?? override ?? transient global ?? `Volume`; screens put two levels
-more between: `docs/player/adapter-screens.md` § A wallpaper set per screen), `speed` =
+more between: `docs/player/adapter-screens.md`), `speed` =
 clamp(the same chain, 0.1, 4), `af` = its own item's fixed gain (`LoudnormAf`; "" off / `NoAudio` / unmeasured, which kicks a
 measure), a scene's `gain.normalize`, `scene_props`, `loudness_key`, the globals (`no_audio`, `hwdec`, `fps_cap`,
 `cache`, `demuxer_*`), `gain.mute` = −96 when `PlayerHelper.IsMuted`; plus `lay:*:main.fit` from `VideoScale`.
-Numbers diff within 1e-4; a cached pass diffs against the last read plus every successful `set` since.
+Numbers diff within 1e-4; a cached pass against the last read plus every `set` that went through since.
 
-The live-source cache (`CachedLive`/`ReadLive`, path → source ids) exists because a `state` read per `/preview`
-drag value saturated the worker at ~50/s; only source creation/destruction invalidates it (the rule lists the
-triggers), and a map read while an invalidation happened is never stored (epoch).
+The live-source cache (`CachedLive`/`ReadLive`) exists because a `state` read per `/preview` drag value saturated
+the worker at ~50/s; only source creation/destruction invalidates it (the rule lists the triggers), and a map read while an invalidation happened is never stored (epoch).
 
 | caller | queue key | sources | props |
 |---|---|---|---|
@@ -99,13 +98,14 @@ triggers), and a map read while an invalidation happened is never stored (epoch)
 | reconnection → `ReapplyAll` | `reapply` | all | all + fit (Fresh) |
 | `/library/volume\|speed`, item volume key → `ApplyOverride` | batch `override` | those items' | `gain.user`, `speed` |
 | `/preview {paths}` / `{global}` | `preview:<prop>:<paths>` / `preview-global:<prop>` | those items' / all | the dragged one, as a transient |
-| `/library/scene-props` → `ApplySceneProps` | `sceneprops:<path>` | that item's | `scene_props`, `loudness_key` (+ seed), `gain.normalize` |
+| `/library/scene-props` → `ApplySceneProps` | `sceneprops:<path>` | that item's | `scene_props` but its sounds' |
+| …estimated → `DropSceneSound` | essential | that item's | `scene_props`, `loudness_key` (+ seed), `gain.normalize` |
 | scene estimate landing → `ApplySceneLoudness` | batch `sceneloudness` | those items' | `loudness_key` (+ seed), `gain.normalize` |
 | mute change | `set:gain.mute` | all | `gain.mute` (forced: mid-ramp it can read as its old value) |
 
 ## Screens (`LiascapePlayerScreens`)
 
-What each output shows, one picture across several: `docs/player/adapter-screens.md`.
+See `docs/player/adapter-screens.md`.
 
 ## Scenes
 

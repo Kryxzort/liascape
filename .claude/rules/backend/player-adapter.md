@@ -140,7 +140,8 @@ Every rule runs in the player's program `prog:main` (`.claude/rules/player/runti
   process the client meets (`LiascapePlayerClient.NewProcess`) and for each scene that lands (download, preset base, folder
   import, WE sync), as `SourceProps` loads it; never spawn a player for it, never through the media queue, never for a
   scene `SkippedForRotation`. Guard: adapter IT § "scenes built ahead".
-- A scene props commit must leave `scene_props` out of its pass when a preview of the item was queued meanwhile (it would revert the preview).
+- A scene option goes out at once; one a sound is bound to (`SceneLoudnessPlanner.SoundProps`) waits for its loudness
+  estimate: save under `HoldSceneSound`. Guard: self-test `SceneOptionAssertions`, adapter IT `sceneopts`.
 
 ## Auto-mute
 - The player's own Signal is the auto-mute (`AudioMonitor.AutoMuteInPlayer` = the `automute` capability); `AudioMonitor` runs only while `serve` runs and the player lacks it. It mutes `gain.automute`, so `gain.mute` and `PlayerHelper.IsMuted` stay the user's.
@@ -153,6 +154,6 @@ Every rule runs in the player's program `prog:main` (`.claude/rules/player/runti
 - `SetMute` (auto) never unmutes while the user muted (`_userMuted` or `user_mute.state`); `toggle-mute` uses `SetUserMute`, which saves that file before it tells the player (one restoring itself reads it).
 
 ## Verify
-- `bash scripts/test-liascape-player-adapter.sh [--no-build]` — hermetic; never touches the owner's player. `LIASCAPE_IT_ONLY=automute` (or `presets`, `prewarm`, `screens`, `single`, `rename`, `clear`) runs one section.
+- `bash scripts/test-liascape-player-adapter.sh [--no-build]` — hermetic. `LIASCAPE_IT_ONLY=<section>` (its header lists them) runs one.
 - `LIASCAPE_PLAYER_BIN=src/player/target/debug/liascape-player dotnet run --project src/backend -- player-selftest`.
 - In tests SIGSTOP/SIGKILL the COMPOSITOR pid (`ctl hello | jq .pid`), never the supervisor; clean up through the supervisor or `ctl quit`.

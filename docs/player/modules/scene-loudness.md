@@ -92,7 +92,9 @@ first second; the backend runs it on import, at startup and on every property co
   `lufs_if_coherent` sums equal-length tracks of different objects in amplitude as an upper bound.
 - **Fingerprint** = `<model>-<fnv64>` over `SOUND_SEMANTICS` and the active tracks (object, pattern, files, gain),
   order-free: a visual property never changes it, one that changes which sounds play or their level always does.
-  It is the backend's `loudness_key`.
+  It is the backend's `loudness_key`. The plan reads only the properties a sound's `volume` is bound to
+  (`sound_props`; `scene-loudness <dir> --sound-props` lists them without decoding), so the backend shows every other
+  option before the estimate. A script that starts or fades a sound by another option is invisible to both.
 - Measured: 80–250 ms per scene with one 1.5–4 min mp3; a re-mix from the disk cache 0.2–1.9 ms. Against the patched
   LWE's real output over 45 s on 20 scenes: within ±0.15 LU once the random file pick is matched, median −0.04; a
   first live report reflects one random pick, the estimate the time-weighted expectation.

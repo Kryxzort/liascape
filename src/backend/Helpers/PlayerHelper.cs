@@ -513,12 +513,12 @@ public static class PlayerHelper
     // A scene item's user properties changed (`/library/scene-props`, saved first): its live source(s) get the new
     // `scene_props` (the worker sets each changed one on the running scene — live, same worker); `preview` = a drag's
     // unsaved values (`/library/scene-props/preview`).
-    // `place`: a wallpaper set per screen, there alone ("all" or a screen's id).
-    public static void ApplyScenePropsLive(string path, IReadOnlyDictionary<string, System.Text.Json.JsonElement>? preview = null, string? place = null)
+    // `place`: a wallpaper set per screen, there alone ("all" or a screen's id). `held`: saved under HoldSceneSound.
+    public static void ApplyScenePropsLive(string path, IReadOnlyDictionary<string, System.Text.Json.JsonElement>? preview = null, string? place = null, bool held = false)
     {
-        if (!IsScenePath(path)) return;
+        if (!IsScenePath(path)) { if (held) LiascapePlayerMedia.DropSceneSound(path); return; }
         if (preview != null) LiascapePlayerMedia.PreviewSceneProps(path, preview, place);
-        else LiascapePlayerMedia.ApplySceneProps(path, place);
+        else LiascapePlayerMedia.ApplySceneProps(path, place, held);
     }
 
     // `/settings` live-apply: ONE resolver pass (LiascapePlayerMedia.ApplyEffective) — every live source gets its own

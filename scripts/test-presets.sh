@@ -81,6 +81,7 @@ mkdir -p "$T/bin"
 cat > "$T/bin/liascape-player" <<EOF
 #!/bin/sh
 [ "\$1" = scene-loudness ] && [ -e "$T/stub-loudness" ] || exit 1
+[ "\$3" = --sound-props ] && { echo '{"sound_props":[]}'; exit 0; }   # which options its sounds follow: no estimate
 printf '%s %s\n' "\$2" "\$4" >> "$T/loudness-calls"
 printf '{"fingerprint":"fp-%s","lufs":-20,"peak_dbfs":-3,"model":"stub"}\n' "\$(printf '%s %s' "\$2" "\$4" | sha1sum | cut -c1-12)"
 EOF

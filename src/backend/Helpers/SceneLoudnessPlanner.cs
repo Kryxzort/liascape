@@ -45,6 +45,30 @@ public static class SceneLoudnessPlanner
         return (json, json);
     }
 
+    // The user properties the scene's sounds are bound to: the only ones that change which sounds play or how loud, as the
+    // estimator sees it (its fingerprint never moves for another). Read from scene.json alone, nothing decoded: known at
+    // once for a scene never measured. null = can't tell.
+    public static IReadOnlySet<string>? SoundProps(string scenePath)
+    {
+        if (PlayerStatus.ResolveBinary() is not { } bin) return null;
+        var psi = new ProcessStartInfo(bin) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardInput = true };
+        foreach (var a in new[] { "scene-loudness", Path.GetFullPath(Presets.LoadDirOf(scenePath) ?? scenePath).TrimEnd('/'), "--sound-props" }) psi.ArgumentList.Add(a);
+        psi.Environment.Remove("LD_LIBRARY_PATH"); // as Estimate
+        try
+        {
+            using var p = Process.Start(psi)!;
+            p.StandardInput.Close();
+            var outTask = p.StandardOutput.ReadToEndAsync();
+            if (!p.WaitForExit(SoundPropsTimeoutMs)) { try { p.Kill(true); } catch { } return null; }
+            if (p.ExitCode != 0) return null;
+            using var doc = JsonDocument.Parse(outTask.Result);
+            return doc.RootElement.TryGetProperty("sound_props", out var n) && n.ValueKind == JsonValueKind.Array
+                ? n.EnumerateArray().Select(x => x.GetString()!).ToHashSet(StringComparer.Ordinal) : null;
+        }
+        catch (Exception e) { LiascapePlayerClient.Log($"scene {Path.GetFileName(scenePath)}: its sound properties can't be read ({e.Message})"); return null; }
+    }
+    private const int SoundPropsTimeoutMs = 10_000;
+
     // Estimate `scenePath` under its current props (read from the index now). null + `error` on failure (not a scene,
     // a half-downloaded folder, a preset that can't play, no binary, a killed child). `ct` kills the child.
     // A preset is its own item: the estimator reads its base scene's folder with the preset's own merged map, and the plan

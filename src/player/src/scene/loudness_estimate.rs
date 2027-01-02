@@ -249,6 +249,20 @@ pub fn eval_volume(v: &Volume, props: &Map<String, Value>) -> f64 {
     if g.is_finite() { g } else { 0.0 }
 }
 
+/// The user properties a sound object's volume is bound to, sorted: the only ones [`plan`] reads, so the
+/// only ones that can change the fingerprint. Known from scene.json alone, before any file is decoded.
+pub fn sound_props(sounds: &[SoundObject]) -> Vec<String> {
+    let mut names: Vec<String> = sounds
+        .iter()
+        .filter_map(|s| match s.volume.user.as_ref()? {
+            UserRef::Name(name) | UserRef::Condition { name, .. } => Some(name.clone()),
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
 // ---------------------------------------------------------------------------------------------
 // The plan: what plays, how, how loud
 // ---------------------------------------------------------------------------------------------
@@ -1452,6 +1466,17 @@ mod tests {
         (project, scene)
     }
 
+    #[test]
+    fn sound_props_are_every_name_a_volume_is_bound_to_once() {
+        let scene = json!({"objects": [
+            sound(1, &["a.wav"], "loop", json!({"user": "b", "value": 1.0})),
+            sound(2, &["a.wav"], "loop", json!({"user": {"name": "mode", "condition": "2"}, "value": 1.0})),
+            sound(3, &["a.wav"], "single", json!({"user": "b", "value": 0.0})),
+            sound(4, &["a.wav"], "loop", json!(1.0)),
+            {"id": 5, "image": "m.json", "visible": {"user": "seen", "value": true}}]});
+        assert_eq!(sound_props(&parse_sounds(&scene)), ["b", "mode"]);
+    }
+
     /// The owner's case: a bool property disables one of two sounds → the fingerprint changes
     /// and the estimate drops by exactly that sound's power; a colour property → the same
     /// fingerprint and estimate. LWE (fork patch 0018) follows the property the same way.
@@ -1460,6 +1485,8 @@ mod tests {
         let (project, scene) = two_sound_fixture();
         let sounds = parse_sounds(&scene);
         assert_eq!(sounds.len(), 2);
+        // what the backend may show before the estimate is every name but these
+        assert_eq!(sound_props(&sounds), ["rain"]);
         let mut st = HashMap::new();
         st.insert("music.wav".to_string(), stats_of(&sine(1000.0, 0.1, 6.0)));
         st.insert("rain.wav".to_string(), stats_of(&sine(300.0, 0.1, 6.0)));

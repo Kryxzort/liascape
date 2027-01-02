@@ -228,7 +228,7 @@ fn main() -> ExitCode {
                 "usage: liascape-player --version | liascape-player serve [--headless …] | liascape-player ctl \
                  <verb> ['<json args>'] | liascape-player scene-check [--assets <dir>] | liascape-player \
                  scene-loudness <scene dir> [--assets <dir>] [--props '<json>'] [--model lwe|we] \
-                 [--seed-seconds S] [--horizon S] [--cache <dir>|--no-cache] | liascape-player \
+                 [--seed-seconds S] [--horizon S] [--cache <dir>|--no-cache] [--sound-props] | liascape-player \
                  scene-vram-estimate <scene dir>… | liascape-player health"
             );
             ExitCode::from(2)
@@ -281,18 +281,21 @@ fn scene_vram_estimate(args: &[String]) -> ExitCode {
 /// assets dir for sounds the scene takes from it (else resolved like `scene-check`). Per-file
 /// stats are cached (`$XDG_CACHE_HOME/liascape/scene-loudness`), so a re-estimate is a re-mix.
 /// `--horizon S` simulates exactly the first S s of play (validation against a recording).
+/// `--sound-props`: only `{path, sound_props: [name]}`, the user properties its sounds are bound to
+/// (nothing is decoded: it answers at once for a scene never measured).
 /// Exit 0, 1 = not a scene / unreadable (the error as `{path, error}`), 2 = usage.
 fn scene_loudness(args: &[String]) -> ExitCode {
     use liascape_player::scene::loudness_estimate as le;
     let usage = || {
         eprintln!(
             "usage: liascape-player scene-loudness <scene dir> [--assets <dir>] [--props '<json>'] \
-             [--model lwe|we] [--seed-seconds S] [--horizon S] [--cache <dir>|--no-cache]"
+             [--model lwe|we] [--seed-seconds S] [--horizon S] [--cache <dir>|--no-cache] [--sound-props]"
         );
         ExitCode::from(2)
     };
     let (mut dir, mut assets, mut opts) = (None, None, le::Opts::default());
     let mut cache_dir = le::Cache::default_dir();
+    let mut sound_props = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -321,6 +324,7 @@ fn scene_loudness(args: &[String]) -> ExitCode {
             },
             "--cache" => cache_dir = it.next().map(std::path::PathBuf::from),
             "--no-cache" => cache_dir = None,
+            "--sound-props" => sound_props = true,
             other if !other.starts_with("--") && dir.is_none() => {
                 dir = Some(std::path::PathBuf::from(other))
             }
@@ -335,6 +339,11 @@ fn scene_loudness(args: &[String]) -> ExitCode {
         liascape_player::scene::assets::resolve(None, &home).ok()
     });
     match le::SceneDir::open(&dir, assets.as_deref()) {
+        Ok(scene) if sound_props => {
+            let names = le::sound_props(&le::parse_sounds(&scene.scene));
+            println!("{}", serde_json::json!({"path": dir, "sound_props": names}));
+            ExitCode::SUCCESS
+        }
         Ok(scene) => {
             let mut cache = le::Cache::new(cache_dir);
             println!("{}", le::estimate_scene(&scene, &opts, &mut cache));

@@ -1184,7 +1184,8 @@ public static class LiascapePlayerMedia
         // resolver value), else that configuration's estimate (10 s of play): this source continues it (create only —
         // never a resolver value: a live source already holds that measurement plus its own play since; a key change
         // sends the new configuration's with it — ResolveNow)
-        if (scene && LibraryService.SceneLoudnessSeed(path, lv.Place) is JsonElement seed) props["loudness_seed"] = seed;
+        var held = scene ? HoldOf(path) : null;
+        if (scene && (held != null ? LibraryService.SceneLoudnessSeedOf(held.Was?.At(lv.Place)) : LibraryService.SceneLoudnessSeed(path, lv.Place)) is JsonElement seed) props["loudness_seed"] = seed;
         foreach (var (k, v) in Desired(path, () => s, PlayerHelper.IsMuted, null, item: false, lv)) props[k] = v;
         return props;
     }
@@ -1793,6 +1794,7 @@ public static class LiascapePlayerMedia
         public bool RepinNormalize { get; init; }                 // the items' gain.normalize from the index (a window landing)
         public string? RepinKey { get; init; }                    // …the ones in this audio configuration alone
         public bool RepinOnKeyChange { get; init; }               // …for a source whose loudness_key this pass changes (a property commit)
+        public SceneHold? Ended { get; init; }                    // the item's hold this pass ends (a drag since its last save stays)
     }
 
     private static readonly IReadOnlySet<string> GainUser = new HashSet<string> { "gain.user" };
@@ -1819,34 +1821,102 @@ public static class LiascapePlayerMedia
     private static readonly IReadOnlySet<string> SceneConfig = new HashSet<string> { "scene_props", "loudness_key", "gain.normalize" };
     private static readonly IReadOnlySet<string> SceneLoudnessProps = new HashSet<string> { "loudness_key", "gain.normalize" };
 
-    // A scene item's user properties (its index overrides, `SceneProperties.PlayerMap`) onto its source(s) —
-    // on screen, either side of an effect, a pending B. `/library/scene-props` after the save. A property whose
-    // override went (a reset) gets its default sent (LWE has no reset; `WithResets`). Property-aware loudness: the
-    // scene's sound is re-planned first (`liascape-player scene-loudness --props`, a re-mix from the per-file cache:
-    // ~1 ms + the spawn; off the request thread) → its configuration's fingerprint → the index (its estimate; the
-    // current configuration) → ONE pass on the item's sources: `scene_props`, `loudness_key` + that configuration's
-    // `loudness_seed` (its live measurement, else its estimate), `gain.normalize` ramped over 500 ms (its live value,
-    // else its estimate). Coalescible per item: the pass re-reads the index when it runs; re-plans are serialized.
-    // A drag preview (or another commit) of the item queued while this one re-planned already carried every saved
-    // property (its pass reads the index too): this pass then leaves `scene_props` alone — sent after it, it would
-    // revert the preview's live values (IT "preview color blue → live").
-    private static readonly ConcurrentDictionary<string, long> _scenePropsSeq = new();
-    private static string ScenePropsKey(string path, string? place) => FullPath(path) + (place == null ? "" : "\u001f" + place);
-    private static long NextScenePropsSeq(string path, string? place) => _scenePropsSeq.AddOrUpdate(ScenePropsKey(path, place), 1, (_, n) => n + 1);
-    // `place`: the change was made there alone ("all" or a screen's id); null = everywhere
-    public static void ApplySceneProps(string path, string? place = null)
+    // ---- a scene option changed: its picture at once, its sound once its loudness is known ------------------------
+    // `/library/scene-props`: the save, between HoldSceneSound and ApplySceneProps. The scene's sound is re-planned
+    // (`liascape-player scene-loudness --props`: ~1 ms + the spawn from the per-file cache, seconds for a sound never
+    // measured) and no sound may play at another configuration's level, so from before the save until that plan is stored
+    // the item is held: a pass leaves the properties its sounds are bound to (SceneLoudnessPlanner.SoundProps) as each
+    // source runs them, with its `loudness_key`, and a new source starts on the options and loudness from before the
+    // change (`Was`). Every other option can't change the sound and goes out in the first pass.
+    // The last change's plan stored → ONE pass: the held options, `loudness_key` + its configuration's `loudness_seed` (its
+    // live measurement, else its estimate), `gain.normalize` ramped over 500 ms. An option whose override went (a reset)
+    // gets its default sent (LWE has no reset; `WithResets`). Guard: player-selftest SceneOptionAssertions
+    private sealed class SceneHold
     {
-        long seq = NextScenePropsSeq(path, place);
-        var key = ScenePropsKey(path, place);
+        public LibMeta? Was;
+        public IReadOnlySet<string>? Sound; // null = not known (yet): every option waits
+        public int Pending;                 // changes whose sound isn't planned yet
+        // a drag's values since the last save, by place ("" = everywhere): no pass reverts them
+        public readonly Dictionary<string, Dictionary<string, JsonElement>> Dragged = new(StringComparer.Ordinal);
+        public IEnumerable<KeyValuePair<string, JsonElement>> DraggedAt(string? place) =>
+            new[] { "", place }.Distinct().SelectMany(p => p != null && Dragged.TryGetValue(p, out var d) ? d : []);
+    }
+    private static readonly Dictionary<string, SceneHold> _sceneHolds = new(StringComparer.Ordinal); // by full path; its lock guards each hold too
+    private static string PlaceKey(string path, string? place) => FullPath(path) + (place == null ? "" : "\u001f" + place);
+
+    // Before the save. Each one is ended by one ApplySceneProps(held: true) or DropSceneSound.
+    public static void HoldSceneSound(string path)
+    {
+        var was = LibraryStore.GetMeta(path);
+        lock (_sceneHolds)
+        {
+            if (!_sceneHolds.TryGetValue(FullPath(path), out var h)) _sceneHolds[FullPath(path)] = h = new SceneHold { Was = was };
+            h.Pending++;
+        }
+    }
+
+    // Saved. `place`: the change was made there alone ("all" or a screen's id); null = everywhere. `held`: the save ran under
+    // HoldSceneSound (without it, a source created meanwhile may start on the new options at the old loudness)
+    public static void ApplySceneProps(string path, string? place = null, bool held = false)
+    {
+        if (!held) HoldSceneSound(path);
+        var full = FullPath(path);
+        bool known;
+        lock (_sceneHolds)
+        {
+            if (_sceneHolds.TryGetValue(full, out var h)) h.Dragged.Clear(); // what the drag ended on is saved
+            known = h?.Sound != null;
+        }
+        void Picture() => QueueSet("sceneprops:" + full, () => ResolveNow(new Req { Items = [path], OnlyItems = true, Props = ScenePropsOnly }));
+        if (known) Picture();
         _ = Task.Run(() =>
         {
-            try { Replan(path, place); }
+            try
+            {
+                if (!known && SceneLoudnessPlanner.SoundProps(path) is { } sound)
+                {
+                    lock (_sceneHolds) if (_sceneHolds.TryGetValue(full, out var h)) h.Sound = sound;
+                    Picture();
+                }
+                Replan(path, place);
+            }
             catch (Exception e) { LiascapePlayerClient.Log($"scene {Path.GetFileName(path)} re-plan failed: {e.Message}"); }
-            bool latest = _scenePropsSeq.TryGetValue(key, out var now) && now == seq;
-            QueueSet("sceneprops:" + key, () =>
-                ResolveNow(new Req { Items = [path], OnlyItems = true, Place = place, Props = latest ? SceneConfig : SceneLoudnessProps, RepinOnKeyChange = true }));
+            DropSceneSound(path);
+        });
+    }
+
+    // A change's sound is planned (or its save failed): the last one ends the hold, on the queue, so no pass sees it half
+    public static void DropSceneSound(string path)
+    {
+        var full = FullPath(path);
+        lock (_sceneHolds) if (!_sceneHolds.TryGetValue(full, out var h) || --h.Pending > 0) return;
+        QueueEssential(() =>
+        {
+            SceneHold? h;
+            lock (_sceneHolds)
+            {
+                if (!_sceneHolds.TryGetValue(full, out h) || h.Pending > 0) return; // changed again meanwhile: that one's plan ends it
+                _sceneHolds.Remove(full);
+            }
+            ResolveNow(new Req { Items = [path], OnlyItems = true, Props = SceneConfig, RepinOnKeyChange = true, Ended = h });
             LiascapePlayerProgram.PushItem(path);
         });
+    }
+
+    internal static bool SceneChangesPending { get { lock (_sceneHolds) return _sceneHolds.Count > 0; } } // self-test
+    private static SceneHold? HoldOf(string path) { lock (_sceneHolds) return _sceneHolds.GetValueOrDefault(FullPath(path)); }
+
+    // A held item's `scene_props` for a source that runs `have`: its sounds' options as they are, the rest as `want` has
+    // them; `dragged` names go whatever they are (the user hears what they drag, as with no change waiting).
+    private static object HeldProps(object want, object? have, IReadOnlySet<string>? sound, IReadOnlySet<string> dragged)
+    {
+        if (want is not JsonElement { ValueKind: JsonValueKind.Object } w) return want;
+        bool Waits(string name) => !dragged.Contains(name) && (sound == null || sound.Contains(name));
+        var m = new SortedDictionary<string, object?>(StringComparer.Ordinal);
+        foreach (var p in w.EnumerateObject()) if (!Waits(p.Name)) m[p.Name] = p.Value;
+        if (have is JsonElement { ValueKind: JsonValueKind.Object } h)
+            foreach (var p in h.EnumerateObject()) if (Waits(p.Name)) m[p.Name] = p.Value;
+        return JsonSerializer.SerializeToElement(m);
     }
 
     private static readonly object _replanLock = new();
@@ -1887,8 +1957,13 @@ public static class LiascapePlayerMedia
     // on that item's source(s) only. Coalescible per item + property set.
     public static void PreviewSceneProps(string path, IReadOnlyDictionary<string, JsonElement> values, string? place = null)
     {
-        NextScenePropsSeq(path, place);
-        QueueSet("preview:scene_props:" + ScenePropsKey(path, place) + ":" + string.Join(",", values.Keys.Order(StringComparer.Ordinal)), () =>
+        lock (_sceneHolds)
+            if (_sceneHolds.TryGetValue(FullPath(path), out var h))
+            {
+                if (!h.Dragged.TryGetValue(place ?? "", out var d)) h.Dragged[place ?? ""] = d = new(StringComparer.Ordinal);
+                foreach (var (name, v) in values) d[name] = v;
+            }
+        QueueSet("preview:scene_props:" + PlaceKey(path, place) + ":" + string.Join(",", values.Keys.Order(StringComparer.Ordinal)), () =>
             ResolveNow(new Req { Items = [path], OnlyItems = true, Place = place, Props = ScenePropsOnly, ItemSceneProps = values }));
     }
 
@@ -2032,6 +2107,10 @@ public static class LiascapePlayerMedia
         bool scene = path != null && PlayerHelper.IsScenePath(path);
         LibMeta? meta = null; bool metaRead = path == null;
         LibMeta? Meta() { if (!metaRead) { meta = LibraryStore.GetMeta(path!)?.At(lv?.Place ?? "all"); metaRead = true; } return meta; }
+        // a scene whose sound waits for its plan: a new source starts on its loudness, and its sounds' options, from before
+        // (ResolveNow keeps a live one's)
+        var hold = scene ? HoldOf(path!) : null;
+        LibMeta? SceneMeta() => r == null && hold != null ? hold.Was?.At(lv?.Place ?? "all") : Meta();
         var d = new Dictionary<string, object>();
         if (Want("gain.user"))
             d["gain.user"] = GainUserOf(item ? r!.ItemGainDb : null, Meta()?.Volume, screenDrag ? r!.ScreenGainDb : null, level?.Volume,
@@ -2052,17 +2131,24 @@ public static class LiascapePlayerMedia
         // a scene's user properties: its overrides (+ a drag's transient values) — defaults aren't sent, LWE
         // loads them itself; `WithResets` adds the default of one the source still runs from an earlier override
         if (Want("scene_props") && scene)
-            d["scene_props"] = JsonSerializer.SerializeToElement(
-                SceneProperties.PlayerMap(path!, Meta()?.SceneProps, item ? r!.ItemSceneProps : null));
+        {
+            Dictionary<string, JsonElement>? dragged = item && r!.ItemSceneProps != null ? new(r.ItemSceneProps, StringComparer.Ordinal) : null;
+            if (r != null && (r.Ended ?? hold) is { } held)
+                lock (_sceneHolds) foreach (var (name, v) in held.DraggedAt(lv?.Place)) (dragged ??= new(StringComparer.Ordinal)).TryAdd(name, v);
+            object map = JsonSerializer.SerializeToElement(SceneProperties.PlayerMap(path!, Meta()?.SceneProps, dragged));
+            if (r == null && hold != null)
+                map = HeldProps(map, JsonSerializer.SerializeToElement(SceneProperties.PlayerMap(path!, SceneMeta()?.SceneProps)), hold.Sound, new HashSet<string>());
+            d["scene_props"] = map;
+        }
         // ordered after scene_props: the scene's audio configuration (the estimator's fingerprint of its props; "" =
         // never estimated) — the player keeps one measurement per (path, key); a change sends the new configuration's
         // seed right after it (ResolveNow)
         if (Want("loudness_key") && scene && C.Capabilities.Contains("scene_loudness_key"))
-            d["loudness_key"] = Meta()?.SceneLoudnessFp ?? "";
+            d["loudness_key"] = SceneMeta()?.SceneLoudnessFp ?? "";
         // a scene's loudness normalization: its current configuration's loudness (live, else estimated) → a plain
         // gain (0 until known / when off)
-        if (Want("gain.normalize") && scene) d["gain.normalize"] = SceneNormalizeDb(Meta(), settings());
-        if (Want("loudness_lufs")) d["loudness_lufs"] = LoudnessLufs(path, Meta(), settings());
+        if (Want("gain.normalize") && scene) d["gain.normalize"] = SceneNormalizeDb(SceneMeta(), settings());
+        if (Want("loudness_lufs")) d["loudness_lufs"] = LoudnessLufs(path, SceneMeta(), settings());
         return d;
     }
 
@@ -2127,6 +2213,7 @@ public static class LiascapePlayerMedia
                 bool item = (items?.Contains(path) ?? false) || (playing != null && path == playing);
                 if (r.OnlyItems && !item) continue;
                 covered += ids.Count;
+                var hold = HoldOf(path);
                 var wants = new Dictionary<string, Dictionary<string, object>>(StringComparer.Ordinal);
                 bool? perScreen = null;
                 foreach (var id in ids)
@@ -2152,10 +2239,17 @@ public static class LiascapePlayerMedia
                     bool? before = null; // it has the file open that was at its path before this one
                     foreach (var (prop, wanted) in want)
                     {
+                        if (hold != null && prop == "loudness_key") continue; // its plan's pass brings it
                         var v0 = wanted;
                         if (prop is "af" or "loudness_lufs" && !PlayerHelper.IsScenePath(path) && (before ??= OpenedBefore(client, id, path)) == true)
                             v0 = OfOpened(id, path, prop, have.GetValueOrDefault(prop), v0, S());
                         var v = prop == "scene_props" && v0 is JsonElement sp ? WithResets(path, sp, have.GetValueOrDefault(prop)) : v0;
+                        if (hold != null && prop == "scene_props")
+                        {
+                            HashSet<string> dragged = item && here && r.ItemSceneProps != null ? [.. r.ItemSceneProps.Keys] : [];
+                            lock (_sceneHolds) dragged.UnionWith(hold.DraggedAt(lv?.Place).Select(x => x.Key));
+                            v = HeldProps(v, have.GetValueOrDefault(prop), hold.Sound, dragged);
+                        }
                         if (prop == "gain.normalize" && v0 is double indexDb)
                             lock (_pinLock)
                             {

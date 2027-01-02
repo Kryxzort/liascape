@@ -294,8 +294,12 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        on its default page, preset1). The one fault found, 2904908532's track-name text script failing on its
        `import`, is fixed (fork patch 0158). Once the owner names the scene and the fault, reproduce it in a private
        player and fix it.
-69. [ ] A clicked scene option waits for the scene's loudness estimate, seconds for a sound never measured
-       (`LiascapePlayerMedia.ApplySceneProps`; one pass on purpose, so no sound plays at the old level: decide).
+69. [ ] (owner) A scene option that turns a sound on, off or up waits until that sound is measured, seconds the first time
+       (every other option shows at once). Decide: keep the wait, or act at once with the scene's volume held low meanwhile.
+       The second needs the new configuration's `loudness_key` before the decode, or the player books the new sound under
+       the old one's measurement (`scene-loudness` could print the fingerprint alone); a volume slot the player itself lets
+       go of, since a lowered `gain.normalize` is in its snapshot and a backend that died meanwhile never raises it; and the
+       option sent only once the ramp down has ended.
 70. [ ] A drive under a watched folder that comes back with another mount name (`USB` taken, so `USB1`): its wallpapers come
        in as new ones beside the old, which wait for the old name without playing. Take them for the same ones, by the
        drive and the place on it (`LibMeta.DriveId`, `Web/FolderImportOps.cs`). Read in the code, not reproduced.

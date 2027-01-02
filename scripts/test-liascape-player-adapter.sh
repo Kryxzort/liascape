@@ -32,6 +32,7 @@
 #   LIASCAPE_IT_ONLY=presets …                          # only the presets section
 #   LIASCAPE_IT_ONLY=automute …                         # only the auto-mute section
 #   LIASCAPE_IT_ONLY=prewarm …                          # only the scenes-built-ahead section
+#   LIASCAPE_IT_ONLY=sceneopts …                        # only the scene option behind a slow loudness estimate
 #   LIASCAPE_IT_ONLY=screens …                          # only the screens sections (multi-monitor)
 #   LIASCAPE_IT_ONLY=single …                           # only the one-monitor section (commands and fields from before
 #                                                 # the screens only: the same script runs against an older tree)
@@ -427,7 +428,7 @@ PY
 }
 
 IT_ONLY=${LIASCAPE_IT_ONLY:-}
-case "$IT_ONLY" in ''|automute|presets|prewarm|screens|single|rename|clear) ;; *) echo "LIASCAPE_IT_ONLY: automute | presets | prewarm | screens | single | rename | clear (or unset: every section)"; exit 2 ;; esac
+case "$IT_ONLY" in ''|automute|presets|prewarm|sceneopts|screens|single|rename|clear) ;; *) echo "LIASCAPE_IT_ONLY: automute | presets | prewarm | sceneopts | screens | single | rename | clear (or unset: every section)"; exit 2 ;; esac
 if [ -z "$IT_ONLY" ]; then
 
 echo "== apply / transition"
@@ -2711,7 +2712,7 @@ echo "== auto-mute never hears our own switches (a private PipeWire + pipewire-p
 # The daemons get their own config/state dirs (no D-Bus, WirePlumber's `policy` profile — no ALSA/Bluetooth device
 # monitor, one null sink): sockets in this test's $XDG_RUNTIME_DIR, where the backend's pactl/parec (PULSE_SERVER,
 # exported above) and the player's PipeWire client look. The owner's audio server is never involved.
-if [ "$IT_ONLY" = presets ] || [ "$IT_ONLY" = prewarm ] || [ "$IT_ONLY" = screens ] || [ "$IT_ONLY" = single ] || [ "$IT_ONLY" = rename ] || [ "$IT_ONLY" = clear ]; then
+if [ "$IT_ONLY" = presets ] || [ "$IT_ONLY" = prewarm ] || [ "$IT_ONLY" = sceneopts ] || [ "$IT_ONLY" = screens ] || [ "$IT_ONLY" = single ] || [ "$IT_ONLY" = rename ] || [ "$IT_ONLY" = clear ]; then
   echo "  SKIP (LIASCAPE_IT_ONLY=$IT_ONLY)"
 elif command -v pipewire >/dev/null && command -v pipewire-pulse >/dev/null && command -v wireplumber >/dev/null \
    && command -v pactl >/dev/null && command -v paplay >/dev/null && command -v parec >/dev/null; then
@@ -3214,6 +3215,41 @@ added=$(post /library/sync '{}' | jq -c '.added')
 waitfor 30000 pw_ended "$LIB/local/900000302" && ok "a scene that lands (the WE sync): the backend asks for it, the player builds it ahead" \
   || bad "a synced scene: no prewarm of local/900000302 within 30 s — $(pw_why)"
 setting '.WorkshopFolder = ""'
+fi
+
+if [ -z "$IT_ONLY" ] || [ "$IT_ONLY" = sceneopts ]; then
+echo "== a scene's option shows at once while its loudness estimate runs; its sound waits for it"
+# The real estimator on a sound never measured, its ffmpeg held until `go` exists: a colour is on the screen meanwhile, a
+# sound turned on is not (Player/LiascapePlayerMedia.cs HoldSceneSound). Every order of changes: player-selftest SceneOptionAssertions.
+SO=$LIB/workshop/900000401; mkdir -p "$SO/sounds" "$T/held"
+mk_scene "$SO" '{"pattern":"solid","rgb":[255,0,0],"native":[640,360],"has_audio":true,"tone_hz":1000,"tone_dbfs":-20}'
+rm "$SO/scene.pkg"
+printf '{"type":"scene","title":"900000401","file":"scene.json","preview":"preview.png","general":{"properties":{"color":{"type":"color","value":"1 0 0","text":"Color"},"extra":{"type":"bool","value":false,"text":"Extra"}}}}' > "$SO/project.json"
+printf '{"objects":[{"id":1,"name":"a","sound":["sounds/a.wav"],"playbackmode":"loop","volume":1.0},{"id":2,"name":"b","sound":["sounds/b.wav"],"playbackmode":"loop","volume":{"user":"extra","value":0.0}}]}' > "$SO/scene.json"
+ffmpeg -v error -y -f lavfi -i "sine=frequency=1000:duration=6" -ac 2 "$SO/sounds/a.wav"
+ffmpeg -v error -y -f lavfi -i "sine=frequency=330:duration=4" -ac 2 "$SO/sounds/b.wav"
+printf '#!/bin/sh\ni=0; while [ ! -e "%s" ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done\nexec "%s" "$@"\n' "$T/held/go" "$(command -v ffmpeg)" > "$T/held/ffmpeg"; chmod +x "$T/held/ffmpeg"
+so_fp() { jq -r '."900000401".sceneLoudnessFp // empty' "$LIB/workshop/index.json" 2>/dev/null; }
+so_key() { ctl get "{\"path\":\"$SOID.loudness_key\"}" | jq -r '.value // empty'; }
+so_extra() { live_sp "$SOID" | jq -r '.extra // false'; }
+so_set() { post /library/scene-props "{\"path\":\"$SO\",\"name\":\"$1\",\"value\":$2}" >/dev/null || bad "scene-props $1=$2 refused"; }
+setting '.AllowScenes = true | .NormalizeAudio = true'
+so_path=$PATH; backend_down; PATH=$T/held:$PATH; backend_up backend-sceneopts.log; PATH=$so_path
+post /apply "{\"path\":\"$SO\"}" >/dev/null; waitfor $WAIT scene_ready "$SO" || bad "/apply → $(basename "$(cur path)")"
+SOID=$(srcIdForPath "$SO")
+waitfor $WAIT px_is "$SOID" "255 0 0" || bad "precondition: the scene is red → $(px "$SOID")"
+t0=$(ms_now); so_set color '"0 0 1"'
+waitfor 4000 px_is "$SOID" "0 0 255" && [ -z "$(so_fp)" ] && ok "a colour is on the screen in $(( $(ms_now) - t0 )) ms, its sound not measured yet" \
+  || bad "a colour while the sound is measured: $(px "$SOID"), configuration \"$(so_fp)\""
+so_set extra true; so_set color '"0 1 0"'
+waitfor 4000 px_is "$SOID" "0 255 0" && sleep 0.5 && [ "$(so_extra)" = false ] && [ -z "$(so_key)" ] && ok "a sound turned on waits for its loudness, the colour clicked after it doesn't" \
+  || bad "a sound turned on, then a colour: $(px "$SOID"), extra $(so_extra), key \"$(so_key)\""
+: > "$T/held/go"
+waitfor 30000 eval '[ "$(so_extra)" = true ] && [ -n "$(so_key)" ] && [ "$(so_key)" = "$(so_fp)" ]' && px_is "$SOID" "0 255 0" && ok "measured: the sound goes on under its own configuration $(so_key), the colour stays" \
+  || bad "measured: extra $(so_extra), key $(so_key), index $(so_fp), $(px "$SOID")"
+stop_now; setting '.NormalizeAudio = false'
+backend_down; backend_up backend-sceneopts2.log
+mv "$SO" "$T/"
 fi
 
 if [ -z "$IT_ONLY" ] || [ "$IT_ONLY" = screens ]; then
