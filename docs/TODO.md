@@ -528,6 +528,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       - Two monitors of the same make and model are one to the player (`screen_memory::IDENTITY`): another of them on a
         connector shows what the first one had until the app opens, which tells them apart by their serial number. The
         player has the serial in the description only, as the backend reads it (`ScreenIdentity.SerialFrom`).
+      - The player starts with its only monitor on a connector it has never seen (the cable moved, another dock), and the
+        saved wallpaper was a screen's own: black at login until the app opens. `Runtime::restore_snapshot` shows the
+        parked wallpaper on an only screen just where it had another monitor (`strangers`); one plugged in while the
+        player runs gets it already.
 
 ## Backend structure
 - [ ] The library's own copy of a Workshop wallpaper stays when its item is subscribed (again), so it is on disk twice, and
