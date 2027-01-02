@@ -273,7 +273,7 @@ public static class AppOps
         if (err == null)
         {
             // live: its picture at once, its sound once its loudness is re-planned
-            PlayerHelper.ApplyScenePropsLive(r.Path, place: r.Place, held: true);
+            PlayerHelper.ApplyScenePropsLive(r.Path, place: r.Place, held: true, name: r.Name);
             BroadcastValues(r.Path, client);
             SceneFiles.Release(taken);
         }

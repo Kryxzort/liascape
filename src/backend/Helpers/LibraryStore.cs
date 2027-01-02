@@ -77,6 +77,15 @@ public sealed class LibMeta
         if (v.SceneLoudnessFp != null) LibraryService.TakeSceneConfiguration(m, v.SceneLoudnessFp);
         return m;
     }
+
+    // This entry with the loudness of its scene's configuration `fp`; null = none is known for it
+    public LibMeta? InConfiguration(string fp)
+    {
+        if (SceneLoudness?.ContainsKey(fp) != true) return null;
+        var m = (LibMeta)MemberwiseClone();
+        LibraryService.TakeSceneConfiguration(m, fp);
+        return m;
+    }
     public string? Resolution { get; set; }
     public string? AgeRating { get; set; }
     public string? YoutubeUrl { get; set; }

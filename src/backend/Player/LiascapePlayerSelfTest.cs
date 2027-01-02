@@ -3632,13 +3632,15 @@ public static class LiascapePlayerSelfTest
     {
         var tmp = Path.Combine("/tmp", $"lsp-sceneopt-{Environment.ProcessId}");
         Directory.CreateDirectory(tmp);
-        string go = Path.Combine(tmp, "go"), cant = Path.Combine(tmp, "cant"), calls = Path.Combine(tmp, "calls"), bin = Path.Combine(tmp, "liascape-player");
+        string go = Path.Combine(tmp, "go"), first = Path.Combine(tmp, "first"), cant = Path.Combine(tmp, "cant"), calls = Path.Combine(tmp, "calls"), bin = Path.Combine(tmp, "liascape-player");
         File.WriteAllText(calls, "");
         File.WriteAllText(bin, $$$"""
             #!/bin/sh
             echo "$*" >> {{{calls}}}
             case "$*" in *--sound-props*) [ -e {{{cant}}} ] && exit 1; echo '{"sound_props":["level","music"]}'; exit 0 ;; esac
-            i=0; while [ ! -e {{{go}}} ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done
+            # `first`: every configuration but level 5's is done
+            case "$*" in *'"level":5'*) ready={{{go}}} ;; *) ready={{{first}}} ;; esac
+            i=0; while [ ! -e {{{go}}} ] && [ ! -e "$ready" ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done
             case "$*" in *'"level":5'*) fp=level; l=-18 ;; *'"music":true'*) fp=on; l=-10 ;; *) fp=off; l=-20 ;; esac
             echo "{\"fingerprint\":\"$fp\",\"lufs\":$l,\"peak_dbfs\":-30,\"model\":\"lwe\"}"
             """);
@@ -3655,7 +3657,7 @@ public static class LiascapePlayerSelfTest
 
         void Play(string name, string path, Action<ProgramPlayer> check)
         {
-            File.Delete(go); File.Delete(cant);
+            File.Delete(go); File.Delete(first); File.Delete(cant);
             LibraryStore.Remove(path);
             LibraryStore.SetMeta(path, m => { m.IsScene = true; LibraryService.MergeSceneEstimate(m, "off", new SceneLoudnessEstimate { Lufs = -20, PeakDbfs = -30, Model = "lwe" }); });
             System.Text.Json.Nodes.JsonObject Source() => new()
@@ -3674,24 +3676,44 @@ public static class LiascapePlayerSelfTest
                 var sw = Stopwatch.StartNew();
                 while (sw.ElapsedMilliseconds < 10_000 && LiascapePlayerMedia.SceneChangesPending) Thread.Sleep(20);
                 LiascapePlayerMedia.Drain().Wait(5000);
+                fake.Live = []; LiascapePlayerMedia.ApplyEffective(); LiascapePlayerMedia.Drain().Wait(5000); // nor its sources' kept loudness: the next one's have the same ids
                 LiascapePlayerClient.Shared.StopEvents(); LiascapePlayerClient.ResetShared();
             }
         }
         string Runs(ProgramPlayer f, string src) =>
             JsonDocument.Parse(f.LiveProp(src, "scene_props")) is var d && d.RootElement is var r
                 ? $"label={(r.TryGetProperty("label", out var l) ? l.GetString() : "-")} music={(r.TryGetProperty("music", out var m) && m.GetBoolean() ? "on" : "off")} level={(r.TryGetProperty("level", out var v) ? v.GetDouble() : 1)} key={f.LiveProp(src, "loudness_key").Trim('"')} gain={f.LiveProp(src, "normalize")}" : "";
-        void Until(ProgramPlayer f, string what, string want, int ms = 3000)
+        // `right`: on the second screen (null = the same on both)
+        void Until(ProgramPlayer f, string what, string want, int ms = 3000, string? right = null)
         {
+            right ??= want;
             var sw = Stopwatch.StartNew();
-            while (sw.ElapsedMilliseconds < ms && (Runs(f, "src1") != want || Runs(f, "src2") != want)) Thread.Sleep(20);
-            if (Runs(f, "src1") != want || Runs(f, "src2") != want) fails.Add($"scene option, {what}: {Runs(f, "src1")} | {Runs(f, "src2")}, want {want} on both after {ms} ms");
+            while (sw.ElapsedMilliseconds < ms && (Runs(f, "src1") != want || Runs(f, "src2") != right)) Thread.Sleep(20);
+            if (Runs(f, "src1") != want || Runs(f, "src2") != right) fails.Add($"scene option, {what}: {Runs(f, "src1")} | {Runs(f, "src2")}, want {want} | {right} after {ms} ms");
         }
-        void Stays(ProgramPlayer f, string what, string want) { Thread.Sleep(300); LiascapePlayerMedia.Drain().Wait(5000); Until(f, what, want, 0); }
-        void Click(string path, string name, object value)
+        void Stays(ProgramPlayer f, string what, string want, string? right = null) { Thread.Sleep(300); LiascapePlayerMedia.Drain().Wait(5000); Until(f, what, want, 0, right); }
+        void Refused(string path) { if (Liascape.Web.AppOps.SetSceneProp(new(path, "level", JsonSerializer.SerializeToElement("no number"))) == null) fails.Add("scene option: a refused value was saved, this proves nothing"); }
+        void Measured(string path, string fp)
         {
-            if (Liascape.Web.AppOps.SetSceneProp(new(path, name, JsonSerializer.SerializeToElement(value))) is { } err) fails.Add($"scene option: {name}={value} refused ({err})");
+            if (!SpinWait.SpinUntil(() => LibraryStore.GetMeta(path)?.SceneLoudnessFp == fp, 5000)) fails.Add($"scene option: {fp} was never stored, this proves nothing");
         }
-        void Drag(string path, string name, object value) => Liascape.Web.AppOps.PreviewSceneProp(new(path, name, JsonSerializer.SerializeToElement(value)));
+        // each screen with values of its own; `second` = the other one's id
+        void PerScreen(ProgramPlayer f, string path, Action<string> check)
+        {
+            void Sync() => LiascapePlayerScreens.SyncNow(LiascapePlayerClient.Shared, reconcile: false);
+            f.Outputs = """[{"name":"VIRTUAL-1","group":"all","enabled":true},{"name":"VIRTUAL-2","group":"all","enabled":true}]""";
+            Sync();
+            ScreensService.Update(s => s.Screens.First(x => x.Connector == "VIRTUAL-2").Follow = false);
+            Sync();
+            LibraryService.SetPerScreen(path, true, out _);
+            try { check(ScreensService.Load().Screens.First(x => x.Connector == "VIRTUAL-2").Id); }
+            finally { f.Outputs = "[]"; Sync(); ScreensService.Update(s => s.Screens = []); }
+        }
+        void Click(string path, string name, object value, string? place = null)
+        {
+            if (Liascape.Web.AppOps.SetSceneProp(new(path, name, JsonSerializer.SerializeToElement(value), Place: place)) is { } err) fails.Add($"scene option: {name}={value} refused ({err})");
+        }
+        void Drag(string path, string name, object value, string? place = null) => Liascape.Web.AppOps.PreviewSceneProp(new(path, name, JsonSerializer.SerializeToElement(value), Place: place));
         string Starts(string path, string prop) => JsonSerializer.Serialize(LiascapePlayerMedia.SourceProps(path, SettingsService.Load()).GetValueOrDefault(prop));
         try
         {
@@ -3739,11 +3761,74 @@ public static class LiascapePlayerSelfTest
             });
             Play("refused", scene, f =>
             {
-                if (Liascape.Web.AppOps.SetSceneProp(new(scene, "level", JsonSerializer.SerializeToElement("no number"))) == null) fails.Add("scene option: a refused value was saved, this proves nothing");
+                Drag(scene, "label", "dragged");
+                Until(f, "a text dragged", "label=dragged music=off level=1 key=off gain=6");
+                Refused(scene);
+                Stays(f, "a refused one leaves the drag", "label=dragged music=off level=1 key=off gain=6");
+                Click(scene, "label", "b"); Click(scene, "music", true); Refused(scene);
+                Stays(f, "a refused one behind a saved one: it still waits", "label=b music=off level=1 key=off gain=6");
+                File.WriteAllText(go, "");
+                Until(f, "after a refused one", "label=b music=on level=1 key=on gain=-4");
+            });
+            Play("refused last", scene, f =>
+            {
+                LiascapePlayerMedia.HoldSceneSound(scene);
                 File.WriteAllText(go, "");
                 Click(scene, "music", true);
-                Until(f, "after a refused one", "label=- music=on level=1 key=on gain=-4");
+                Measured(scene, "on");
+                Stays(f, "measured while another save runs", "label=- music=off level=1 key=off gain=6");
+                LiascapePlayerMedia.DropSceneSound(scene);
+                Until(f, "…which is refused", "label=- music=on level=1 key=on gain=-4");
+                LiascapePlayerMedia.HoldSceneSound(scene);
+                LibraryStore.SetMeta(scene, m => LibraryService.MergeSceneEstimate(m, "other", new SceneLoudnessEstimate { Lufs = -12, PeakDbfs = -30, Model = "lwe" }));
+                LiascapePlayerMedia.ApplySceneLoudness(scene);
+                Stays(f, "an estimate landing while a save runs", "label=- music=on level=1 key=on gain=-4");
+                LiascapePlayerMedia.DropSceneSound(scene);
+                Until(f, "…which is refused: the estimate's configuration", "label=- music=on level=1 key=other gain=-4");
             });
+            Play("other drag", scene, f =>
+            {
+                Click(scene, "music", true); Drag(scene, "label", "dragged");
+                Until(f, "a text dragged while a sound waits", "label=dragged music=off level=1 key=off gain=6");
+                Click(scene, "level", 5);
+                Stays(f, "another option saved during the drag", "label=dragged music=off level=1 key=off gain=6");
+                Click(scene, "label", "b");
+                Until(f, "the dragged one saved", "label=b music=off level=1 key=off gain=6");
+                Drag(scene, "label", "again");
+                Until(f, "dragged again", "label=again music=off level=1 key=off gain=6");
+                if (Liascape.Web.AppOps.SetSceneProp(new(scene, Reset: true)) is { } err) fails.Add($"scene option: reset refused ({err})");
+                Until(f, "every option reset: the dragged one too", "label=a music=off level=1 key=off gain=6");
+            });
+            Play("drag per screen", scene, f => PerScreen(f, scene, second =>
+            {
+                Click(scene, "music", true);
+                Drag(scene, "label", "all"); Drag(scene, "label", "right", second);
+                const string all = "label=all music=off level=1 key=off gain=6", right = "label=right music=off level=1 key=off gain=6";
+                Until(f, "dragged everywhere, then on one screen", all, right: right);
+                LiascapePlayerMedia.ApplyEffective();
+                Stays(f, "…and another pass", all, right);
+                Click(scene, "label", "saved", second); Drag(scene, "label", "right", second);
+                Click(scene, "level", 2, "all");
+                Stays(f, "another option saved on the other screen", all, right);
+                File.WriteAllText(go, "");
+                Until(f, "…measured", "label=all music=on level=2 key=on gain=-4", right: "label=right music=on level=1 key=on gain=-4");
+            }));
+            Play("target", scene, f => PerScreen(f, scene, second =>
+            {
+                File.WriteAllText(go, "");
+                Click(scene, "level", 5, second);
+                Until(f, "a sound of one screen's own", "label=- music=off level=1 key=off gain=6", right: "label=- music=off level=5 key=level gain=4");
+                while (LiascapePlayerMedia.SceneChangesPending) Thread.Sleep(20);
+                File.Delete(go); File.WriteAllText(first, "");
+                Click(scene, "music", true);
+                Measured(scene, "on");
+                SettingsService.Update(s => s.NormalizeTargetLufs = -20);
+                LiascapePlayerMedia.ApplyEffective();
+                Stays(f, "the normalization target, one screen measured and the other not: for the sound each plays", "label=- music=off level=1 key=off gain=0", "label=- music=off level=5 key=level gain=-2");
+                File.WriteAllText(go, "");
+                Until(f, "…both measured", "label=- music=on level=1 key=on gain=-10", right: "label=- music=on level=5 key=level gain=-2");
+                SettingsService.Update(s => s.NormalizeTargetLufs = -14);
+            }));
             Play("unknown", scene, f =>
             {
                 File.WriteAllText(cant, "");
