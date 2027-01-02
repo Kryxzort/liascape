@@ -3903,6 +3903,18 @@ a_and_b; unplug VIRTUAL-1; unplug VIRTUAL-2; plug VIRTUAL-1 640 360
 waitfor $WAIT eval '[ "$(on_out VIRTUAL-1)" = "$A" ] && settled' && ok "both unplugged, VIRTUAL-1 (All's) back first → All's a, not $S2's b" \
   || bad "both unplugged, VIRTUAL-1 back first: $(vs) (want a)"
 plug VIRTUAL-2; waitfor $WAIT v_are "$A" "$Bc" && ok "…then VIRTUAL-2 → its own b" || bad "…then VIRTUAL-2 back: $(vs) (want a, b)"
+# unplugged and back before the backend looks (it stands still meanwhile, so it only ever sees both): the player alone puts
+# its own back, and the backend then sets what the screen missed (a fit here) without loading or switching anything
+src1=$(src_on VIRTUAL-1); ns=$(started_n); fit0=$(oget lay:VIRTUAL-2:main.fit); other=stretch; [ "$fit0" = stretch ] && other=fill
+kill -STOP "$BP"; ctl headless.remove_output '{"name":"VIRTUAL-2"}' >/dev/null; plug VIRTUAL-2
+waitfor $WAIT eval '[ -n "$(src_on VIRTUAL-2)" ]' || bad "precondition: VIRTUAL-2 has a picture with the backend standing still → $(vs)"
+alone=$(vs); src2=$(src_on VIRTUAL-2)
+ctl set "{\"path\":\"lay:VIRTUAL-2:main.fit\",\"value\":\"$other\"}" >/dev/null; [ "$(oget lay:VIRTUAL-2:main.fit)" = "$other" ] || bad "precondition: VIRTUAL-2's fit → $(oget lay:VIRTUAL-2:main.fit)"
+kill -CONT "$BP"
+waitfor $WAIT eval '[ "$(oget lay:VIRTUAL-2:main.fit)" = "$fit0" ]' && v_are "$A" "$Bc" && [ "$(src_on VIRTUAL-1) $(src_on VIRTUAL-2)" = "$src1 $src2" ] \
+  && [ "$(oget out:VIRTUAL-2.group)" = "$S2" ] && [ "$(started_n)" = "$ns" ] \
+  && ok "VIRTUAL-2 unplugged and back in one look of the backend's → its own b and its fit, nothing loaded or switched for it" \
+  || bad "a fast replug: $(vs) (want a, b; the player alone: $alone), fit $(oget lay:VIRTUAL-2:main.fit) (want $fit0), sources $src1 $src2 → $(src_on VIRTUAL-1) $(src_on VIRTUAL-2), $(($(started_n) - ns)) switch(es)"
 # the same with an app started since: what All plays is the saved session's
 backend_down; backend_up backend-screens4.log; waitfor $WAIT v_are "$A" "$Bc" || bad "precondition: the app restarted → $(vs)"
 unplug VIRTUAL-1; plug VIRTUAL-1 640 360

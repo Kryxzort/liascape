@@ -18,7 +18,8 @@ sync. Triggers: `Ready` once per player process, `ReapplyAll`, an events subscri
 
 A switch names a target: `"all"` goes to `out:*` while no screen is own, else to `outs:all`; a screen's id to
 `outs:<id>`. Each target has its own intent (`_intent`, `_ownIntent`), put back by `ReconcileShown`; by
-`ReconcileScreens` after a sync that moved an output while some screen (connected or not) has its own wallpaper; by
+`ReconcileScreens` after a sync that moved an output, or that an `output.added` came before (unplugged and back between
+two looks, the outputs read the same), while some screen (connected or not) has its own wallpaper; by
 `ShowAllAgain` for a screen put back on All with nothing else following it. With no intent (the app restarted) the
 last two use the saved sessions, unless nothing shows (stopped). A switch's target is read back from its
 `transition.scheduled` outputs (`TargetOf`); its start announces `wallpaper-changed {path, screen}`.

@@ -74,6 +74,13 @@ public static class LiascapePlayerScreens
 
     private static int _gen = -1;
 
+    // `output.added` events so far, and how many of them the last sync that could put something back had heard
+    private static int _came, _cameSeen;
+
+    // An output came (the event thread, ahead of the sync it queues). Unplugged and back between two looks it is in both,
+    // the same, yet it missed whatever was set meanwhile. Guard: player-selftest ScreenBackAssertions
+    internal static void Came() => Interlocked.Increment(ref _came);
+
     // `switchFollows`: a switch queued right after it changes who follows All, and brings the parts of one picture itself
     // (LayoutFor): set here, they would move the old picture first
     public static Task Sync(bool switchFollows = false) =>
@@ -104,7 +111,7 @@ public static class LiascapePlayerScreens
         catch (Exception e) { LiascapePlayerClient.Log($"screens: no first sync ({e.Message})"); }
     }
 
-    // On the queue's worker. `reconcile`: a screen whose outputs changed (replugged, regrouped) is put back on what its
+    // On the queue's worker. `reconcile`: a screen whose outputs changed (replugged, however fast, regrouped) is put back on what its
     // target plays (LiascapePlayerMedia.ReconcileScreens).
     internal static void SyncNow(LiascapePlayerClient client, bool reconcile = true, bool switchFollows = false)
     {
@@ -112,6 +119,7 @@ public static class LiascapePlayerScreens
         int gen = client.Generation;
         JsonElement st;
         var heardThen = Volatile.Read(ref _heard);
+        int came = Volatile.Read(ref _came); // before the `state`: one that comes after it is the next sync's
         try { st = client.Call("state", null, LiascapePlayerClient.QuickMs); }
         catch (LiascapePlayerException e) { LiascapePlayerClient.Log($"screens: no state from the player ({e.Message})"); return; }
         PlayerProgram.Meet(st);
@@ -178,8 +186,9 @@ public static class LiascapePlayerScreens
             Interlocked.CompareExchange(ref _heard, read, heardThen); // unless `sound.heard` came meanwhile, which is newer
             PutSoundFrom(client, graph, f, connectorOf);
         }
-        bool moved = sets > 0 || before.GroupOf.Count != groupOf.Count
+        bool moved = sets > 0 || came != _cameSeen || before.GroupOf.Count != groupOf.Count
             || groupOf.Any(kv => !before.GroupOf.TryGetValue(kv.Key, out var g) || g != kv.Value);
+        if (reconcile) _cameSeen = came;
         int put = LiascapePlayerMedia.Reconciles;
         if (reconcile && moved)
             LiascapePlayerMedia.ReconcileScreens(client, f.Screens.Any(s => !s.Follow), f.Screens.Where(s => !s.Follow && s.Session is { Playlist: false, Paths.Count: > 0 })

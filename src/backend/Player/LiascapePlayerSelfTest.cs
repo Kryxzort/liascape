@@ -87,6 +87,7 @@ public static class LiascapePlayerSelfTest
             ProgramCommandAssertions(fails);
             StepEachAssertions(fails);
             ScreenSyncAssertions(fails);
+            ScreenBackAssertions(fails);
             SceneFpsSyncAssertions(fails);
             ScreenLayoutAssertions(fails);
             StopScopeAssertions(fails);
@@ -3752,6 +3753,69 @@ public static class LiascapePlayerSelfTest
         {
             LiascapePlayerMedia.Drain().Wait(5000);
             LiascapePlayerClient.ResetShared();
+            try { Directory.Delete(tmp, true); } catch { }
+        }
+    }
+
+    // ---- a screen unplugged and back before the backend looks: the same outputs, yet it gets what a slow replug gives ------
+    private static void ScreenBackAssertions(List<string> fails)
+    {
+        var tmp = Directory.CreateTempSubdirectory("lsp-back-").FullName;
+        try
+        {
+            using var fake = new ProgramPlayer(Path.Combine(tmp, "p.sock"))
+            {
+                Outputs = """[{"name":"VIRTUAL-1","group":"all","enabled":true},{"name":"VIRTUAL-2","group":"s2","enabled":true}]""",
+                Shows = new() { ["VIRTUAL-1"] = "/a.mp4" },
+            };
+            ScreensService.Update(f =>
+            {
+                f.NextId = 3;
+                f.Screens = [new() { Id = "s1", Name = "Left", Connector = "VIRTUAL-1" }, new() { Id = "s2", Name = "Right", Connector = "VIRTUAL-2", Follow = false }];
+            });
+            LiascapePlayerMedia.ForgetIntent(); LiascapePlayerMedia.ForgetScreenIntent(null);
+            LiascapePlayerClient.ResetShared();
+            var client = LiascapePlayerClient.Shared = new LiascapePlayerClient(fake.Path) { AutoSpawn = false };
+            LiascapePlayerMedia.Hook();
+            client.TryCall("hello", null);
+            client.StartEvents();
+            if (!client.WaitSubscribed(3000)) fails.Add("a screen back: no events, proved nothing");
+            LiascapePlayerMedia.Drain().Wait(5000);
+            LiascapePlayerScreens.SyncNow(client, reconcile: false);
+            LiascapePlayerMedia.Switch("/b.mp4", new AppSettings(), null, "s2");
+            if (fake.Shows.GetValueOrDefault("VIRTUAL-2") != "/b.mp4") fails.Add("a screen back: b never went on VIRTUAL-2, proved nothing");
+            void Back(string what, params string[] want)
+            {
+                fake.Clear();
+                int upTo = LiascapePlayerMedia.EventOutcomes + 1;
+                fake.Push("""{"event":"output.removed","output":"out:VIRTUAL-2"}""");
+                fake.Push("""{"event":"output.added","output":"out:VIRTUAL-2"}""");
+                fake.Push("""{"event":"transition.handoff","corr":"tr-mark"}"""); // counted once the two are handled
+                for (var sw = Stopwatch.StartNew(); LiascapePlayerMedia.EventOutcomes < upTo && sw.ElapsedMilliseconds < 5000;) Thread.Sleep(5);
+                if (LiascapePlayerMedia.EventOutcomes < upTo) fails.Add($"a screen back, {what}: the events never reached the adapter, proved nothing");
+                for (int i = 0; i < 3; i++) LiascapePlayerMedia.Drain().Wait(5000);
+                var got = fake.Log().Where(x => x.Cmd == "transition").Select(x =>
+                {
+                    using var req = JsonDocument.Parse(x.Value);
+                    return $"{req.RootElement.GetProperty("outputs").GetString()} → {req.RootElement.GetProperty("to").GetProperty("path").GetString()}";
+                }).ToList();
+                if (!got.SequenceEqual(want)) fails.Add($"a screen back, {what}: switched [{string.Join(", ", got)}], want [{string.Join(", ", want)}]");
+                if (fake.Sets("lay:*:main.fit").Count == 0) fails.Add($"a screen back, {what}: its fit isn't set again");
+            }
+            Back("its wallpaper there all along");
+            fake.Shows.Remove("VIRTUAL-2");
+            Back("blank", "outs:s2 → /b.mp4");
+            Back("once it is there again");
+            fake.Clear();
+            LiascapePlayerScreens.SyncNow(client);
+            if (fake.Sets("lay:*:main.fit").Count > 0) fails.Add("a screen back: a later look counts it again");
+        }
+        finally
+        {
+            LiascapePlayerMedia.Drain().Wait(5000);
+            LiascapePlayerMedia.ForgetIntent(); LiascapePlayerMedia.ForgetScreenIntent(null);
+            LiascapePlayerClient.ResetShared();
+            File.Delete(ScreensService.FilePath);
             try { Directory.Delete(tmp, true); } catch { }
         }
     }

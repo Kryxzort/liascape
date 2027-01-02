@@ -442,6 +442,7 @@ public static class LiascapePlayerMedia
         {
             // a monitor plugged in, unplugged or moved: its screen setup found or made, its group and use put back
             InvalidateSources();
+            if (kind == "output.added") LiascapePlayerScreens.Came();
             _ = LiascapePlayerScreens.Sync();
             return;
         }

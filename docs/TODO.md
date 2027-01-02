@@ -513,9 +513,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       suite watches for it; investigate the next sighting from that run's log (what else ran, which frame was held).
 
 - [ ] What a screen shows when it comes back (found by reading the code; each has its sequence, none has a test yet):
-      - The same screen unplugged and back so fast that the backend looks once, after both: it sees the screens it knows
-        (`LiascapePlayerScreens.SyncNow`, `moved`) and doesn't put the wallpaper back, so the screen stays blank with the
-        app open. An `output.added` since the last look has to count as moved.
       - "Don't use this screen" on one of two, the app closed, the other one unplugged: the unused one stands in
         (`Runtime::keep_one_in_use`, and the first one back in `output_added`), and stays in use once the other is back,
         after a restart too, until the app opens. The player has to know it only stands in: out of use again when a screen
