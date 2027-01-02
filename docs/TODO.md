@@ -300,9 +300,14 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        the old one's measurement (`scene-loudness` could print the fingerprint alone); a volume slot the player itself lets
        go of, since a lowered `gain.normalize` is in its snapshot and a backend that died meanwhile never raises it; and the
        option sent only once the ramp down has ended.
-70. [ ] A drive under a watched folder that comes back with another mount name (`USB` taken, so `USB1`): its wallpapers come
-       in as new ones beside the old, which wait for the old name without playing. Take them for the same ones, by the
-       drive and the place on it (`LibMeta.DriveId`, `Web/FolderImportOps.cs`). Read in the code, not reproduced.
+70. [ ] Drives under watched folders, what is left (`FollowDrivesAsync`, `Web/FolderImportOps.cs`; all read in the code):
+       - Two drives with a file at the same path on each, one mounted under the other's old name while that one is away: its
+         file is taken for the other's wallpaper, settings and all. The item names its source by path alone; it needs the
+         drive too.
+       - A watched folder that is itself a drive's mount point, or inside one: back under another name, its wallpapers wait
+         and nothing new comes in until the user adds the new path. Decide whether the setting follows the drive.
+       - A drive whose every wallpaper the user deleted from the library: under another name they come in again (the
+         folder's `Skip` holds paths, no drive).
 
 ## Ready-to-do backlog (owner, 2026-11-16: next after Queued; each gets a short brainstorm before it starts)
 - [ ] **Web wallpapers**: WE `web` items via CEF / LWE's `webhelper`, an optional build module, gated on the NVIDIA

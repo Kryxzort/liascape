@@ -15,8 +15,9 @@ namespace Liascape.Helpers;
 public sealed partial class Mounts
 {
     // `At`: the mount point; `Id`: the file system's UUID (its source where it has none: a network share, a FUSE mount) and
-    // what of it is mounted there (a subvolume, a bind mount's folder)
-    public sealed record Mount(string At, string Id);
+    // what of it is mounted there (a subvolume, a bind mount's folder); `Place`: the path on it. `Known`: its id is a UUID, so
+    // it names the same file system wherever it is mounted (a device's or a server's name may be another one's next time)
+    public sealed record Mount(string At, string Id, string Place, bool Known);
 
     private readonly List<(string At, string Root, string Source)> _all = [];
     private Dictionary<string, string>? _uuids;
@@ -49,7 +50,8 @@ public sealed partial class Mounts
         int best = -1;
         for (int i = 0; i < _all.Count; i++)
             if (In(real, _all[i].At) && (best < 0 || _all[i].At.Length >= _all[best].At.Length)) best = i;
-        return best < 0 || _all[best].At == "/" ? null : new(_all[best].At, IdOf(_all[best]));
+        return best < 0 || _all[best].At == "/" ? null
+            : new(_all[best].At, IdOf(_all[best], out bool known), real[_all[best].At.Length..].TrimStart('/'), known);
     }
 
     // the mount of a path that is there → false when it can't be told: the path is gone, or a mount came or went meanwhile
@@ -67,7 +69,7 @@ public sealed partial class Mounts
     public bool Has(string at, string? id)
     {
         int i = _all.FindLastIndex(m => m.At == at);
-        if (i < 0 || IdOf(_all[i]) != id) return false;
+        if (i < 0 || IdOf(_all[i], out _) != id) return false;
         try { return Directory.EnumerateFileSystemEntries(at).Any(); } catch { return false; }
     }
 
@@ -83,7 +85,7 @@ public sealed partial class Mounts
         return Of(real) is not { } over || over.At == at || (at == null ? !In(over.At, realRoot) || over.At == realRoot : !In(over.At, at));
     }
 
-    private string IdOf((string At, string Root, string Source) m)
+    private string IdOf((string At, string Root, string Source) m, out bool known)
     {
         var source = ApiSecurity.RealPath(m.Source) ?? m.Source; // /dev/mapper/x is a link
         if (_uuids == null)
@@ -96,6 +98,7 @@ public sealed partial class Mounts
             }
             catch { } // no udev: the device's name has to do
         }
-        return $"{_uuids.GetValueOrDefault(source) ?? m.Source} {m.Root}";
+        known = _uuids.TryGetValue(source, out var uuid);
+        return $"{uuid ?? m.Source} {m.Root}";
     }
 }

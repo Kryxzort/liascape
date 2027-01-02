@@ -290,7 +290,7 @@ public static partial class ImportService
             {
                 var m = index.GetValueOrDefault(key) ?? new LibMeta();
                 if (otherKind)
-                    m = new LibMeta { Volume = m.Volume, Speed = m.Speed, Screens = m.Screens, Whitelist = m.Whitelist, AddedAt = m.AddedAt, WatchedFrom = m.WatchedFrom, SourceSig = m.SourceSig, DriveAt = m.DriveAt, DriveId = m.DriveId };
+                    m = new LibMeta { Volume = m.Volume, Speed = m.Speed, Screens = m.Screens, Whitelist = m.Whitelist, AddedAt = m.AddedAt, WatchedFrom = m.WatchedFrom, SourceSig = m.SourceSig, DriveAt = m.DriveAt, DriveId = m.DriveId, DrivePlace = m.DrivePlace };
                 m.SourceUrl = sourceId;
                 describe(m, key);
                 index[key] = m;
@@ -335,6 +335,47 @@ public static partial class ImportService
         string? media = LibraryService.ImportedMediaExts.Select(e => key + e).Concat(ImageExtensions.Select(e => LibraryService.StillName(key, e)))
             .Select(n => Path.Combine(item, n)).FirstOrDefault(Taken);
         return media == null ? null : LibraryService.IsSymlink(media);
+    }
+
+    // A watched folder's item whose source has another path now, its drive mounted under another name
+    public sealed record Move(string Key, string From, string To, string Root, Mounts.Mount On);
+
+    // Those items at their sources' new paths: the same keys, so everything that names them stays. Each one's link first, then
+    // its entry, in one index write: cut off in between, the entry still says the old path and the next pass does it again.
+    // One deleted or imported from elsewhere meanwhile is left alone. Throws when a link or the index can't be written.
+    // Guard: scripts/test-folder-import.sh § drive: back under another mount name
+    internal static async Task FollowAsync(List<Move> moves)
+    {
+        await Gate.WaitAsync();
+        string stage = NewStage();
+        try
+        {
+            int n = 0;
+            LibraryStore.UpdateIndex(LibraryStore.Imported, (index) =>
+            {
+                foreach (var v in moves)
+                {
+                    if (!index.TryGetValue(v.Key, out var m) || m.WatchedFrom == null || m.SourceUrl != FolderScanner.ImportPrefix + v.From) continue;
+                    string item = Path.Combine(LibraryStore.SourceDir(LibraryStore.Imported), v.Key);
+                    // the item's folder is the link, or its media file is (in a Lively package: a file inside the source)
+                    if ((LibraryService.IsSymlink(item) ? item : LibraryService.LinkedFile(item, v.Key)) is { } link && new FileInfo(link).LinkTarget is { } was
+                        && (was == v.From || was.StartsWith(v.From + "/", StringComparison.Ordinal)))
+                    {
+                        // the same file, not a replaced one (FileStamp): what was made and measured from it stays
+                        var at = File.GetLastWriteTimeUtc(link);
+                        LibraryService.Relink(link, v.To + was[v.From.Length..], stage);
+                        if (link != item && FileStamp.ChangedAt(link) is { } file && file <= at) File.SetLastWriteTimeUtc(link, at);
+                    }
+                    m.SourceUrl = FolderScanner.ImportPrefix + v.To;
+                    m.WatchedFrom = v.Root;
+                    m.DriveAt = v.On.At; m.DriveId = v.On.Id; m.DrivePlace = v.On.Place;
+                    n++;
+                }
+                return n > 0;
+            }, out bool written);
+            if (n > 0 && !written) throw new IOException("the library's index couldn't be written");
+        }
+        finally { LibraryService.TryDeleteDir(stage); Gate.Release(); }
     }
 
     private static string NewStage() => Path.Combine(LibraryService.TrashPath, $"import-{Guid.NewGuid():N}"[..15]);

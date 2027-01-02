@@ -291,7 +291,7 @@ public static class FolderImportOps
                 else m.LoudnessI = m.LoudnessTP = null;
             }
             m.WatchedFrom = watchedFrom; m.SourceSig = f.Sig;
-            if (Mounts.TryOf(f.Path, out var on)) { m.DriveAt = on?.At; m.DriveId = on?.Id; }
+            if (Mounts.TryOf(f.Path, out var on)) { m.DriveAt = on?.At; m.DriveId = on?.Id; m.DrivePlace = on?.Place; }
         }
         var item = await (f.Lively != null ? ImportService.ImportLivelyAsync(f, link, Mark, told)
             : f.Folder ? ImportService.ImportFolderAsync(f, link, Mark, told) : ImportService.ImportAsync(f.Path, f.Title, link, Mark, told: told));
@@ -425,6 +425,7 @@ public static class FolderImportOps
     //     Nothing is let go while the folder is missing or reads as empty (an unmounted drive's mount point), or when the source sits under a folder the scan couldn't read. The user's files are never touched.
     //   - away: a missing file whose own drive isn't mounted (Mounts.Deleted: one mounted on a sub-folder, or reached by a link).
     //     Its item stays as it is until the drive is back and tells; a rotation passes it by meanwhile.
+    //   - its drive back under another mount name: the same items, at their new paths (FollowDrivesAsync).
     //   - couldn't come in, new or changed: told once per state of the file, and one that can't as it is isn't tried again until
     //     it changes (ImportFailures). A file taken away while the pass ran is no failure.
     //   - the backend died on it three times, importing it or looking into it: told as failed, left alone until it changes, and
@@ -472,6 +473,17 @@ public static class FolderImportOps
         var scan = FolderScanner.Scan(root, known, pass);
         if (PendingImports.Stopping) return false;
         var mounts = Mounts.Now();
+        if (await FollowDrivesAsync(root, scan, mounts))
+        {
+            EventBus.Broadcast("library-synced", new Events.LibrarySynced(0));
+            known = FolderScanner.Known.Load();   // the old paths are free: another drive's files there are new ones
+            pass.LookedInVain.Clear();
+            scan = FolderScanner.Scan(root, known, pass);
+            if (PendingImports.Stopping) return false;
+            mounts = Mounts.Now();
+            w = SettingsService.Load().WatchedFolders.FirstOrDefault(x => Norm(x.Path) == root);
+            if (w == null) return false;
+        }
         var idx = LibraryStore.Held(LibraryStore.Imported);
         var bySrc = new Dictionary<string, (string Key, LibMeta Meta)>(StringComparer.Ordinal);
         foreach (var (k, m) in idx) if (FolderScanner.SourceOf(m) is { } src) bySrc.TryAdd(src, (k, m));
@@ -529,16 +541,16 @@ public static class FolderImportOps
                 return true;
             });
         }
-        // the drive each file is on, as it is now (the same one may be mounted elsewhere, its files moved to another)
+        // the drive each file is on and where on it, as it is now (its files may have moved to another)
         var moved = new List<(string Key, Mounts.Mount? On)>();
         foreach (var f in scan.Items)
             if (bySrc.TryGetValue(f.Path, out var it) && (it.Meta.WatchedFrom == root || adopt.Any(a => a.Key == it.Key))
-                && mounts.Of(f.Real ?? f.Path) is var on && (on?.At != it.Meta.DriveAt || on?.Id != it.Meta.DriveId)
+                && mounts.Of(f.Real ?? f.Path) is var on && (on?.At != it.Meta.DriveAt || on?.Id != it.Meta.DriveId || on?.Place != it.Meta.DrivePlace)
                 && Mounts.TryOf(f.Path, out on)) moved.Add((it.Key, on));
         if (moved.Count > 0)
             LibraryStore.UpdateIndex(LibraryStore.Imported, i =>
             {
-                foreach (var (k, on) in moved) if (i.TryGetValue(k, out var m) && m.WatchedFrom == root) { m.DriveAt = on?.At; m.DriveId = on?.Id; }
+                foreach (var (k, on) in moved) if (i.TryGetValue(k, out var m) && m.WatchedFrom == root) { m.DriveAt = on?.At; m.DriveId = on?.Id; m.DrivePlace = on?.Place; }
                 return true;
             });
         // a copy let go keeps no source once another file is at its path: an import finds its item by the source, and would
@@ -628,6 +640,87 @@ public static class FolderImportOps
         changed |= NoteAway(root, away);
         if (changed) EventBus.Broadcast("library-synced", new Events.LibrarySynced(0));
         return unsettled;
+    }
+
+    // A drive that was away and is back in this folder under another mount name (its old one was taken): its items follow it,
+    // found by the drive and their place on it, each in the form it has. What changed on the drive meanwhile is the pass's to
+    // tell, as if it had its old name: so one with no file there any more gets its new path too, and leaves as a deleted one.
+    // Only a drive that surely is the same one: its id is a UUID, it isn't mounted at its old place as well, and a file as
+    // large as the library's is at the same place on it (a clone or a second drive with the same id may hold others). Any other
+    // drive's files are new ones, and the items wait. What the user deleted from it stays left out, under its new path.
+    // → whether anything moved. Guard: scripts/test-folder-import.sh § drive: back under another mount name
+    private static async Task<bool> FollowDrivesAsync(string root, FolderScanner.Result scan, Mounts mounts)
+    {
+        static string At(string dir, string place) => place == "" ? dir : dir + "/" + place;
+        // the drive's own folder as this path names it; null: a link further in leads there
+        static string? DirOf(string path, string place) =>
+            place == "" ? path : path.EndsWith("/" + place, StringComparison.Ordinal) ? path[..^(place.Length + 1)] : null;
+        static string? Moved(string path, string from, string to) =>
+            path == from ? to : path.StartsWith(from + "/", StringComparison.Ordinal) ? to + path[from.Length..] : null;
+
+        var idx = LibraryStore.LoadIndex(LibraryStore.Imported);
+        var waiting = idx.Where(e => e.Value is { WatchedFrom: not null, DriveAt: not null, DriveId: not null, DrivePlace: not null, SourceSig: not null }
+                && FolderScanner.SourceOf(e.Value) != null)
+            .GroupBy(e => (At: e.Value.DriveAt!, Id: e.Value.DriveId!)).Where(g => !mounts.Has(g.Key.At, g.Key.Id)).ToList();
+        if (waiting.Count == 0) return false;
+        var found = scan.Items.Where(f => !f.Subscription).Select(f => (File: f, On: mounts.Of(f.Real ?? f.Path)))
+            .Where(x => x.On is { Known: true }).ToList();
+        var moves = new List<ImportService.Move>();
+        var dirs = new List<(string From, string To)>();
+        foreach (var g in waiting)
+            foreach (var there in found.Where(x => x.On!.Id == g.Key.Id).GroupBy(x => x.On!.At))
+            {
+                var byPlace = new Dictionary<string, (FolderScanner.Found File, Mounts.Mount On)>(StringComparer.Ordinal);
+                foreach (var (f, on) in there) byPlace.TryAdd(on!.Place, (f, on));
+                if (!g.Any(e => byPlace.TryGetValue(e.Value.DrivePlace!, out var x) && SizeOf(x.File.Sig) == SizeOf(e.Value.SourceSig!))) continue;
+                var dir = byPlace.Select(x => DirOf(x.Value.File.Path, x.Key)).FirstOrDefault(d => d != null && ApiSecurity.RealPath(d) == there.Key);
+                // one file may have been two items, one of them through a link: the drive's own path goes first
+                foreach (var (key, m) in g.OrderBy(e => DirOf(FolderScanner.SourceOf(e.Value)!, e.Value.DrivePlace!) == null))
+                {
+                    string src = FolderScanner.SourceOf(m)!, place = m.DrivePlace!;
+                    var was = DirOf(src, place);
+                    if (byPlace.Remove(place, out var x)) moves.Add(new(key, src, x.File.Path, root, x.On));
+                    else if (dir != null && was != null && m.WatchedFrom == root) moves.Add(new(key, src, At(dir, place), root, new(there.Key, g.Key.Id, place, true)));
+                    if (dir != null && was != null && !dirs.Contains((was, dir))) dirs.Add((was, dir));
+                }
+                if (!dirs.Contains((g.Key.At, there.Key))) dirs.Add((g.Key.At, there.Key));
+                break;
+            }
+        // one source, one item: a path that another item has, and keeps, stays that one's (an entry alone is no item:
+        // LibraryStore.Held; it follows too, for its settings, after those that are there)
+        var items = LibraryStore.Held(LibraryStore.Imported).Select(e => e.Key).ToHashSet(StringComparer.Ordinal);
+        moves = moves.OrderBy(v => !items.Contains(v.Key)).ToList();
+        for (int n = -1; n != moves.Count;)
+        {
+            n = moves.Count;
+            var from = moves.Select(v => v.Key).ToHashSet(StringComparer.Ordinal);
+            var taken = idx.Where(e => items.Contains(e.Key) && !from.Contains(e.Key)).Select(e => FolderScanner.SourceOf(e.Value)).OfType<string>().ToHashSet(StringComparer.Ordinal);
+            moves = moves.Where(v => taken.Add(v.To)).ToList();
+        }
+        // the mounts again, after the look at the files: one that came or went meanwhile is the next pass's
+        var then = Mounts.Now();
+        moves = moves.Where(v => then.Has(v.On.At, v.On.Id) && idx[v.Key] is var m && !then.Has(m.DriveAt!, m.DriveId!)).ToList();
+        if (moves.Count == 0) return false;
+        // before the items: cut off in between, none the user deleted comes back
+        // (the old path stays left out as well: it may have been another drive's that had the name)
+        List<string> Also(List<string> left) => [.. left, .. left.SelectMany(p => dirs.Select(d => Moved(p, d.From, d.To))).OfType<string>().Distinct()
+            .Where(p => !left.Contains(p) && Path.Exists(p))];
+        bool left = false;
+        SettingsService.Update(s =>
+        {
+            foreach (var x in s.WatchedFolders)
+            {
+                if (Norm(x.Path) != root) continue;
+                List<string> skip = Also(x.Skip), linked = Also(x.Linked);
+                left = skip.Count + linked.Count > x.Skip.Count + x.Linked.Count;
+                x.Skip = skip; x.Linked = linked;
+            }
+        });
+        if (left) Broadcast();
+        await ImportService.FollowAsync(moves);
+        foreach (var d in moves.Select(v => (From: idx[v.Key].DriveAt, To: v.On.At)).Distinct())
+            Console.WriteLine($"watch: {root}: a drive is back under another name, its items follow: {d.From} -> {d.To}");
+        return true;
     }
 
     // The items of each watched folder whose files were away at its last pass. → whether others are now: the pages read the

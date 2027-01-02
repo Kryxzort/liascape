@@ -1189,6 +1189,15 @@ public static class LibraryService
         finally { TryDeleteDir(stage); }
         return followed;
     }
+
+    // `link` leads to `target` from now on: made apart and renamed over it, so there is a link at every moment. Throws.
+    internal static void Relink(string link, string target, string stage)
+    {
+        Directory.CreateDirectory(stage);
+        var next = Path.Combine(stage, "link");
+        File.CreateSymbolicLink(next, target);
+        if (rename(next, link) != 0) throw new IOException($"{link} can't be replaced: {System.Runtime.InteropServices.Marshal.GetLastPInvokeErrorMessage()}");
+    }
     [System.Runtime.InteropServices.DllImport("libc", SetLastError = true)]
     private static extern int rename(
         [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPUTF8Str)] string from,

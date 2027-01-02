@@ -28,6 +28,9 @@
 #          their entries, settings and places on the playlist (one deleted then stays out), and a file deleted beside them still leaves;
 #          with the drive back (after a restart too, or its files there under an empty or another drive's mount meanwhile)
 #          the same items, once each; a file deleted from the drive, or the link to it, leaves as any other.
+#          Back under another mount name (its old one taken by another drive, the app closed or running, and back again): the
+#          same items at the new place, linked or copied, with what changed on the drive meanwhile; a drive with no UUID, a
+#          clone beside it, or the same UUID with none of its files isn't taken for it.
 #  meanwhile: the library read while an import is putting its file in place: the half copy is never listed, the read never
 #          deletes the item's folder, the import comes in whole; an import that doesn't come in (its file gone, an index that
 #          can't be written) answers and logs why and leaves nothing behind.
@@ -823,6 +826,70 @@ if wait_for 10 knows; then ok "an entry with no drive named gets it"; else bad "
 for w in "$WD" "$WDC"; do post /library/watched "$(jq -nc --arg w "$w" '{path: $w, remove: true}')" > /dev/null; done
 stopbe
 for m in "$WD/disk" "$WD/USB KEY" "$T/elsewhere" "$WDC/disk" "$T"/drives/*; do umount "$m" 2>/dev/null; done
+
+echo "== drive: back under another mount name"
+# stand-in drives with a UUID: a tmpfs whose source is a file the run's own /dev/disk/by-uuid names
+mkdir -p "$T/dev"; mount -t tmpfs uuids /dev/disk/by-uuid || bad "can't stand in for /dev/disk/by-uuid (proved nothing)"
+known() { mkdir -p "$T/drives/$1"; : > "$T/dev/$2"; ln -sf "$T/dev/$2" "/dev/disk/by-uuid/UUID-$2"; mount -t tmpfs "$T/dev/$2" "$T/drives/$1" || bad "can't mount a tmpfs (proved nothing)"; }
+longer() { vid "$1" red; head -c "$2" /dev/zero >> "$1"; }   # another file by its size
+MM=$T/mounts; ME=$T/media; MC=$T/mediac; MU=$T/usb; mkdir -p "$MM" "$MC"; ln -s "$MM" "$ME"   # the watched folder reached through a link
+vid "$MM/w0.mp4"; vid "$MC/w9.mp4"
+known ka ka; known kb kb; known kc kc; known ku ku; drive kn
+KA=$T/drives/ka
+for v in w1 w2 w3 w4 w5; do vid "$KA/$v.mp4"; done; wevid "$KA/sub/we" "Moved WE"
+longer "$T/drives/kb/w1.mp4" 5000; longer "$T/drives/kb/w8.mp4" 300; vid "$T/drives/kc/w7.mp4"; vid "$T/drives/kn/wn.mp4"; vid "$T/drives/ku/wu.mp4"
+plug ka "$MM/USB"; plug kn "$MM/NOID"; plug kc "$MC/USB"; plug ku "$MU"
+driveup
+post /library/watched "$(jq -nc --arg w "$ME" '{path: $w, copy: false}')" > /dev/null
+post /library/watched "$(jq -nc --arg w "$MC" '{path: $w, copy: true}')" > /dev/null
+post /library/watched "$(jq -nc --arg w "$MU" '{path: $w, copy: false}')" > /dev/null
+for v in w0 w1 w2 w3 w4 w5 w7 w9 wn wu "Moved WE"; do wait_for 15 has "$v" || bad "$v didn't come in (proved nothing)"; done; wait_for 10 idle
+vol() { post /library/volume "$(jq -nc --arg p "$1" --argjson v "$2" '{path: $p, intValue: $v}')" > /dev/null; }
+vol "$IMP/w1/w1.mp4" 31; vol "$IMP/w2/w2.mp4" 32; vol "$IMP/Moved WE/v.mp4" 33; vol "$IMP/w7/w7.mp4" 34; vol "$IMP/wn/wn.mp4" 35
+post /library/delete "$(item w4)" > /dev/null
+MBAR=$(jq -nc --arg i "$IMP" '[$i + "/w0/w0.mp4", $i + "/w1/w1.mp4", $i + "/Moved WE/v.mp4", $i + "/w2/w2.mp4"]')
+post /playlist/state "$(jq -nc --argjson b "$MBAR" '{videoPaths: $b}')" > /dev/null
+# where a wallpaper's volume, source and link stand now
+at() { echo "$(meta "$1" | jq -r '"\(.volume) \(.sourceUrl)"') $(readlink "$IMP/$1" || readlink "$IMP/$1/$1.mp4")"; }
+cards() { lib | jq -c --arg r "$1" '[.[].title | select(test($r))] | sort'; }
+check "the drive's wallpapers are in" "$(at w1)" "31 import:$ME/USB/w1.mp4 $ME/USB/w1.mp4"
+LT=$(stat -c %Y "$IMP/w1/w1.mp4")   # its link's own time: what was made and measured from the file goes by it (FileStamp)
+# the app closed: the name is taken by another drive, which has a file at the same place
+stopbe; for m in "$MM/USB" "$MM/NOID" "$MC/USB" "$MU"; do pull "$m"; done; rmdir "$MM/NOID" "$MC/USB"
+longer "$KA/w2.mp4" 700; rm "$KA/w3.mp4"; mv "$KA/w5.mp4" "$KA/w6.mp4"
+plug kb "$MM/USB"; plug ka "$MM/USB1"; plug kn "$MM/NOID1"; plug kc "$MC/USB1"; plug ku "${MU}1"; SUM=$(DRV_SUM)
+driveup; wait_for 15 has w8 || bad "the other drive's file didn't come in (proved nothing)"; wait_for 15 has w6; wait_for 15 has "wn (1)"; wait_for 10 idle; sleep 2.5
+check "the drive under another name: a wallpaper follows with its settings" "$(at w1)" "31 import:$ME/USB1/w1.mp4 $ME/USB1/w1.mp4"
+check "…as the same file: its link keeps its time, so nothing of it is made or measured again" "$(stat -c %Y "$IMP/w1/w1.mp4")" "$LT"
+check "…a Wallpaper Engine folder too" "$(at "Moved WE")" "33 import:$ME/USB1/sub/we $ME/USB1/sub/we"
+check "…one changed meanwhile too, as it is now" "$(at w2) $(meta w2 | jq -r '.sourceSig | split(":")[0]')" "32 import:$ME/USB1/w2.mp4 $ME/USB1/w2.mp4 $(stat -c %s "$KA/w2.mp4")"
+check "…the playlist as it was, every one of it there" "$(bar) $(jq -r '.[]' <<<"$MBAR" | while read -r p; do [ -f "$p" ] || echo "missing $p"; done)" "$MBAR "
+check "…the copy of a copying folder follows" "$(meta w7 | jq -r '"\(.volume) \(.sourceUrl)"') $([ -L "$IMP/w7/w7.mp4" ] || echo copy)" "34 import:$MC/USB1/w7.mp4 copy"
+check "…one deleted from the library stays out" "$(meta w4)" null
+check "…one deleted on the drive leaves, one moved on it is a new one" "$(meta w3) $(meta w5) $(meta w6 | jq -r .sourceUrl)" "null null import:$ME/USB1/w6.mp4"
+check "…the other drive's file at the old place is a wallpaper of its own" "$(meta "w1 (1)" | jq -r '"\(.volume) \(.sourceUrl)"')" "null import:$ME/USB/w1.mp4"
+check "…no card twice" "$(cards '^(w[0-9]|Moved)')" '["Moved WE","w0","w1","w1 (1)","w2","w6","w7","w8","w9"]'
+check "a drive with no UUID: the old one waits, the file comes in as new" "$(meta wn | jq -r '"\(.volume) \(.sourceUrl)"') $(meta "wn (1)" | jq -r .sourceUrl)" "35 import:$ME/NOID/wn.mp4 import:$ME/NOID1/wn.mp4"
+check "a watched folder that is the mount point itself: its wallpaper waits, none beside it" "$(meta wu | jq -r .sourceUrl) $(cards '^wu')" "import:$MU/wu.mp4 [\"wu\"]"
+# the two change names, the app running
+pull "$MM/USB"; pull "$MM/USB1"; sleep 1.5; plug ka "$MM/USB"; plug kb "$MM/USB1"
+back() { [ "$(at w1)" = "31 import:$ME/USB/w1.mp4 $ME/USB/w1.mp4" ]; }
+if wait_for 10 back; then ok "under its old name again: it follows back"; else bad "under its old name again: it follows back — $(at w1)"; fi
+sleep 2; check "…the other drive's with its own" "$(meta "w1 (1)" | jq -r .sourceUrl)" "import:$ME/USB1/w1.mp4"
+check "…still no card twice, the deleted one still out" "$(cards '^(w[0-9]|Moved)')" '["Moved WE","w0","w1","w1 (1)","w2","w6","w7","w8","w9"]'
+check "nothing on the drives was touched" "$(DRV_SUM)" "$SUM"
+# a clone: the same UUID and files, beside the drive
+mkdir -p "$T/drives/clone"; mount -t tmpfs "$T/dev/ka" "$T/drives/clone"; cp -a "$KA/w1.mp4" "$T/drives/clone/"
+plug clone "$MM/USB2"; if wait_for 10 has "w1 (2)"; then ok "a clone beside the drive: its file is a new one"; else bad "a clone beside the drive: its file is a new one"; fi
+check "…the drive's own stays where it is" "$(at w1)" "31 import:$ME/USB/w1.mp4 $ME/USB/w1.mp4"
+pull "$MM/USB2"; pull "$MM/USB"
+# the same UUID, but no file there is the one the library knows: not taken for the drive
+mkdir -p "$T/drives/twin"; mount -t tmpfs "$T/dev/ka" "$T/drives/twin"; longer "$T/drives/twin/w1.mp4" 9000
+plug twin "$MM/USB3"; if wait_for 10 has "w1 (3)"; then ok "the same UUID with none of its files: a new one"; else bad "the same UUID with none of its files: a new one"; fi
+check "…the drive's own waits" "$(at w1)" "31 import:$ME/USB/w1.mp4 $ME/USB/w1.mp4"
+for w in "$ME" "$MC" "$MU"; do post /library/watched "$(jq -nc --arg w "$w" '{path: $w, remove: true}')" > /dev/null; done
+stopbe
+for m in "$MM"/* "$MC"/* "$MU" "${MU}1" "$T"/drives/* /dev/disk/by-uuid; do umount "$m" 2>/dev/null; done
 
 echo "== failed: an import that doesn't end in the library is told, by name and reason, until a page has shown it"
 startbe LIASCAPE_WATCH_DEBOUNCE_MS=300 LIASCAPE_WATCH_STABLE_MS=500 LIASCAPE_WATCH_RESCAN_MS=1500
